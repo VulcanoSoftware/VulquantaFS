@@ -377,7 +377,12 @@ class Client:
                 GithubRepoMetadataRepository,
             )
 
-            return GithubRepoMetadataRepository(cfg.github_repo, name_key=path_name_key)
+            return GithubRepoMetadataRepository(
+                cfg.github_repo,
+                name_key=path_name_key,
+                blob_key=metadata_blob_key,
+                legacy_blob_key=legacy_blob_key,
+            )
         if cfg.gitlab_repo is None:
             raise ValueError(
                 "configuration filesystems -> metadata -> gitlab_repo " "is required."

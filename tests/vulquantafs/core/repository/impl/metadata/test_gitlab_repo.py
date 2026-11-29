@@ -325,6 +325,53 @@ class TestReplicationBackup:
 
         assert stored is False
 
+    async def test_an_encrypted_snapshot_is_sealed_and_read_back(self):
+        kept: dict = {}
+
+        def handler(m, u, j):
+            if m == "GET":
+                if "content" not in kept:
+                    return 404, ""
+                return 200, json.dumps(
+                    {"content": base64.b64encode(kept["content"]).decode()}
+                )
+            if m == "PUT":
+                return 404, ""
+            kept["content"] = j["content"].encode()
+            return 201, "{}"
+
+        session = FakeGitlabSession(handler)
+        key = derive_metadata_blob_key(b"master-secret".ljust(32, b"\0"))
+        repo = repository(session, blob_key=key)
+        payload = gzip.compress(json.dumps({"default": ["/a.txt"]}).encode())
+
+        await repo.store_replication_backup(payload)
+
+        stored = kept["content"].decode()
+        assert stored.startswith("VULQUANTAFSMETAV1_")
+        assert b"/a.txt" not in kept["content"]
+
+        assert await repo.load_replication_backup() == payload
+
+    async def test_a_snapshot_written_before_encryption_still_opens(self):
+        payload = gzip.compress(json.dumps({"default": ["/a.txt"]}).encode())
+        session = FakeGitlabSession(
+            lambda m, u, j: (
+                200,
+                json.dumps(
+                    {
+                        "content": base64.b64encode(
+                            base64.b64encode(payload)
+                        ).decode()
+                    }
+                ),
+            )
+        )
+        key = derive_metadata_blob_key(b"master-secret".ljust(32, b"\0"))
+        repo = repository(session, blob_key=key)
+
+        assert await repo.load_replication_backup() == payload
+
 
 class TestEncryption:
     async def test_the_document_is_stored_encrypted_and_read_back(self):

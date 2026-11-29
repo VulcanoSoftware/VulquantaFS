@@ -1353,10 +1353,6 @@ class GitlabTreeRepoMetadataRepository(GithubRepoMetadataRepository):
         # again, and the heal worker catches this store up afterwards.
         self._gitlab_breaker = StoreCircuitBreaker(raw.probe)
         self._gitlab = cast(Any, FailFastRepository(raw, self._gitlab_breaker))
-        self._blob_key = blob_key
-        # Opens the single-document layout a tgdcfs release may have left
-        # behind, sealed with the pre-rebrand derivation.
-        self._legacy_blob_key = legacy_blob_key
         self._document_path = config.file_path
         # Set once the document is confirmed gone (or never existed), so
         # the cleanup costs one request per process at most.
@@ -1372,6 +1368,10 @@ class GitlabTreeRepoMetadataRepository(GithubRepoMetadataRepository):
         super().__init__(
             gh_config,
             name_key=name_key,
+            blob_key=blob_key,
+            # Opens the single-document layout a tgdcfs release may have
+            # left behind, sealed with the pre-rebrand derivation.
+            legacy_blob_key=legacy_blob_key,
             repo=cast(Repository, self._gitlab),
         )
         self._ghc.delete_subtree = self._gitlab.delete_subtree

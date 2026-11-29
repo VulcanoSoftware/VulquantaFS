@@ -30,6 +30,7 @@ from vulquantafs.core.repository.interface import IMetaDataRepository
 from vulquantafs.crypto.metadata_blob import (
     decrypt_metadata_blob,
     encrypt_metadata_blob,
+    is_encrypted_metadata_blob,
 )
 from vulquantafs.errors import MetadataNotInitialized, NoStoredMetadata, TechnicalError
 
@@ -212,14 +213,20 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
     async def store_replication_backup(self, data: bytes) -> bool:
         """Commit one snapshot of the replication queue to the branch root.
 
-        The payload travels base64-encoded, exactly as the github_repo
-        store commits it, so both stores carry an interchangeable copy.
+        The payload travels as text, exactly as the github_repo store
+        commits it, so both stores carry an interchangeable copy: sealed
+        with the metadata blob key when at-rest encryption is enabled --
+        the snapshot names files -- and base64-encoded otherwise.
         Replaces the previous snapshot in place; ``False`` when the
         project or branch does not exist, since without one there is
         nothing worth backing up."""
+        if self._blob_key is not None:
+            text = encrypt_metadata_blob(self._blob_key, data)
+        else:
+            text = base64.b64encode(data).decode("ascii")
         payload = {
             "branch": self._config.branch,
-            "content": base64.b64encode(data).decode("ascii"),
+            "content": text,
             "commit_message": "Back up the replication queue",
         }
         if self._backup_exists is False:
@@ -250,5 +257,12 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
             return None
         self._backup_exists = True
         # GitLab hands out the file's content base64-encoded; the raw
-        # bytes are the base64 text the backup stored.
-        return base64.b64decode(base64.b64decode(data["content"]).decode("ascii"))
+        # bytes are the text the backup stored -- a sealed blob when
+        # encryption is on, the base64 payload of a store written before
+        # the snapshot was encrypted.
+        committed = base64.b64decode(data["content"]).decode("ascii")
+        if self._blob_key is not None and is_encrypted_metadata_blob(committed):
+            return decrypt_metadata_blob(
+                self._blob_key, committed, legacy_key=self._legacy_blob_key
+            )
+        return base64.b64decode(committed)

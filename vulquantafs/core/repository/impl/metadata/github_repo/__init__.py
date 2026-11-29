@@ -23,6 +23,11 @@ from vulquantafs.core.repository.impl.metadata.breaker import (
     probe_github_branch,
 )
 from vulquantafs.core.repository.interface import IMetaDataRepository
+from vulquantafs.crypto.metadata_blob import (
+    decrypt_metadata_blob,
+    encrypt_metadata_blob,
+    is_encrypted_metadata_blob,
+)
 from vulquantafs.crypto.path_names import (
     PathNameEncryptionError,
     decrypt_path_name,
@@ -101,10 +106,17 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         self,
         config: GithubRepoConfig,
         name_key: Optional[bytes] = None,
+        blob_key: Optional[bytes] = None,
+        legacy_blob_key: Optional[bytes] = None,
         repo: Optional[Repository] = None,
     ):
         super().__init__()
         self._stats_loads: dict[int, asyncio.Future[bool]] = {}
+        # Opens the replication queue snapshot (and, in document-layout
+        # subclasses, the metadata document itself) when at-rest
+        # encryption is enabled; ``None`` stores the snapshot plaintext.
+        self._blob_key = blob_key
+        self._legacy_blob_key = legacy_blob_key
 
         # Keep bounded connection retries, but don't sleep through GitHub
         # rate limits on the single metadata writer or the SFTP event loop.
@@ -507,15 +519,22 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
     async def store_replication_backup(self, data: bytes) -> bool:
         """Commit one snapshot of the replication queue to the branch root.
 
-        The payload is gzipped JSON travelling base64-encoded, since the
-        tree API's elements carry text. Replaces the previous snapshot in
-        place; without a branch yet there is nothing worth backing up."""
+        The payload is gzipped JSON travelling as text, since the tree
+        API's elements carry text: sealed with the metadata blob key when
+        at-rest encryption is enabled -- the snapshot names files, and a
+        plain git tree would expose every name -- and base64-encoded
+        otherwise. Replaces the previous snapshot in place; without a
+        branch yet there is nothing worth backing up."""
+        if self._blob_key is not None:
+            text = encrypt_metadata_blob(self._blob_key, data)
+        else:
+            text = base64.b64encode(data).decode("ascii")
         overlay = [
             InputGitTreeElement(
                 path=REPLICATION_BACKUP_PATH,
                 mode="100644",
                 type="blob",
-                content=base64.b64encode(data).decode("ascii"),
+                content=text,
             )
         ]
         try:
@@ -563,8 +582,15 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             return None
         blob = repo.get_git_blob(entry.sha)
         # PyGithub hands out the blob's content base64-encoded; the raw
-        # bytes are the base64 text the backup committed.
-        return base64.b64decode(base64.b64decode(blob.content).decode("ascii"))
+        # bytes are the text the backup committed -- a sealed blob when
+        # encryption is on, the base64 payload of a store written before
+        # the snapshot was encrypted.
+        committed = base64.b64decode(blob.content).decode("ascii")
+        if self._blob_key is not None and is_encrypted_metadata_blob(committed):
+            return decrypt_metadata_blob(
+                self._blob_key, committed, legacy_key=self._legacy_blob_key
+            )
+        return base64.b64decode(committed)
 
     def _desired_blobs(self) -> Set[str]:
         """The blob paths the in-memory tree implies."""
