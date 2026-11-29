@@ -2,6 +2,7 @@
 update-then-create fallback and at-rest encryption of the document."""
 
 import base64
+import gzip
 import json
 
 import aiohttp
@@ -10,6 +11,7 @@ import pytest
 from vulquantafs.config import GitlabRepoConfig
 from vulquantafs.core.model import TGFSDirectory, TGFSMetadata
 from vulquantafs.core.repository.impl.metadata.gitlab_repo import (
+    REPLICATION_BACKUP_PATH,
     GitlabRepoMetadataRepository,
 )
 from vulquantafs.crypto.metadata_blob import derive_metadata_blob_key
@@ -251,6 +253,77 @@ class TestPush:
         result = await repo.get()
 
         assert [d.name for d in result.dir.find_dirs()] == ["docs"]
+
+
+class TestReplicationBackup:
+    async def test_the_first_backup_creates_the_snapshot(self):
+        def handler(m, u, j):
+            return (404, "") if m == "PUT" else (201, "{}")
+
+        session = FakeGitlabSession(handler)
+        repo = repository(session)
+
+        stored = await repo.store_replication_backup(b"gzipped-json-bytes")
+
+        assert stored is True
+        assert [r[0] for r in session.requests] == ["PUT", "POST"]
+        payload = session.requests[0][2]
+        assert payload["branch"] == "main"
+        assert payload["commit_message"] == "Back up the replication queue"
+        assert payload["content"] == base64.b64encode(b"gzipped-json-bytes").decode()
+        method, url, _ = session.requests[0]
+        assert url == (
+            "https://gitlab.com/api/v4/projects/group%2Fproject"
+            f"/repository/files/{REPLICATION_BACKUP_PATH.replace('/', '%2F')}"
+        )
+
+    async def test_a_known_existing_snapshot_is_updated_in_place(self):
+        session = FakeGitlabSession(lambda m, u, j: (200, "{}"))
+        repo = repository(session)
+        repo._backup_exists = True
+
+        stored = await repo.store_replication_backup(b"gzipped-json-bytes")
+
+        assert stored is True
+        assert [r[0] for r in session.requests] == ["PUT"]
+
+    async def test_the_snapshot_survives_a_roundtrip(self):
+        kept: dict = {}
+
+        def handler(m, u, j):
+            if m == "GET":
+                if "content" not in kept:
+                    return 404, ""
+                return 200, json.dumps(
+                    {"content": base64.b64encode(kept["content"]).decode()}
+                )
+            if m == "PUT":
+                return 404, ""
+            kept["content"] = j["content"].encode()
+            return 201, "{}"
+
+        session = FakeGitlabSession(handler)
+        repo = repository(session)
+        payload = gzip.compress(json.dumps({"default": ["/a.txt"]}).encode())
+
+        await repo.store_replication_backup(payload)
+        result = await repo.load_replication_backup()
+
+        assert result == payload
+
+    async def test_a_missing_snapshot_is_none(self):
+        session = FakeGitlabSession(lambda m, u, j: (404, ""))
+        repo = repository(session)
+
+        assert await repo.load_replication_backup() is None
+
+    async def test_a_snapshot_without_a_branch_is_not_kept(self):
+        session = FakeGitlabSession(lambda m, u, j: (404, ""))
+        repo = repository(session)
+
+        stored = await repo.store_replication_backup(b"gzipped-json-bytes")
+
+        assert stored is False
 
 
 class TestEncryption:
