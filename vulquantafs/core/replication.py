@@ -35,6 +35,7 @@ import asyncio
 import gzip
 import json
 import logging
+import math
 import os
 import time
 from dataclasses import dataclass, field
@@ -312,7 +313,7 @@ class ReplicationQueue:
         push = self._backups[fs_name]
         while self._backup_dirty.get(fs_name):
             self._backup_dirty[fs_name] = False
-            since = time.monotonic() - self._backup_last.get(fs_name, 0.0)
+            since = time.monotonic() - self._backup_last.get(fs_name, -math.inf)
             if since < BACKUP_MIN_INTERVAL_S:
                 await asyncio.sleep(BACKUP_MIN_INTERVAL_S - since)
             snapshot = encode_queue_backup(self.pending(fs_name))
