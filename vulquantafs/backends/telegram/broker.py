@@ -165,7 +165,7 @@ class MessageBroker:
                 e = ex
                 name = await self.__bot_name(bot)
                 logger.error(
-                    f"{name} failed to get messages: {ex}, retrying with next bot..."
+                    f"{name} failed to get messages: {ex!r}, retrying with next bot..."
                 )
                 bot = self.tdlib.next_bot
         if e is None:

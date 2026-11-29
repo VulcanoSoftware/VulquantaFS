@@ -5,10 +5,11 @@ import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Callable, Optional, Sequence, Set, TypeVar
+from typing import Callable, List, Optional, Sequence, Set, TypeVar
 
 import requests
-from github import Github, InputGitTreeElement
+from github import Github, GithubException, InputGitTreeElement
+from github.GitCommit import GitCommit
 from github.Repository import Repository
 
 from vulquantafs.core.model import TGFSDirectory, TGFSFileRef
@@ -125,6 +126,55 @@ AWAITED_COMMIT_MAX_WAIT = 15.0
 TREE_OVERLAY_ACTION_LIMIT = 1000
 
 
+def _is_bad_object_state(ex: Exception) -> bool:
+    status = getattr(ex, "status", None)
+    if status != 422:
+        return False
+    return "GitRPC::BadObjectState" in str(getattr(ex, "data", ""))
+
+
+def _element_is_removal(element: InputGitTreeElement) -> bool:
+    identity = element._identity
+    return "content" not in identity and "sha" in identity and identity["sha"] is None
+
+
+def _without_gone_removals(
+    repo: Repository,
+    base_commit: GitCommit,
+    chunk: List[InputGitTreeElement],
+) -> Optional[List[InputGitTreeElement]]:
+    """Drop the removals whose paths the base tree no longer holds.
+
+    GitHub refuses a whole tree request when one removal names a path the
+    base tree does not have (422 GitRPC::BadObjectState). A removal is
+    bookkeeping, not a requirement -- a path already removed by an earlier
+    commit (or never committed) leaves the same tree whether or not it is
+    named again -- so the stale ones can simply go. ``None`` when the
+    request cannot be pruned and the caller's exception must stand: no
+    removal in it, a truncated base listing, or no stale removal found.
+    """
+    if not any(_element_is_removal(e) for e in chunk):
+        return None
+    tree = repo.get_git_tree(base_commit.tree.sha, recursive=True)
+    if tree.truncated:
+        logger.warning(
+            f"Tree of {base_commit.tree.sha} came back truncated; the tree "
+            "request is not retried without its stale removals"
+        )
+        return None
+    held = {entry.path for entry in tree.tree}
+    pruned = [
+        e for e in chunk if not _element_is_removal(e) or e._identity["path"] in held
+    ]
+    if len(pruned) == len(chunk):
+        return None
+    logger.info(
+        f"Pruned {len(chunk) - len(pruned)} removal(s) the base tree no "
+        "longer holds from the tree request"
+    )
+    return pruned
+
+
 def commit_tree_overlay(
     repo: Repository,
     branch: str,
@@ -138,9 +188,11 @@ def commit_tree_overlay(
     removes it. Only the delta travels, in commits of at most
     ``TREE_OVERLAY_ACTION_LIMIT`` elements chained by base tree -- so the
     request bodies stay small however large the repository, and a chunk
-    that did not land leaves the branch as it was. Blocking; raises when
-    a commit or the final ref update fails, which callers treat like any
-    failed commit (retried, or the store goes stale).
+    that did not land leaves the branch as it was. A chunk GitHub refuses
+    because one of its removals names a path the base tree no longer holds
+    is retried once without those removals. Blocking; raises when a commit
+    or the final ref update fails, which callers treat like any failed
+    commit (retried, or the store goes stale).
 
     Returns the sha the branch was moved to.
     """
@@ -152,7 +204,18 @@ def commit_tree_overlay(
     ] or [[]]
     commit = first_base
     for number, chunk in enumerate(chunks, start=1):
-        tree = repo.create_git_tree(chunk, base_tree=commit.tree)
+        try:
+            tree = repo.create_git_tree(chunk, base_tree=commit.tree)
+        except GithubException as ex:
+            pruned = (
+                _without_gone_removals(repo, commit, chunk)
+                if _is_bad_object_state(ex)
+                else None
+            )
+            if pruned is None:
+                raise
+            chunk = pruned
+            tree = repo.create_git_tree(chunk, base_tree=commit.tree)
         chunk_message = (
             message if len(chunks) == 1 else f"{message} ({number}/{len(chunks)})"
         )
