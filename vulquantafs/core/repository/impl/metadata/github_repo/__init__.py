@@ -553,7 +553,13 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         return True
 
     async def load_replication_backup(self) -> Optional[bytes]:
-        """The stored snapshot, or ``None`` when there is none."""
+        """The stored snapshot, or ``None`` when there is none.
+
+        The GitHub calls (and a directory-by-directory walk of a large
+        tree) are blocking, so they run off the event loop."""
+        return await asyncio.to_thread(self._load_replication_backup_blocking)
+
+    def _load_replication_backup_blocking(self) -> Optional[bytes]:
         repo, branch = self._ghc.repo, self._ghc.commit
         try:
             ref = repo.get_git_ref(f"heads/{branch}")
