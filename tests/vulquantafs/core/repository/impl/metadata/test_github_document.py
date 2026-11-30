@@ -4,6 +4,7 @@ at-rest encryption of the document."""
 
 import base64
 import json
+from typing import Any
 from unittest.mock import Mock, patch
 
 import pytest
@@ -48,7 +49,7 @@ def content_file(text: str, sha: str = "docsha") -> Mock:
     return content
 
 
-def repository(mock_repo: Mock, cfg=None, blob_key=None, legacy_blob_key=None):
+def repository(mock_repo: Any, cfg=None, blob_key=None, legacy_blob_key=None):
     with patch(
         "vulquantafs.core.repository.impl.metadata.github_document.Github", spec=Github
     ) as gh_cls:
