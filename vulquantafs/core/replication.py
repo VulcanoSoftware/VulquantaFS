@@ -427,13 +427,16 @@ def queue_descriptor_gaps(client: "Client", queue: ReplicationQueue) -> int:
     missing = [
         file_path(fr) for fr in refs if group.missing_fd_stores(fr.store, fr.mirrors)
     ]
+    queued = queue.enqueue_many(client.name, missing)
     if missing:
         logger.info(
-            "Queueing the descriptor mirror of %d file(s) in '%s'",
+            "%d file(s) in '%s' lack a descriptor mirror; %d newly queued, "
+            "the rest were already queued",
             len(missing),
             client.name,
+            queued,
         )
-    return queue.enqueue_many(client.name, missing)
+    return queued
 
 
 class ReplicationWorker:

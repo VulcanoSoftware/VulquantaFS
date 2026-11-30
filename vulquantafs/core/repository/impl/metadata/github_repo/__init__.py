@@ -1204,7 +1204,13 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                 self._dir_at(entry.path, dirs)
             elif entry.type == "blob":
                 parent_path, _, segment = entry.path.rpartition("/")
-                if segment == ".gitkeep" or segment in LEGACY_STATS_FILE_NAMES:
+                if (
+                    segment == ".gitkeep"
+                    or segment in LEGACY_STATS_FILE_NAMES
+                    # The queue snapshot sits at the branch root; it is
+                    # not a file reference.
+                    or entry.path == REPLICATION_BACKUP_PATH
+                ):
                     continue
                 if segment == STATS_FILE_NAME:
                     # Read on the folder's first listing, not here.
@@ -1340,6 +1346,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                     if (
                         content.name == ".gitkeep"
                         or content.name in LEGACY_STATS_FILE_NAMES
+                        or content.path == REPLICATION_BACKUP_PATH
                     ):
                         continue
                     if content.name == STATS_FILE_NAME:

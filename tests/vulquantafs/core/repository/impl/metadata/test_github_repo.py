@@ -1425,6 +1425,19 @@ class TestStatsFiles:
         assert root.stats_sha is None
         assert "Invalid name format" not in caplog.text
 
+    def test_the_replication_queue_backup_is_not_read_as_a_file_ref(
+        self, repository, repo, caplog
+    ):
+        with caplog.at_level("WARNING"):
+            root = self.load(
+                repository,
+                repo,
+                [("a.txt.10", "s1"), ("replication-queue-backup.b64", "q")],
+            )
+
+        assert [f.name for f in root.files] == ["a.txt"]
+        assert "Invalid name format" not in caplog.text
+
     @pytest.mark.asyncio
     async def test_stats_are_read_on_first_use_only(self, repository, repo):
         root = self.load(
