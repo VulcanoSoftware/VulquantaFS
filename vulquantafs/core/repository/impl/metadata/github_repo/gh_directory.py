@@ -125,6 +125,10 @@ AWAITED_COMMIT_MAX_WAIT = 15.0
 # arrives as several commits chained by base tree.
 TREE_OVERLAY_ACTION_LIMIT = 1000
 
+# How many directories the directory-by-directory tree walk reads in
+# parallel (one request per directory); see ``_walk_base_paths``.
+TREE_WALK_CONCURRENCY = 8
+
 
 def _is_bad_object_state(ex: Exception) -> bool:
     status = getattr(ex, "status", None)
@@ -136,6 +140,38 @@ def _is_bad_object_state(ex: Exception) -> bool:
 def _element_is_removal(element: InputGitTreeElement) -> bool:
     identity = element._identity
     return "content" not in identity and "sha" in identity and identity["sha"] is None
+
+
+def _walk_base_paths(repo: Repository, root_tree_sha: str) -> Set[str]:
+    """Every path under ``root_tree_sha``, one request per directory.
+
+    The recursive tree API truncates on a large repository (``truncated``
+    with nothing said about what is missing), so the complete path set is
+    rebuilt the way the store's ``_walk_tree`` does it: one non-recursive
+    tree per directory, read level by level. Raises when a single
+    directory's tree is truncated too.
+    """
+    paths: Set[str] = set()
+    pending: List[tuple[str, str]] = [("", root_tree_sha)]
+    with ThreadPoolExecutor(
+        max_workers=TREE_WALK_CONCURRENCY,
+        thread_name_prefix="github-tree",
+    ) as pool:
+        while pending:
+            batch, pending = (
+                pending[:TREE_WALK_CONCURRENCY],
+                pending[TREE_WALK_CONCURRENCY:],
+            )
+            trees = list(pool.map(lambda item: repo.get_git_tree(item[1]), batch))
+            for (prefix, _), t in zip(batch, trees):
+                if t.truncated:
+                    raise TechnicalError(f"The tree of '{prefix or '/'}' is truncated")
+                for e in t.tree:
+                    path = f"{prefix}{e.path}"
+                    paths.add(path)
+                    if e.type == "tree":
+                        pending.append((f"{path}/", e.sha))
+    return paths
 
 
 def _without_gone_removals(
@@ -151,18 +187,30 @@ def _without_gone_removals(
     commit (or never committed) leaves the same tree whether or not it is
     named again -- so the stale ones can simply go. ``None`` when the
     request cannot be pruned and the caller's exception must stand: no
-    removal in it, a truncated base listing, or no stale removal found.
+    removal in it, no complete base listing (a truncated recursive
+    listing is rebuilt directory by directory, and if even that hits a
+    truncated directory there is nothing safe to compare against), or no
+    stale removal found.
     """
     if not any(_element_is_removal(e) for e in chunk):
         return None
     tree = repo.get_git_tree(base_commit.tree.sha, recursive=True)
     if tree.truncated:
-        logger.warning(
-            f"Tree of {base_commit.tree.sha} came back truncated; the tree "
-            "request is not retried without its stale removals"
+        try:
+            held = _walk_base_paths(repo, base_commit.tree.sha)
+        except TechnicalError:
+            logger.warning(
+                f"Tree of {base_commit.tree.sha} came back truncated and its "
+                "directory-by-directory walk hit a truncated directory too; "
+                "the tree request is not retried without its stale removals"
+            )
+            return None
+        logger.info(
+            f"Tree of {base_commit.tree.sha} came back truncated; walked it "
+            "directory by directory to prune its stale removals"
         )
-        return None
-    held = {entry.path for entry in tree.tree}
+    else:
+        held = {entry.path for entry in tree.tree}
     pruned = [
         e for e in chunk if not _element_is_removal(e) or e._identity["path"] in held
     ]
@@ -322,7 +370,7 @@ class GithubConfig:
     timestamps: Optional[DirTimestampStore] = None
     # How many directories the truncated-tree fallback reads in parallel
     # (one request per directory; see ``_walk_tree``).
-    tree_fetch_concurrency: int = 8
+    tree_fetch_concurrency: int = TREE_WALK_CONCURRENCY
     # Squash the branch's commit history once it grows past this many
     # commits (0 keeps it); read by ``maintain`` from the store config.
     squash_history_max_commits: int = 0

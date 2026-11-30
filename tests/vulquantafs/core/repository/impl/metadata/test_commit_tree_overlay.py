@@ -108,14 +108,43 @@ class TestCommitTreeOverlay:
         repo.get_git_tree.assert_not_called()
         assert repo.create_git_tree.call_count == 1
 
-    def test_a_truncated_base_listing_reraises(self):
+    def test_a_truncated_base_listing_is_walked_directory_by_directory(self):
         repo, _ = repo_with_base()
-        tree = Mock()
-        tree.truncated = True
-        repo.get_git_tree.return_value = tree
+        root_tree = Mock()
+        root_tree.truncated = True
+        root_tree.tree = [Mock(path="dir", type="tree", sha="subtree")]
+        subtree = Mock()
+        subtree.truncated = False
+        subtree.tree = [Mock(path="kept.txt", type="blob", sha="s1")]
+        repo.get_git_tree.side_effect = lambda sha, recursive=False: (
+            root_tree if recursive else subtree
+        )
+        repo.create_git_tree.side_effect = [bad_object_state(), Mock()]
+
+        sha = commit_tree_overlay(
+            repo, "main", [create("new.txt"), removal("gone.txt")], "msg"
+        )
+
+        assert sha == "newsha"
+        second = repo.create_git_tree.call_args_list[1]
+        assert {e._identity["path"] for e in second.args[0]} == {"new.txt"}
+
+    def test_a_walk_that_hits_a_truncated_directory_reraises(self):
+        repo, _ = repo_with_base()
+        root_tree = Mock()
+        root_tree.truncated = True
+        root_tree.tree = [Mock(path="dir", type="tree", sha="subtree")]
+        subtree = Mock()
+        subtree.truncated = True
+        repo.get_git_tree.side_effect = lambda sha, recursive=False: (
+            root_tree if recursive else subtree
+        )
         repo.create_git_tree.side_effect = bad_object_state()
 
         with pytest.raises(GithubException):
             commit_tree_overlay(repo, "main", [removal("gone.txt")], "msg")
+
+        assert repo.create_git_tree.call_count == 1
+        repo.create_git_commit.assert_not_called()
 
         assert repo.create_git_tree.call_count == 1
