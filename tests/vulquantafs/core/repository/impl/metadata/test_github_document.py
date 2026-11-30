@@ -221,3 +221,75 @@ def decrypts_to(key: bytes, text: str) -> str:
     from vulquantafs.crypto.metadata_blob import decrypt_metadata_blob
 
     return decrypt_metadata_blob(key, text).decode()
+
+
+class FakeContents:
+    """A repository's Contents API for one branch: path -> text."""
+
+    def __init__(self):
+        self.files: dict[str, str] = {}
+        self.branch_exists = True
+
+    def get_contents(self, path, ref=None):
+        if path not in self.files:
+            raise GithubException(404, {"message": "Not Found"}, None)
+        return content_file(self.files[path], sha=f"sha-{len(self.files[path])}")
+
+    def create_file(self, path, message, content, branch=None, **_):
+        if not self.branch_exists:
+            raise GithubException(404, {"message": "Branch not found"}, None)
+        self.files[path] = content
+
+    def update_file(self, path, message, content, sha, branch=None):
+        assert sha == self.get_contents(path).sha
+        self.files[path] = content
+
+
+class TestReplicationBackup:
+    PAYLOAD = b"gzipped-queue-naming-paspoort-scan.pdf"
+
+    async def test_a_plain_store_keeps_a_base64_snapshot(self):
+        fake = FakeContents()
+        repo = repository(fake)
+
+        assert await repo.store_replication_backup(self.PAYLOAD) is True
+        stored = next(iter(fake.files.values()))
+        assert base64.b64decode(stored) == self.PAYLOAD
+        assert await repo.load_replication_backup() == self.PAYLOAD
+
+    async def test_an_encrypted_store_keeps_no_plain_names(self):
+        fake = FakeContents()
+        key = derive_metadata_blob_key(b"k" * 32)
+        repo = repository(fake, blob_key=key)
+
+        assert await repo.store_replication_backup(self.PAYLOAD) is True
+        stored = next(iter(fake.files.values()))
+        assert stored.startswith("VULQUANTAFSMETAV1_")
+        assert b"paspoort" not in base64.urlsafe_b64decode(stored.split("_", 1)[1])
+        assert await repo.load_replication_backup() == self.PAYLOAD
+
+    async def test_a_second_snapshot_replaces_the_first(self):
+        fake = FakeContents()
+        repo = repository(fake)
+
+        await repo.store_replication_backup(b"one")
+        await repo.store_replication_backup(b"two")
+
+        assert len(fake.files) == 1
+        assert await repo.load_replication_backup() == b"two"
+
+    async def test_an_encrypted_store_still_reads_a_plain_snapshot(self):
+        fake = FakeContents()
+        await repository(fake).store_replication_backup(self.PAYLOAD)
+        sealed = repository(fake, blob_key=derive_metadata_blob_key(b"k" * 32))
+
+        assert await sealed.load_replication_backup() == self.PAYLOAD
+
+    async def test_no_snapshot_reads_as_none(self):
+        assert await repository(FakeContents()).load_replication_backup() is None
+
+    async def test_a_missing_branch_is_nothing_to_back_up(self):
+        fake = FakeContents()
+        fake.branch_exists = False
+
+        assert await repository(fake).store_replication_backup(b"x") is False
