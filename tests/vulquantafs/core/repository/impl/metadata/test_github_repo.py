@@ -1411,6 +1411,20 @@ class TestStatsFiles:
         assert sub.stats_sha == "x"
         assert root.stats_sha is None
 
+    def test_a_stats_file_from_before_the_rename_is_skipped_quietly(
+        self, repository, repo, caplog
+    ):
+        with caplog.at_level("WARNING"):
+            root = self.load(
+                repository,
+                repo,
+                [("a.txt.10", "s1"), (".tgdcfsstats.json", "old")],
+            )
+
+        assert [f.name for f in root.files] == ["a.txt"]
+        assert root.stats_sha is None
+        assert "Invalid name format" not in caplog.text
+
     @pytest.mark.asyncio
     async def test_stats_are_read_on_first_use_only(self, repository, repo):
         root = self.load(

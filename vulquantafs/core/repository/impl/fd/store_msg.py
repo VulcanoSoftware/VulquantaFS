@@ -145,7 +145,9 @@ class StoreFDRepository(IFDRepository):
             return
         key = self._foreign_store_of(fr.message_id)
         if key is not None:
-            logger.warning(
+            # Expected once per legacy descriptor, not a fault: a backlog of
+            # thousands logged one warning each in a single afternoon.
+            logger.info(
                 f"File descriptor {fr.message_id} of {fr.name} cannot belong to "
                 f"{self.key}; reading it from {key}"
             )

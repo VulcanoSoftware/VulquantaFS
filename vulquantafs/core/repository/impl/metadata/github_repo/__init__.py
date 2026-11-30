@@ -45,7 +45,11 @@ from .gh_directory import (
     file_ref_segment,
     parse_ref_segment,
 )
-from .stats_file import STATS_COMMIT_PREFIX, STATS_FILE_NAME
+from .stats_file import (
+    LEGACY_STATS_FILE_NAMES,
+    STATS_COMMIT_PREFIX,
+    STATS_FILE_NAME,
+)
 from .tree_snapshot import TreeSnapshot, snapshot_file_name
 
 logger = logging.getLogger(__name__)
@@ -1174,7 +1178,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                 self._dir_at(entry.path, dirs)
             elif entry.type == "blob":
                 parent_path, _, segment = entry.path.rpartition("/")
-                if segment == ".gitkeep":
+                if segment == ".gitkeep" or segment in LEGACY_STATS_FILE_NAMES:
                     continue
                 if segment == STATS_FILE_NAME:
                     # Read on the folder's first listing, not here.
@@ -1307,7 +1311,10 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                     )
             elif content.type == "file":
                 try:
-                    if content.name == ".gitkeep":
+                    if (
+                        content.name == ".gitkeep"
+                        or content.name in LEGACY_STATS_FILE_NAMES
+                    ):
                         continue
                     if content.name == STATS_FILE_NAME:
                         parent_dir.stats_sha = content.sha
