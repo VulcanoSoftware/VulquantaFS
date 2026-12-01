@@ -139,6 +139,16 @@ class GitlabRequestGate:
                     self._streak = 0
                 return None
             now = time.monotonic()
+            # The limit is per minute: pace below it so the next wave
+            # does not hit it again.
+            for key, value in headers.items():
+                if key.lower() == "ratelimit-limit":
+                    try:
+                        per_minute = float(value)
+                    except ValueError:
+                        break
+                    if per_minute > 0 and math.isfinite(per_minute):
+                        self._spacing = max(self._spacing, 60 / (per_minute * 0.8))
             if ticket.epoch == self._epoch or not self._streak:
                 self._epoch += 1
                 self._streak = min(self._streak + 1, 10)

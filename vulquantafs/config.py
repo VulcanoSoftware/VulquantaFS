@@ -401,7 +401,9 @@ class GitlabRepoConfig:
 
     blob_fetch_concurrency: int = DEFAULT_BLOB_FETCH_CONCURRENCY
     # Proactive pacing shared by all metadata stores on this GitLab host.
-    requests_per_second: float = 4.0
+    # gitlab.com's free plan allows 100 requests a minute per user
+    # (burst_traffic_per_user_free_plan); 1.5/s stays under it.
+    requests_per_second: float = 1.5
     # Like ``github_repo``: squash the branch's commit history once it
     # grew past this many commits (0 keeps every commit, the default).
     # GitLab's commits API cannot create a parentless commit, so the

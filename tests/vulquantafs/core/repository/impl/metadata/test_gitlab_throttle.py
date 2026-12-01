@@ -128,3 +128,10 @@ def test_the_rate_limit_warning_names_the_limit_that_was_hit(caplog):
         )
     assert "RateLimit-Name=throttle_authenticated_api" in caplog.text
     assert "Retry-After=7" in caplog.text
+
+
+def test_a_reported_limit_slows_the_pacing_below_it():
+    gate = GitlabRequestGate("gitlab.test", 4)
+    ticket = gate.acquire()
+    gate.finish(ticket, 429, {"ratelimit-limit": "100"})
+    assert gate._spacing == pytest.approx(60 / 80)
