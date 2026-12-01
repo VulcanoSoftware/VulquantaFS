@@ -835,6 +835,78 @@ class TestProbedLoad:
 
 
 class TestHeal:
+    async def test_a_cooldown_defers_a_stale_mirror_once_per_stall(self, caplog):
+        """The shape of the twelve silent hours: a mirror behind on its
+        writes that every heal skips while the rate-limit cooldown lasts.
+        Each individual skip is routine, but the stall has to be named in
+        the log once -- not once per cycle -- and the note has to clear
+        when the store takes a write again."""
+
+        class CooldownMirror(FakeMetadataRepo):
+            def __init__(self, name: str, *args, **kwargs):
+                super().__init__(name, *args, **kwargs)
+                self.cooling = False
+
+            def write_in_cooldown(self) -> bool:
+                return self.cooling
+
+        def notes() -> int:
+            return len([r for r in caplog.records if "awaits a re-sync" in r.message])
+
+        primary = FakeMetadataRepo("primary")
+        mirror = CooldownMirror("mirror", push_full_error=TechnicalError("down"))
+        layer = replicated(primary, mirror)
+        layer.metadata = tree("a")
+        with caplog.at_level(
+            logging.INFO, logger="vulquantafs.core.repository.impl.metadata.replicated"
+        ):
+            await layer.push()
+            assert layer.stale_stores() == ["mirror"]
+
+            mirror.push_full_error = None
+            mirror.cooling = True
+            await layer.heal()
+            await layer.heal()
+            await layer.heal()
+            assert notes() == 1
+
+            mirror.cooling = False
+            await layer.heal()
+            assert layer.stale_stores() == []
+            assert any("is back in sync" in r.message for r in caplog.records)
+
+            mirror.push_full_error = TechnicalError("down again")
+            await layer.push()
+            assert layer.stale_stores() == ["mirror"]
+            mirror.push_full_error = None
+            mirror.cooling = True
+            caplog.clear()
+            await layer.heal()
+            await layer.heal()
+            assert notes() == 1
+
+    async def test_a_cooldown_does_not_note_an_up_to_date_store(self, caplog):
+        """A healthy store sitting out a cooldown awaits nothing; the heal
+        skipping it must stay silent."""
+
+        class CooldownMirror(FakeMetadataRepo):
+            def __init__(self, name: str, *args, **kwargs):
+                super().__init__(name, *args, **kwargs)
+                self.cooling = False
+
+            def write_in_cooldown(self) -> bool:
+                return self.cooling
+
+        primary = FakeMetadataRepo("primary")
+        mirror = CooldownMirror("mirror")
+        layer = replicated(primary, mirror)
+        layer.metadata = tree("a")
+        with caplog.at_level(
+            logging.INFO, logger="vulquantafs.core.repository.impl.metadata.replicated"
+        ):
+            await layer.heal()
+            assert not [r for r in caplog.records if "awaits a re-sync" in r.message]
+
     async def test_a_slow_heal_does_not_block_the_other_stores(self):
         """The shape of the bulk upload over a rate-limited mirror: the
         heal grinds through a full re-sync of the stale mirror while the

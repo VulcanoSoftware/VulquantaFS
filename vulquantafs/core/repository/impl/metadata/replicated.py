@@ -116,6 +116,9 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
         self._skipped: dict[str, str] = {}
         # The boot's first push, once init() has run; see init().
         self._initial_push: Optional[asyncio.Task] = None
+        # Stores whose "awaits a re-sync" cooldown note is out; see
+        # _note_cooldown_skip.
+        self._cooldown_noted: Set[str] = set()
         # One write at a time per store: an ordinary push, the journal
         # flush and the heal may all want the same store. Two pushes hold
         # the same shared tree object, so their order is without effect.
@@ -498,6 +501,32 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
         now = time.time()
         tree.revision = now if tree.revision is None else max(tree.revision, now)
 
+    def _note_cooldown_skip(self, store: MetadataStore) -> None:
+        """Say once per stall that a store behind on its writes is deferred
+        for as long as the rate-limit cooldown lasts.
+
+        A mirror can stay that way for hours -- a paced catch-up against a
+        strict per-minute limit, or a long full sync that every 429 sends
+        back to the heal cycle. Every individual skip is routine; the
+        stall itself is not, and without one line about it the operator
+        watches a mirror fall behind in total silence (measured: twelve
+        hours without a single GitLab commit and not one log line about
+        it). The note clears when the store takes a write again.
+        """
+        if store.key in self._cooldown_noted:
+            return
+        if (
+            store.key not in self._stale
+            and store.key not in self._skipped
+            and store.key not in self._pending_batches
+        ):
+            return
+        self._cooldown_noted.add(store.key)
+        logger.info(
+            f"Metadata store {store.key} awaits a re-sync; the GitLab "
+            f"rate-limit cooldown defers it to the heal worker"
+        )
+
     async def _write(
         self, store: MetadataStore, full: bool
     ) -> tuple[bool, Optional[str]]:
@@ -506,6 +535,7 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
         skipped, when it cannot hold the document at all) for the heal."""
         if store.repo.write_in_cooldown():
             self._stale.add(store.key)
+            self._note_cooldown_skip(store)
             return False, "GitLab rate-limit cooldown active"
         pending = store.key in self._pending_batches
         self._pending_batches.discard(store.key)
@@ -541,6 +571,7 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
             logger.info(f"Metadata store {store.key} is back in sync")
         self._stale.discard(store.key)
         self._skipped.pop(store.key, None)
+        self._cooldown_noted.discard(store.key)
         return True, None
 
     async def heal(self) -> None:
@@ -562,7 +593,10 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
             return
 
         async def sync(store: MetadataStore) -> None:
-            if store.repo.write_in_cooldown() or self._store_locks[store.key].locked():
+            if self._store_locks[store.key].locked():
+                return
+            if store.repo.write_in_cooldown():
+                self._note_cooldown_skip(store)
                 return
             async with self._store_locks[store.key]:
                 if (
