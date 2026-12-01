@@ -47,6 +47,9 @@ from dataclasses import dataclass
 from typing import AsyncIterator, Iterable, List, Optional, Sequence, Set
 
 from vulquantafs.core.model import TGFSDirectory, TGFSFileRef, TGFSMetadata
+from vulquantafs.core.repository.impl.metadata.gitlab_throttle import (
+    GitlabRateLimited,
+)
 from vulquantafs.core.repository.interface import IMetaDataRepository
 from vulquantafs.errors import (
     MetadataBlobTooLarge,
@@ -388,6 +391,9 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
             try:
                 async with self._store_locks[store.key]:
                     stored = await store.repo.store_replication_backup(data) or stored
+            except GitlabRateLimited as ex:
+                # The gate already warned when the limit was hit.
+                logger.debug(f"Queue backup to {store.key} deferred: {ex}")
             except Exception as ex:
                 logger.warning(
                     f"Backing up the replication queue to store "
@@ -581,6 +587,8 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
                 continue
             try:
                 await store.repo.maintain()
+            except GitlabRateLimited as ex:
+                logger.debug(f"Maintaining {store.key} deferred: {ex}")
             except Exception as ex:
                 logger.warning(f"Maintaining metadata store {store.key} failed: {ex}")
 

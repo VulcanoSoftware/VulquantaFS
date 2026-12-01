@@ -115,3 +115,16 @@ async def test_both_transports_share_pacing_and_cooldown_over_local_http():
             assert received[-1] - received[1] >= 0.18
         finally:
             await doc.close()
+
+
+def test_the_rate_limit_warning_names_the_limit_that_was_hit(caplog):
+    gate = GitlabRequestGate("gitlab.test", 10)
+    ticket = gate.acquire()
+    with caplog.at_level("WARNING"):
+        gate.finish(
+            ticket,
+            429,
+            {"RateLimit-Name": "throttle_authenticated_api", "Retry-After": "7"},
+        )
+    assert "RateLimit-Name=throttle_authenticated_api" in caplog.text
+    assert "Retry-After=7" in caplog.text

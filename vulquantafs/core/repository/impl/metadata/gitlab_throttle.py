@@ -53,6 +53,16 @@ def _header_delay(headers: Mapping[str, str]) -> float:
     return max((0.0, *(n for n in (seconds, reset) if math.isfinite(n))))
 
 
+def _limit_details(headers: Mapping[str, str]) -> str:
+    """The headers that say which limit was hit, for the warning."""
+    shown = [
+        f"{k}={v}"
+        for k, v in headers.items()
+        if k.lower().startswith("ratelimit") or k.lower() == "retry-after"
+    ]
+    return f" ({', '.join(shown)})" if shown else ""
+
+
 def gate_for(base_url: str, requests_per_second: float) -> "GitlabRequestGate":
     # GitLab may limit by account, project, endpoint or source IP. Pace
     # every store talking to the same host, including different layouts
@@ -137,7 +147,10 @@ class GitlabRequestGate:
                 delay = max(server_delay, min(backoff * jitter, MAX_BACKOFF_SECONDS))
                 self._paused_until = max(self._paused_until, now + delay)
                 logger.warning(
-                    "GitLab rate limited %s; waiting %.1fs", self._host, delay
+                    "GitLab rate limited %s; waiting %.1fs%s",
+                    self._host,
+                    delay,
+                    _limit_details(headers),
                 )
             elif server_delay:
                 self._paused_until = max(self._paused_until, now + server_delay)
