@@ -119,6 +119,12 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
         # Stores whose "awaits a re-sync" cooldown note is out; see
         # _note_cooldown_skip.
         self._cooldown_noted: Set[str] = set()
+        # Stores whose "a write is still running" note is out; see
+        # _note_busy_skip.
+        self._busy_noted: Set[str] = set()
+        # Whether the heal already said it is waiting for the startup push
+        # to finish; said once per gate episode, see heal().
+        self._gated_note_out = False
         # One write at a time per store: an ordinary push, the journal
         # flush and the heal may all want the same store. Two pushes hold
         # the same shared tree object, so their order is without effect.
@@ -527,6 +533,31 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
             f"rate-limit cooldown defers it to the heal worker"
         )
 
+    def _note_busy_skip(self, store: MetadataStore) -> None:
+        """Say once per stall that the heal deferred to a write that is
+        still holding the store.
+
+        A full re-sync can hold its store's lock for a long stretch -- a
+        slow remote, a busy writer thread, a gate waiting out a pause --
+        and every heal cycle that finds the lock taken used to say
+        nothing at all (measured: five minutes of heal cycles with a
+        stale mirror and not one line about why). The note clears when
+        the store's write finishes, whatever the outcome.
+        """
+        if store.key in self._busy_noted:
+            return
+        if (
+            store.key not in self._stale
+            and store.key not in self._skipped
+            and store.key not in self._pending_batches
+        ):
+            return
+        self._busy_noted.add(store.key)
+        logger.info(
+            f"Metadata store {store.key} awaits a re-sync; a write of that "
+            f"store is still running, the heal defers to it"
+        )
+
     async def _write(
         self, store: MetadataStore, full: bool
     ) -> tuple[bool, Optional[str]]:
@@ -539,6 +570,10 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
             return False, "GitLab rate-limit cooldown active"
         pending = store.key in self._pending_batches
         self._pending_batches.discard(store.key)
+        resyncing = full and store.key in self._stale
+        if resyncing:
+            logger.info(f"Re-syncing {store.key} with a full write")
+        started = time.monotonic()
         try:
             if full:
                 await store.repo.push_full()
@@ -550,6 +585,7 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
             raise
         except MetadataBlobTooLarge as ex:
             reason = str(ex)
+            self._busy_noted.discard(store.key)
             if store.key not in self._skipped:
                 logger.warning(
                     f"Metadata store {store.key} cannot hold the metadata "
@@ -561,6 +597,7 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
         except Exception as ex:
             reason = str(ex) or repr(ex)
             self._stale.add(store.key)
+            self._busy_noted.discard(store.key)
             if not store.repo.write_in_cooldown():
                 logger.error(
                     f"Writing the metadata to store {store.key} failed; it will "
@@ -568,10 +605,17 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
                 )
             return False, reason
         if store.key in self._stale or store.key in self._skipped:
-            logger.info(f"Metadata store {store.key} is back in sync")
+            if resyncing:
+                logger.info(
+                    f"Metadata store {store.key} is back in sync; the full "
+                    f"re-sync took {int(time.monotonic() - started)} s"
+                )
+            else:
+                logger.info(f"Metadata store {store.key} is back in sync")
         self._stale.discard(store.key)
         self._skipped.pop(store.key, None)
         self._cooldown_noted.discard(store.key)
+        self._busy_noted.discard(store.key)
         return True, None
 
     async def heal(self) -> None:
@@ -585,7 +629,18 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
         deliberately separate so history reads don't hold a write lock.
         """
         if self._initial_push is not None and not self._initial_push.done():
+            # A startup push that drags on used to gate every heal cycle
+            # in total silence (measured: ten heal cycles against a stale
+            # mirror without one line about why nothing moved).
+            if not self._gated_note_out and (self._stale or self._skipped):
+                self._gated_note_out = True
+                logger.info(
+                    f"The heal cycle waits for the startup push of the "
+                    f"metadata stores to finish; {', '.join(self.stale_stores())} "
+                    f"still await a re-sync"
+                )
             return
+        self._gated_note_out = False
         await self._heal()
 
     async def _heal(self) -> None:
@@ -594,6 +649,7 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
 
         async def sync(store: MetadataStore) -> None:
             if self._store_locks[store.key].locked():
+                self._note_busy_skip(store)
                 return
             if store.repo.write_in_cooldown():
                 self._note_cooldown_skip(store)

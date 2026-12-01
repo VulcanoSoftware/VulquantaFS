@@ -885,6 +885,93 @@ class TestHeal:
             await layer.heal()
             assert notes() == 1
 
+    def notes(self, caplog, needle: str) -> list:
+        return [r for r in caplog.records if needle in r.message]
+
+    async def test_a_startup_push_that_drags_on_says_so_once(self, caplog):
+        """The gated heal of a dragging startup push used to be the
+        quietest place in the log: every cycle returned before the heal
+        even looked at the stores. One line names the situation, and the
+        heal resumes normally once the startup push is done."""
+        primary = FakeMetadataRepo("primary")
+        mirror = FakeMetadataRepo("mirror", push_full_error=TechnicalError("down"))
+        layer = replicated(primary, mirror)
+        layer.metadata = tree("a")
+        await layer.push()
+        assert layer.stale_stores() == ["mirror"]
+
+        stuck = asyncio.create_task(asyncio.sleep(3600))
+        layer._initial_push = stuck
+        with caplog.at_level(
+            logging.INFO, logger="vulquantafs.core.repository.impl.metadata.replicated"
+        ):
+            await layer.heal()
+            await layer.heal()
+            assert len(self.notes(caplog, "waits for the startup push")) == 1
+
+            stuck.cancel()
+            layer._initial_push = None
+            mirror.push_full_error = None
+            await layer.heal()
+            assert layer.stale_stores() == []
+            assert len(self.notes(caplog, "waits for the startup push")) == 1
+
+    async def test_a_running_write_defers_the_heal_once_per_stall(self, caplog):
+        """A full re-sync that holds its store's lock for a long stretch
+        made every heal cycle skip the store without a word. The deferral
+        is named once, and the note clears when the write is done."""
+        primary = FakeMetadataRepo("primary")
+        mirror = FakeMetadataRepo("mirror", push_full_error=TechnicalError("down"))
+        layer = replicated(primary, mirror)
+        layer.metadata = tree("a")
+        await layer.push()
+        assert layer.stale_stores() == ["mirror"]
+
+        lock = layer._store_locks["mirror"]
+        with caplog.at_level(
+            logging.INFO, logger="vulquantafs.core.repository.impl.metadata.replicated"
+        ):
+            await lock.acquire()
+            await layer.heal()
+            await layer.heal()
+            assert len(self.notes(caplog, "still running, the heal defers")) == 1
+
+            lock.release()
+            mirror.push_full_error = None
+            await layer.heal()
+            assert layer.stale_stores() == []
+
+            mirror.push_full_error = TechnicalError("down again")
+            await layer.push()
+            assert layer.stale_stores() == ["mirror"]
+            mirror.push_full_error = None
+            await lock.acquire()
+            caplog.clear()
+            await layer.heal()
+            await layer.heal()
+            assert len(self.notes(caplog, "still running, the heal defers")) == 1
+            lock.release()
+
+    async def test_a_full_resync_names_its_start_and_duration(self, caplog):
+        """A full re-sync commits only at the end, so a slow one is
+        invisible on the remote while it runs: the log has to say that
+        one is underway, and how long it took."""
+        primary = FakeMetadataRepo("primary")
+        mirror = FakeMetadataRepo("mirror", push_full_error=TechnicalError("down"))
+        layer = replicated(primary, mirror)
+        layer.metadata = tree("a")
+        await layer.push()
+        assert layer.stale_stores() == ["mirror"]
+
+        mirror.push_full_error = None
+        with caplog.at_level(
+            logging.INFO, logger="vulquantafs.core.repository.impl.metadata.replicated"
+        ):
+            await layer.heal()
+            assert layer.stale_stores() == []
+            assert len(self.notes(caplog, "Re-syncing mirror with a full write")) == 1
+            assert len(self.notes(caplog, "the full re-sync took")) == 1
+
     async def test_a_cooldown_does_not_note_an_up_to_date_store(self, caplog):
         """A healthy store sitting out a cooldown awaits nothing; the heal
         skipping it must stay silent."""
