@@ -537,6 +537,8 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
                     f"be re-synced once it is available again: {reason}"
                 )
             return False, reason
+        if store.key in self._stale or store.key in self._skipped:
+            logger.info(f"Metadata store {store.key} is back in sync")
         self._stale.discard(store.key)
         self._skipped.pop(store.key, None)
         return True, None
