@@ -726,6 +726,49 @@ class TestProbedLoad:
         assert mirror.get_calls == 1
         assert layer.stale_stores() == ["primary"]
 
+    async def test_the_boot_names_each_store_head_and_its_date(self, caplog):
+        primary = FakeMetadataRepo(
+            "primary", tree("primary"), revision_hint=1_000_000.0
+        )
+        mirror = FakeMetadataRepo("mirror", tree("mirror"), revision_hint=None)
+        layer = replicated(primary, mirror)
+
+        with caplog.at_level(
+            logging.INFO,
+            logger="vulquantafs.core.repository.impl.metadata.replicated",
+        ):
+            await layer.init()
+
+        messages = [r.getMessage() for r in caplog.records]
+        assert any(
+            "Metadata store primary dates its head at" in m and "1970-01-12" in m
+            for m in messages
+        )
+
+    async def test_an_undatable_head_warns_and_loses_to_a_dated_mirror(self, caplog):
+        """The shape of the boot that sat silent for minutes: a primary
+        whose head could not be dated ranked below the stale dated mirror,
+        and the load went off to read the mirror in full."""
+        primary = FakeMetadataRepo("primary", tree("primary"), revision_hint=None)
+        mirror = FakeMetadataRepo("mirror", tree("mirror"), revision_hint=1_000_000.0)
+        layer = replicated(primary, mirror)
+
+        with caplog.at_level(
+            logging.INFO,
+            logger="vulquantafs.core.repository.impl.metadata.replicated",
+        ):
+            await layer.init()
+
+        messages = [r.getMessage() for r in caplog.records]
+        assert any(
+            "Metadata store primary could not date its branch head" in m
+            for m in messages
+        )
+        assert any("Reading the full metadata tree of mirror" in m for m in messages)
+        assert any("Read the full metadata tree of mirror in " in m for m in messages)
+        assert mirror.get_calls == 1
+        assert layer.stale_stores() == ["primary"]
+
     async def test_a_store_without_a_cheap_answer_defers_to_the_full_load(self):
         primary = FakeMetadataRepo(
             "primary", tree("primary"), revision_hint=1_000_000.0

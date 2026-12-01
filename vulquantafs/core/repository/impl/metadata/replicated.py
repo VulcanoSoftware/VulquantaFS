@@ -44,6 +44,7 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import AsyncIterator, Iterable, List, Optional, Sequence, Set
 
 from vulquantafs.core.model import TGFSDirectory, TGFSFileRef, TGFSMetadata
@@ -226,7 +227,21 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
         async def probe(store: MetadataStore) -> tuple[TGFSMetadata, bool]:
             revision = await store.repo.head_revision()
             if revision is None:
+                # An undatable head cannot rank: the ranking below treats
+                # the store as if it never wrote, so a merely dated mirror
+                # beats it and the full read decides. A healthy tree store
+                # always dates its head, so this line marks the anomaly
+                # that made a stale mirror win the boot.
+                logger.warning(
+                    f"Metadata store {store.key} could not date its branch "
+                    f"head; ranking it below every dated store and reading "
+                    f"its full tree now"
+                )
                 return await store.repo.get(), True
+            logger.info(
+                f"Metadata store {store.key} dates its head at "
+                f"{datetime.fromtimestamp(revision, timezone.utc).isoformat()}"
+            )
             return TGFSMetadata(dir=TGFSDirectory.root_dir(), revision=revision), False
 
         def failed(store: MetadataStore, ex: Exception) -> None:
@@ -301,6 +316,19 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
         loaded: Set[str],
     ) -> AsyncIterator[tuple[MetadataStore, TGFSMetadata | Exception]]:
         """Keep the freshness order, but give a slow load a warm fallback."""
+
+        async def read(store: MetadataStore) -> TGFSMetadata:
+            # A full read of a grown, paced store costs minutes of quiet;
+            # without these lines a boot waiting on it looks hung.
+            started = time.monotonic()
+            logger.info(f"Reading the full metadata tree of {store.key}")
+            tree = await store.repo.get()
+            logger.info(
+                f"Read the full metadata tree of {store.key} "
+                f"in {time.monotonic() - started:.1f} s"
+            )
+            return tree
+
         remaining = list(candidates)
         reads: dict[str, asyncio.Task[TGFSMetadata]] = {}
         try:
@@ -312,15 +340,13 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
                     return
                 task = reads.get(winner.key)
                 if task is None:
-                    task = reads[winner.key] = asyncio.create_task(winner.repo.get())
+                    task = reads[winner.key] = asyncio.create_task(read(winner))
                 if remaining and len(reads) == 1:
                     fallback, _ = self._freshest(remaining)
                     if fallback.key not in loaded:
                         done, _ = await asyncio.wait({task}, timeout=LOAD_HEDGE_SECONDS)
                         if not done:
-                            reads[fallback.key] = asyncio.create_task(
-                                fallback.repo.get()
-                            )
+                            reads[fallback.key] = asyncio.create_task(read(fallback))
                 try:
                     tree = await task
                 except Exception as ex:
