@@ -15,6 +15,9 @@ from github.Repository import Repository
 from vulquantafs.config import GithubRepoConfig
 from vulquantafs.core.model import FileStat, TGFSDirectory, TGFSFileRef, TGFSMetadata
 from vulquantafs.core.repository.impl.metadata.breaker import FailFastRepository
+from vulquantafs.core.repository.impl.metadata.gitlab_throttle import (
+    GitlabRateLimited,
+)
 from vulquantafs.core.repository.impl.metadata.github_repo import (
     GithubRepoMetadataRepository,
 )
@@ -1816,6 +1819,34 @@ class TestPushFullSync:
         mock_ghc.repo.create_git_tree.assert_not_called()
         mock_ghc.repo.create_git_commit.assert_not_called()
         ref.edit.assert_not_called()
+
+    @patch("vulquantafs.core.repository.impl.metadata.github_repo.Github")
+    @pytest.mark.asyncio
+    async def test_push_full_does_not_retry_a_rate_limit_as_a_branch_move(
+        self, mock_github_class, mock_github_config, mock_ghc
+    ):
+        """A 429 inside the sync is refused once, not mistaken for a branch
+        move: re-listing the whole tree for each retry burns paced requests
+        against the limit that just refused the write, and the heal cycle
+        resumes from the listing checkpoint once the cooldown is over."""
+        repository = self.build_repository(
+            mock_github_class, mock_github_config, mock_ghc
+        )
+        repository.metadata = self.plain_tree()
+        self.sync_tree(mock_ghc.repo, [])
+
+        ref = Mock()
+        ref.object.sha = "commitsha"
+        mock_ghc.repo.get_git_ref.return_value = ref
+        mock_ghc.repo.get_git_commit.return_value = Mock()
+        mock_ghc.repo.create_git_tree.side_effect = GitlabRateLimited(
+            time.monotonic() + 5
+        )
+
+        with pytest.raises(GitlabRateLimited):
+            await repository.push_full()
+
+        assert mock_ghc.repo.create_git_tree.call_count == 1
 
     @patch("vulquantafs.core.repository.impl.metadata.github_repo.Github")
     @pytest.mark.asyncio

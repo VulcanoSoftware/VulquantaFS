@@ -22,6 +22,9 @@ from vulquantafs.core.repository.impl.metadata.breaker import (
     StoreCircuitBreaker,
     probe_github_branch,
 )
+from vulquantafs.core.repository.impl.metadata.gitlab_throttle import (
+    GitlabRateLimited,
+)
 from vulquantafs.core.repository.interface import IMetaDataRepository
 from vulquantafs.crypto.metadata_blob import (
     decrypt_metadata_blob,
@@ -752,6 +755,13 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                     f"Sync VulquantaFS metadata tree ({len(creates)} created, "
                     f"{len(deletes)} deleted)",
                 )
+            except GitlabRateLimited:
+                # A rate limit is not a branch move: the retry would re-read
+                # the whole tree, burning paced requests against the very
+                # limit that just refused the write. The heal cycle resumes
+                # the sync from its listing checkpoint once the cooldown is
+                # over anyway.
+                raise
             except GithubException as ex:
                 if attempt + 1 == SYNC_COMMIT_ATTEMPTS:
                     raise
