@@ -2,19 +2,16 @@ name: Deploy site to GitHub Pages
 
 # One Pages site per repository: the Next.js web frontend at the site root and
 # the Docusaurus documentation under /docs/, both served beneath the
-# repository's own name (e.g. /VulquantaFS/ and /VulquantaFS/docs/).
+# repository's own name (e.g. /VulquantaFS/ and /VulquantaFS/docs/) and
+# assembled into a single artifact below.
 #
-# The site can be served two ways, and the repository variable
-# PAGES_FROM_BRANCH chooses between them: unset (the default) deploys the
-# artifact below exactly as before; set to `true`, the same assembled site
-# is pushed to the `gh-pages` branch instead and the artifact deploy is
-# skipped. The branch form is what makes the per-branch Pages previews of
-# pages-preview.yml possible (one Pages site cannot serve both ways), so
-# the switch is: set PAGES_FROM_BRANCH=true here in the variables, then in
-# Settings > Pages choose "Deploy from a branch" with `gh-pages` /(root).
-# The branch push keeps the preview directories (keep_files: true), so the
-# production deploy never wipes the pr-preview/ directories of
-# pages-preview.yml, and the previews never touch this workflow's files.
+# A Pages deployment is always the whole site, so the per-branch previews of
+# pages-preview.yml (under pr-preview/) are carried over from the live site
+# state before this deploy replaces it: every deploy of this workflow and of
+# pages-preview.yml uploads the site it deploys as the pages-site-state
+# artifact (90 days), and the next deploy merges its own content over that
+# state. All site deployments share the "pages" concurrency group, so two
+# of them can never race.
 
 on:
   push:
@@ -22,9 +19,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
   pages: write
   id-token: write
+  actions: read
 
 concurrency:
   group: "pages"
@@ -90,28 +88,39 @@ jobs:
           cp -r vulquantafs-gh-pages/out/. site/
           cp -r docusaurus/build/. site/docs/
 
-      # Serves the site when Pages is set to "Deploy from a branch"
-      # (PAGES_FROM_BRANCH=true). Pushing the branch is harmless while the
-      # site is still served from the artifact deploy below -- GitHub
-      # ignores the branch in that mode -- so it always runs. keep_files
-      # leaves the pr-preview/ directories of pages-preview.yml alone.
-      - name: Push the site to the gh-pages branch
-        uses: peaceiris/actions-gh-pages@v4
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_branch: gh-pages
-          publish_dir: ./site
-          keep_files: true
-          full_commit_message: "Deploy site from ${{ github.sha }}"
+      # The production site replaces everything except the previews, which
+      # belong to their pull requests, not to master.
+      - name: Carry the branch previews over from the live site
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          artifact_id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=pages-site-state" \
+            --jq '[.artifacts[] | select(.expired == false)][0].id' 2>/dev/null || true)
+          if [ -n "$artifact_id" ]; then
+            gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" > live.zip
+            mkdir -p live
+            unzip -q live.zip -d live
+            find live -mindepth 1 -maxdepth 1 ! -name pr-preview -exec rm -rf {} +
+            cp -r site/. live/
+            rm -rf site
+            mv live site
+          fi
 
       - name: Upload artifact
-        if: vars.PAGES_FROM_BRANCH != 'true'
         uses: actions/upload-pages-artifact@v4
         with:
           path: ./site
 
+      # The deploy artifact expires after a day; this copy is what the next
+      # deploy of the site (production or a preview) merges over.
+      - name: Store the deployed site state
+        uses: actions/upload-artifact@v4
+        with:
+          name: pages-site-state
+          path: ./site
+          retention-days: 90
+
   deploy:
-    if: vars.PAGES_FROM_BRANCH != 'true'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
