@@ -10,6 +10,7 @@ configured proxy and never falls back to a direct connection.
 import asyncio
 import ipaddress
 import logging
+import socket
 from typing import Any, Dict, Optional, Tuple, Type
 
 import aiohttp
@@ -194,6 +195,18 @@ async def verify_proxy(proxy: ProxyConfig) -> None:
                 "(host.docker.internal with "
                 "--add-host=host.docker.internal:host-gateway, the docker "
                 "bridge ip, or --network host)"
+            )
+        elif proxy.host.lower() == "host.docker.internal" and isinstance(
+            ex, socket.gaierror
+        ):
+            # The name only resolves when the run command maps it to the
+            # host; without that flag the lookup fails before any proxy
+            # is ever contacted.
+            message += (
+                "; host.docker.internal does not resolve inside the "
+                "container -- start the container with "
+                "--add-host=host.docker.internal:host-gateway (or run it "
+                "with --network host)"
             )
         raise ConnectionError(message) from ex
     finally:

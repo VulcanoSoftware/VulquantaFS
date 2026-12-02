@@ -169,6 +169,13 @@ class TestVerifyProxy:
             await verify_proxy(proxy)
 
     @pytest.mark.asyncio
+    async def test_an_unresolvable_host_docker_internal_hints_at_add_host(self):
+        proxy = ProxyConfig(url="socks5h://host.docker.internal:40000")
+
+        with pytest.raises(ConnectionError, match="--add-host="):
+            await verify_proxy(proxy)
+
+    @pytest.mark.asyncio
     async def test_an_unreachable_remote_proxy_has_no_loopback_hint(self):
         proxy = ProxyConfig(url="socks5://proxy.example:9")
 
