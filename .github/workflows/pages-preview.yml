@@ -242,6 +242,7 @@ jobs:
         uses: marocchino/sticky-pull-request-comment@v2
         with:
           header: pages-preview
+          number: ${{ steps.preview.outputs.pr }}
           message: |
             ### ✅ Pages preview deployed
 
@@ -263,6 +264,7 @@ jobs:
         uses: marocchino/sticky-pull-request-comment@v2
         with:
           header: pages-preview
+          number: ${{ steps.preview.outputs.pr }}
           message: |
             ### ❌ Pages preview failed
 
