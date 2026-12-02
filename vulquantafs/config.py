@@ -936,7 +936,7 @@ class ListingConfig:
         )
 
 
-PROXY_SCHEMES = ("socks5", "socks4", "http", "https")
+PROXY_SCHEMES = ("socks5", "socks5h", "socks4", "http", "https")
 
 
 def _parse_proxy_url(url: str) -> urllib.parse.ParseResult:
@@ -957,7 +957,9 @@ def _parse_proxy_url(url: str) -> urllib.parse.ParseResult:
 class ProxyConfig:
     """One outbound proxy, given as a URL.
 
-    ``socks5://user:pass@proxy.example:1080`` or ``http://proxy:8080``.
+    ``socks5://user:pass@proxy.example:1080``,
+    ``socks5h://proxy.example:1080`` (socks5 with the hostname resolved at
+    the proxy) or ``http://proxy:8080``.
     Every connection to the platform this proxy is assigned to runs
     through it; there is never a direct fallback.
     """

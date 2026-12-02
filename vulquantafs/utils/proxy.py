@@ -28,7 +28,10 @@ def telethon_proxy(proxy: Optional[ProxyConfig]) -> Optional[Tuple[Any, ...]]:
     if proxy is None:
         return None
     return (
-        proxy.scheme,
+        # python-socks knows no socks5h type; rdns=True below already
+        # resolves the target hostname at the proxy, which is what
+        # socks5h means.
+        "socks5" if proxy.scheme == "socks5h" else proxy.scheme,
         proxy.host,
         proxy.port,
         True,
@@ -42,7 +45,9 @@ def pyrogram_proxy(proxy: Optional[ProxyConfig]) -> Optional[Dict[str, Any]]:
     if proxy is None:
         return None
     return {
-        "scheme": proxy.scheme,
+        # Pyrogram only knows socks5; it has no remote-dns switch, so
+        # socks5h falls back to plain socks5 there.
+        "scheme": "socks5" if proxy.scheme == "socks5h" else proxy.scheme,
         "hostname": proxy.host,
         "port": proxy.port,
         "username": proxy.username,
@@ -58,10 +63,15 @@ def aiohttp_connector(proxy: Optional[ProxyConfig]) -> Optional[aiohttp.BaseConn
     not know the ``https`` scheme -- so they go per-request through
     :func:`aiohttp_request_proxy` instead.
     """
-    if proxy is None or proxy.scheme not in ("socks4", "socks5"):
+    if proxy is None or proxy.scheme not in ("socks4", "socks5", "socks5h"):
         return None
     from aiohttp_socks import ProxyConnector
 
+    if proxy.scheme == "socks5h":
+        # aiohttp-socks parses no socks5h scheme; socks5 with rdns is it.
+        return ProxyConnector.from_url(
+            proxy.url.replace("socks5h://", "socks5://", 1), rdns=True
+        )
     return ProxyConnector.from_url(proxy.url)
 
 
@@ -140,7 +150,7 @@ def urllib3_proxy_manager(
     """A pool manager for plain ``urllib3`` callers, or ``None``."""
     if proxy is None:
         return None
-    if proxy.scheme in ("socks4", "socks5"):
+    if proxy.scheme in ("socks4", "socks5", "socks5h"):
         from urllib3.contrib.socks import SOCKSProxyManager
 
         return SOCKSProxyManager(proxy.url)

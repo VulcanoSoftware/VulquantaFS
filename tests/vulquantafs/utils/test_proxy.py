@@ -11,6 +11,7 @@ from vulquantafs.utils.proxy import (
     pyrogram_proxy,
     requests_session,
     telethon_proxy,
+    urllib3_proxy_manager,
     verify_proxy,
 )
 
@@ -57,6 +58,45 @@ class TestClientProxies:
             assert connector is not None
             assert aiohttp_request_proxy(proxy) is None
             await connector.close()
+
+    def test_socks5h_resolves_dns_at_the_proxy(self):
+        proxy = ProxyConfig(url="socks5h://user:pass@proxy.example:1080")
+
+        assert telethon_proxy(proxy) == (
+            "socks5",
+            "proxy.example",
+            1080,
+            True,
+            "user",
+            "pass",
+        )
+        assert pyrogram_proxy(proxy) == {
+            "scheme": "socks5",
+            "hostname": "proxy.example",
+            "port": 1080,
+            "username": "user",
+            "password": "pass",
+        }
+        assert requests_session(proxy).proxies == {
+            "http": proxy.url,
+            "https": proxy.url,
+        }
+
+    @pytest.mark.asyncio
+    async def test_socks5h_rides_the_aiohttp_connector(self):
+        proxy = ProxyConfig(url="socks5h://proxy.example:1080")
+        connector = aiohttp_connector(proxy)
+
+        assert connector is not None
+        assert aiohttp_request_proxy(proxy) is None
+        await connector.close()
+
+    def test_socks5h_gets_a_socks_pool_manager(self):
+        from urllib3.contrib.socks import SOCKSProxyManager
+
+        proxy = ProxyConfig(url="socks5h://proxy.example:1080")
+
+        assert type(urllib3_proxy_manager(proxy)) is SOCKSProxyManager
 
     def test_http_proxies_ride_the_request_level_proxy(self):
         for scheme in ("http", "https"):

@@ -1426,7 +1426,8 @@ export default function ConfigGenerator() {
                 Route every connection to a backend through a proxy of your
                 own. Each platform gets its own proxy; a platform left empty
                 connects directly. Supported proxy urls: <code>socks5://user:pass@host:1080</code>,{" "}
-                <code>socks4://host:1080</code>,{" "}
+                <code>socks5h://host:1080</code> (socks5 with the hostname{" "}
+                resolved at the proxy), <code>socks4://host:1080</code>,{" "}
                 <code>http://user:pass@host:8080</code> and{" "}
                 <code>https://host:8080</code>.
               </Typography>

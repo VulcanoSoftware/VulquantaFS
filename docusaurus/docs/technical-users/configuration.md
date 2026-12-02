@@ -154,7 +154,7 @@ The `telegram` block can be left out for a Discord-only setup (no store may then
 ### 2. `network` Section
 Optional per-platform outbound proxies plus the kill switch. The whole section can be left out; every platform then connects directly.
 
-- **`backends.<platform>`** *(optional)*: `telegram`, `discord`, `github` or `gitlab`, each with its own proxy url — `socks5://user:pass@host:1080`, `socks4://host:1080`, `http://user:pass@host:8080` or `https://host:8080`, written as a plain url string or a `{url: ...}` mapping. Every connection the server makes to that platform (the Telegram and Discord channels, the GitHub and GitLab metadata repositories) runs through the configured proxy; there is no direct fallback.
+- **`backends.<platform>`** *(optional)*: `telegram`, `discord`, `github` or `gitlab`, each with its own proxy url — `socks5://user:pass@host:1080`, `socks5h://host:1080` (socks5 with the hostname resolved at the proxy), `socks4://host:1080`, `http://user:pass@host:8080` or `https://host:8080`, written as a plain url string or a `{url: ...}` mapping. Every connection the server makes to that platform (the Telegram and Discord channels, the GitHub and GitLab metadata repositories) runs through the configured proxy; there is no direct fallback.
 - **`kill_switch`** *(bool, default `false`)*: when `true`, the server checks the configured proxy of every platform it actually uses at startup and refuses to start when one is unreachable, so a broken tunnel cannot silently send backend traffic around it.
 
 ---

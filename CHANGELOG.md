@@ -36,7 +36,8 @@ disappears.
   operator's choice, configured per platform in the new top-level
   `network` block. `network.backends.telegram`, `...discord`,
   `...github` and `...gitlab` each take their own proxy url
-  (`socks5://user:pass@host:1080`, `socks4://host:1080`,
+  (`socks5://user:pass@host:1080`, `socks5h://host:1080` -- socks5 with
+  the hostname resolved at the proxy --, `socks4://host:1080`,
   `http://user:pass@host:8080` or `https://host:8080`), so a deployment
   can give every platform its own tunnel. A platform without a proxy
   connects directly; a platform with one has no direct fallback --

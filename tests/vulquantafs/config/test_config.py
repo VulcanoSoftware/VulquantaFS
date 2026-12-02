@@ -9,10 +9,10 @@ from vulquantafs.config import (
     ListingConfig,
     ManagerConfig,
     MetadataConfig,
-    NetworkConfig,
-    ProxyConfig,
     MetadataConfigDict,
     MetadataType,
+    NetworkConfig,
+    ProxyConfig,
     ServerConfig,
     SFTPConfig,
     TGFSConfig,
@@ -670,6 +670,15 @@ class TestProxyConfig:
             8080,
         )
         assert proxy.username is None and proxy.password is None
+
+    def test_a_socks5h_url_is_parsed(self):
+        proxy = ProxyConfig(url="socks5h://proxy.example:1080")
+
+        assert (proxy.scheme, proxy.host, proxy.port) == (
+            "socks5h",
+            "proxy.example",
+            1080,
+        )
 
     @pytest.mark.parametrize("url", ["ftp://proxy.example:21", "socks5://", ""])
     def test_a_broken_proxy_url_is_rejected(self, url):
