@@ -160,3 +160,19 @@ class TestVerifyProxy:
 
         with pytest.raises(ConnectionError, match="is unreachable"):
             await verify_proxy(proxy)
+
+    @pytest.mark.asyncio
+    async def test_an_unreachable_loopback_proxy_hints_at_the_host(self):
+        proxy = ProxyConfig(url="socks5h://127.0.0.1:9")
+
+        with pytest.raises(ConnectionError, match="host.docker.internal"):
+            await verify_proxy(proxy)
+
+    @pytest.mark.asyncio
+    async def test_an_unreachable_remote_proxy_has_no_loopback_hint(self):
+        proxy = ProxyConfig(url="socks5://proxy.example:9")
+
+        with pytest.raises(ConnectionError, match="is unreachable") as excinfo:
+            await verify_proxy(proxy)
+
+        assert "host.docker.internal" not in str(excinfo.value)

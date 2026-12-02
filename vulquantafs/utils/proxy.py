@@ -8,6 +8,7 @@ configured proxy and never falls back to a direct connection.
 """
 
 import asyncio
+import ipaddress
 import logging
 from typing import Any, Dict, Optional, Tuple, Type
 
@@ -20,6 +21,16 @@ from vulquantafs.config import ProxyConfig
 logger = logging.getLogger(__name__)
 
 VERIFY_TIMEOUT_SECONDS = 10.0
+
+
+def _proxy_on_loopback(host: str) -> bool:
+    """Whether ``host`` is a loopback address (or the name ``localhost``)."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def telethon_proxy(proxy: Optional[ProxyConfig]) -> Optional[Tuple[Any, ...]]:
@@ -173,7 +184,18 @@ async def verify_proxy(proxy: ProxyConfig) -> None:
             timeout=VERIFY_TIMEOUT_SECONDS,
         )
     except (OSError, asyncio.TimeoutError) as ex:
-        raise ConnectionError(f"proxy {proxy.display()} is unreachable ({ex})") from ex
+        message = f"proxy {proxy.display()} is unreachable ({ex})"
+        if _proxy_on_loopback(proxy.host):
+            # Inside a container 127.0.0.1 is the container itself, and a
+            # proxy on the host's loopback is then never reachable.
+            message += (
+                "; 127.0.0.1 is the container itself when the server runs "
+                "in docker or podman -- point the proxy at the host instead "
+                "(host.docker.internal with "
+                "--add-host=host.docker.internal:host-gateway, the docker "
+                "bridge ip, or --network host)"
+            )
+        raise ConnectionError(message) from ex
     finally:
         if writer is not None:
             writer.close()

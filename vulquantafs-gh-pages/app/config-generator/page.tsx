@@ -219,6 +219,17 @@ const generateRandomSecret = (): string => {
   return result;
 };
 
+const PROXY_HOST_PATTERN =
+  /^[a-z0-9]+:\/\/(?:[^/@]+@)?(?:\[([^\]]+)\]|([^/:?#]+))(?::\d+)?(?:[/?#].*)?$/i;
+const LOOPBACK_HOST_PATTERN =
+  /^(localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|::1|\[::1\])$/i;
+
+const proxyOnLoopback = (url: string): boolean => {
+  const match = PROXY_HOST_PATTERN.exec(url.trim());
+  const host = match?.[1] ?? match?.[2];
+  return host !== undefined && LOOPBACK_HOST_PATTERN.test(host);
+};
+
 export default function ConfigGenerator() {
   const { settings, mounted, setSidebarWidth } = useAppearance();
   const columnsRef = useRef<HTMLDivElement>(null);
@@ -2343,6 +2354,9 @@ export default function ConfigGenerator() {
                   ? [config.vulquantafs.encryption.passphrase_env.trim()]
                   : []
               }
+              proxyOnLoopback={NETWORK_PLATFORMS.some((platform) =>
+                proxyOnLoopback(config.network.proxies[platform]),
+              )}
             />
           </Paper>
         </Box>

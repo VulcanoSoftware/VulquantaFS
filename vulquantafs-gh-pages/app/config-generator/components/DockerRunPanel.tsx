@@ -30,6 +30,9 @@ interface DockerRunPanelProps {
   ports: number[];
   // Environment variables passed through from the shell (-e NAME).
   envVars: string[];
+  // True when a config proxy points at a loopback address: the container
+  // then needs host.docker.internal mapped to the host to reach it.
+  proxyOnLoopback?: boolean;
 }
 
 const defaultHostPath = (style: PathStyle, dirName: string): string =>
@@ -60,6 +63,7 @@ export function DockerRunPanel({
   hostDirName,
   ports,
   envVars,
+  proxyOnLoopback = false,
 }: DockerRunPanelProps) {
   const [variant, setVariant] = useState<Variant>("run");
   const [registry, setRegistry] = useState<Registry>("dockerhub");
@@ -100,6 +104,7 @@ export function DockerRunPanel({
     "--pull=always",
     `--name ${containerName}`,
     ...(asRoot ? ["--user root"] : []),
+    ...(proxyOnLoopback ? ["--add-host=host.docker.internal:host-gateway"] : []),
     ...uniquePorts.map((p) => `-p ${p}:${p}`),
     ...envVars.map((name) => `-e ${name}`),
     `-v "${hostPath}:${dataDir}"`,
@@ -124,6 +129,12 @@ export function DockerRunPanel({
       ? [
           "    environment:",
           ...envVars.map((name) => `      ${name}: \${${name}}`),
+        ]
+      : []),
+    ...(proxyOnLoopback
+      ? [
+          "    extra_hosts:",
+          '      - "host.docker.internal:host-gateway"',
         ]
       : []),
     "    volumes:",
@@ -152,6 +163,16 @@ export function DockerRunPanel({
         Put the downloaded config.yaml into the directory below; the
         sessions, the salt and the cache are written next to it.
       </Typography>
+      {proxyOnLoopback && (
+        <Typography variant="body2" color="warning.main" sx={{ mb: 2 }}>
+          A proxy in the config points at a loopback address (127.0.0.1 or
+          localhost), which the container cannot reach: that is the
+          container itself. The commands below map
+          <code>host.docker.internal</code> to the host — use
+          <code>host.docker.internal</code> instead of the loopback address
+          in the proxy urls of the config.
+        </Typography>
+      )}
       <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 2, mb: 2 }}>
         <ToggleButtonGroup
           value={variant}
