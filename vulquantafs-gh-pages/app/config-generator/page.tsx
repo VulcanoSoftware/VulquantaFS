@@ -50,8 +50,12 @@ import {
   FilesystemConfig,
   LISTING_DEFAULTS,
   ListingConfig,
+  LOOPBACK_HOST_PATTERN,
   NETWORK_PLATFORMS,
   NetworkPlatform,
+  PROXY_PROTOCOLS,
+  ProxyLocation,
+  ProxyProtocol,
   SftpConfig,
   StoreConfig,
   SyncMode,
@@ -63,6 +67,7 @@ import {
   needsReupload,
   newFilesystem,
   newMetadataEntry,
+  proxyHostOf,
   GITLAB_DEFAULTS,
   METADATA_PUSH_DEFAULTS,
   MetadataEntry,
@@ -102,6 +107,14 @@ type ConfigUpdatePaths = {
   "network.proxies.discord": string;
   "network.proxies.github": string;
   "network.proxies.gitlab": string;
+  "network.protocols.telegram": ProxyProtocol;
+  "network.protocols.discord": ProxyProtocol;
+  "network.protocols.github": ProxyProtocol;
+  "network.protocols.gitlab": ProxyProtocol;
+  "network.locations.telegram": ProxyLocation;
+  "network.locations.discord": ProxyLocation;
+  "network.locations.github": ProxyLocation;
+  "network.locations.gitlab": ProxyLocation;
 };
 
 // One metadata store as it reaches the YAML: only the fields of the
@@ -219,16 +232,32 @@ const generateRandomSecret = (): string => {
   return result;
 };
 
-const PROXY_HOST_PATTERN =
-  /^[a-z0-9]+:\/\/(?:[^/@]+@)?(?:\[([^\]]+)\]|([^/:?#]+))(?::\d+)?(?:[/?#].*)?$/i;
-const LOOPBACK_HOST_PATTERN =
-  /^(localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|::1|\[::1\])$/i;
+// The address field holds everything behind the scheme (ip:port, with
+// optional user:pass@ in front).
+const proxyAddressOf = (url: string): string =>
+  url.replace(/^[a-z0-9]+:\/\//i, "");
 
-const proxyOnLoopback = (url: string): boolean => {
-  const match = PROXY_HOST_PATTERN.exec(url.trim());
-  const host = match?.[1] ?? match?.[2];
-  return host !== undefined && LOOPBACK_HOST_PATTERN.test(host);
-};
+const composeProxyUrl = (scheme: ProxyProtocol, address: string): string =>
+  `${scheme}://${address}`;
+
+// A host-side proxy is only reachable from the container through
+// host.docker.internal, so loopback addresses in its url are rewritten at
+// yaml time; other addresses (a lan ip, a real hostname) pass through.
+const HOST_REWRITE_PATTERN =
+  /^([a-z0-9]+:\/\/)(?:([^/@]*)@)?(localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[::1\])(?=:)/i;
+
+const proxyUrlForYaml = (url: string, location: ProxyLocation): string =>
+  location === "host"
+    ? url.replace(
+        HOST_REWRITE_PATTERN,
+        (_match, scheme: string, auth: string | undefined) =>
+          `${scheme}${auth ? `${auth}@` : ""}host.docker.internal`,
+      )
+    : url;
+
+const proxyNeedsHostGateway = (url: string, location: ProxyLocation): boolean =>
+  location === "host" ||
+  (url.trim() !== "" && LOOPBACK_HOST_PATTERN.test(proxyHostOf(url) ?? ""));
 
 export default function ConfigGenerator() {
   const { settings, mounted, setSidebarWidth } = useAppearance();
@@ -302,6 +331,22 @@ export default function ConfigGenerator() {
         newConfig.network.proxies.github = value as string;
       } else if (path === "network.proxies.gitlab") {
         newConfig.network.proxies.gitlab = value as string;
+      } else if (path === "network.protocols.telegram") {
+        newConfig.network.protocols.telegram = value as ProxyProtocol;
+      } else if (path === "network.protocols.discord") {
+        newConfig.network.protocols.discord = value as ProxyProtocol;
+      } else if (path === "network.protocols.github") {
+        newConfig.network.protocols.github = value as ProxyProtocol;
+      } else if (path === "network.protocols.gitlab") {
+        newConfig.network.protocols.gitlab = value as ProxyProtocol;
+      } else if (path === "network.locations.telegram") {
+        newConfig.network.locations.telegram = value as ProxyLocation;
+      } else if (path === "network.locations.discord") {
+        newConfig.network.locations.discord = value as ProxyLocation;
+      } else if (path === "network.locations.github") {
+        newConfig.network.locations.github = value as ProxyLocation;
+      } else if (path === "network.locations.gitlab") {
+        newConfig.network.locations.gitlab = value as ProxyLocation;
       }
 
       setConfig(newConfig);
@@ -799,7 +844,10 @@ export default function ConfigGenerator() {
       const backends: { [platform: string]: { url: string } } = {};
       NETWORK_PLATFORMS.forEach((platform) => {
         const url = config.network.proxies[platform].trim();
-        if (url !== "") backends[platform] = { url };
+        if (url !== "")
+          backends[platform] = {
+            url: proxyUrlForYaml(url, config.network.locations[platform]),
+          };
       });
       if (Object.keys(backends).length === 0 && !config.network.kill_switch) {
         return {};
@@ -1436,22 +1484,74 @@ export default function ConfigGenerator() {
               <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
                 Route every connection to a backend through a proxy of your
                 own. Each platform gets its own proxy; a platform left empty
-                connects directly. Supported proxy urls: <code>socks5://user:pass@host:1080</code>,{" "}
-                <code>socks5h://host:1080</code> (socks5 with the hostname{" "}
-                resolved at the proxy), <code>socks4://host:1080</code>,{" "}
-                <code>http://user:pass@host:8080</code> and{" "}
-                <code>https://host:8080</code>.
+                connects directly. Pick the protocol and where the proxy
+                runs, then fill in <code>ip:port</code> (with credentials:
+                <code>user:pass@ip:port</code>). With socks5h the hostname is
+                resolved at the proxy instead of locally. When a proxy runs
+                on the host, the generated docker command maps
+                <code>host.docker.internal</code> to it.
               </Typography>
               {NETWORK_PLATFORMS.map((platform) => (
-                <FieldRow key={platform}>
+                <FieldRow key={platform} alignItems="center">
+                  <FormControl sx={{ width: { xs: "100%", sm: 140 } }}>
+                    <InputLabel shrink>{PROXY_LABELS[platform]} protocol</InputLabel>
+                    <Select
+                      value={config.network.protocols[platform]}
+                      label={`${PROXY_LABELS[platform]} protocol`}
+                      onChange={(e) => {
+                        const scheme = e.target.value as ProxyProtocol;
+                        updateConfig(`network.protocols.${platform}`, scheme);
+                        const address = proxyAddressOf(
+                          config.network.proxies[platform],
+                        );
+                        if (address !== "") {
+                          updateConfig(
+                            `network.proxies.${platform}`,
+                            composeProxyUrl(scheme, address),
+                          );
+                        }
+                      }}
+                    >
+                      {PROXY_PROTOCOLS.map((protocol) => (
+                        <MenuItem key={protocol} value={protocol}>
+                          {protocol}
+                        </MenuItem>
+                      ))}
+                    </Select>
+                  </FormControl>
+                  <FormControl sx={{ width: { xs: "100%", sm: 190 } }}>
+                    <InputLabel shrink>Proxy runs on</InputLabel>
+                    <Select
+                      value={config.network.locations[platform]}
+                      label="Proxy runs on"
+                      onChange={(e) =>
+                        updateConfig(
+                          `network.locations.${platform}`,
+                          e.target.value as ProxyLocation,
+                        )
+                      }
+                    >
+                      <MenuItem value="container">in the container</MenuItem>
+                      <MenuItem value="host">on the host</MenuItem>
+                    </Select>
+                  </FormControl>
                   <ConfigTextField
-                    label={PROXY_LABELS[platform]}
-                    placeholder="direct connection"
-                    value={config.network.proxies[platform]}
-                    onChange={(e) =>
-                      updateConfig(`network.proxies.${platform}`, e.target.value)
-                    }
-                    width={480}
+                    label={`${PROXY_LABELS[platform]} address`}
+                    placeholder="direct connection (ip:port)"
+                    value={proxyAddressOf(config.network.proxies[platform])}
+                    onChange={(e) => {
+                      const address = e.target.value.trim();
+                      updateConfig(
+                        `network.proxies.${platform}`,
+                        address === ""
+                          ? ""
+                          : composeProxyUrl(
+                              config.network.protocols[platform],
+                              address,
+                            ),
+                      );
+                    }}
+                    width={300}
                   />
                 </FieldRow>
               ))}
@@ -2354,8 +2454,11 @@ export default function ConfigGenerator() {
                   ? [config.vulquantafs.encryption.passphrase_env.trim()]
                   : []
               }
-              proxyOnLoopback={NETWORK_PLATFORMS.some((platform) =>
-                proxyOnLoopback(config.network.proxies[platform]),
+              needsHostGateway={NETWORK_PLATFORMS.some((platform) =>
+                proxyNeedsHostGateway(
+                  config.network.proxies[platform],
+                  config.network.locations[platform],
+                ),
               )}
             />
           </Paper>

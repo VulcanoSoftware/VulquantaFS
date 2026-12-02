@@ -32,12 +32,17 @@ import {
   MetadataType,
   MirrorMode,
   NetworkPlatform,
+  PROXY_PROTOCOLS,
+  ProxyLocation,
+  ProxyProtocol,
   StoreConfig,
   SyncMode,
   TransferConfig,
   UserConfig,
   WriteAck,
   defaultConfig,
+  proxyHostOf,
+  proxySchemeOf,
   needsReupload,
   newFilesystem,
   newMetadataEntry,
@@ -684,6 +689,17 @@ export const importConfig = (text: string): ImportedConfig => {
           notes.add(`network.backends.${platform} holds no proxy url`);
         }
         config.network.proxies[platform] = url;
+        const scheme = proxySchemeOf(url);
+        if (
+          scheme !== null &&
+          (PROXY_PROTOCOLS as readonly string[]).includes(scheme)
+        ) {
+          config.network.protocols[platform] = scheme as ProxyProtocol;
+        }
+        const host = proxyHostOf(url);
+        if (host !== null && host.toLowerCase() === "host.docker.internal") {
+          config.network.locations[platform] = "host" as ProxyLocation;
+        }
       }
     );
   }
