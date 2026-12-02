@@ -59,6 +59,7 @@ const config: Config = {
   ],
 
   themeConfig: {
+    image: 'img/docusaurus-social-card.jpg',
     colorMode: {
       defaultMode: 'dark',
       respectPrefersColorScheme: true,
@@ -67,7 +68,7 @@ const config: Config = {
       title: 'VulquantaFS Documentation',
       logo: {
         alt: 'VulquantaFS Logo',
-        src: 'img/logo.svg',
+        src: 'img/logo.png',
       },
       items: [
         {

@@ -10,6 +10,12 @@
   overflow: hidden;
 }
 
+.heroLogo {
+  width: 160px;
+  height: 160px;
+  margin-bottom: 1.5rem;
+}
+
 @media screen and (max-width: 996px) {
   .heroBanner {
     padding: 2rem;

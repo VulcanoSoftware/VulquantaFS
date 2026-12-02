@@ -9,6 +9,8 @@
 
 <div align="center">
 
+<img src="assets/vulquantafs-logo.png" alt="VulquantaFS logo" width="240" />
+
 # VulquantaFS
 
 Telegram and Discord as storage backends behind one WebDAV and SFTP

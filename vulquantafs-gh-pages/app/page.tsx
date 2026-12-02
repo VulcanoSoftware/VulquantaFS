@@ -1,10 +1,16 @@
 import Link from "next/link";
+import logo from "./logo.png";
 
 export default function Home() {
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 to-slate-800">
       <div className="container mx-auto px-6 py-12">
         <header className="text-center mb-16">
+          <img
+            src={logo.src}
+            alt="VulquantaFS logo"
+            className="w-28 h-28 mx-auto mb-6"
+          />
           <h1 className="text-5xl font-bold text-white mb-4">
             VulquantaFS
           </h1>
