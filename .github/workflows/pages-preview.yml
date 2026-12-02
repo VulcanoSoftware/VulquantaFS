@@ -18,15 +18,19 @@ name: pages-preview
 on:
   push:
     branches-ignore: [ master ]
-  pull_request:
-    types: [ closed ]
   workflow_dispatch:
+    inputs:
+      remove-pr:
+        description: 'Pull request number whose preview is removed from the live site'
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
   pages: write
   id-token: write
-  actions: read
+  actions: write
   pull-requests: write
 
 concurrency:
@@ -37,7 +41,7 @@ concurrency:
 
 jobs:
   preview:
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.remove-pr == '')
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -189,10 +193,26 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-  remove:
+  # Deployments from pull_request events use the refs/pull/<n>/merge ref,
+  # which the github-pages environment branch policies can never match, so
+  # the closing pull request only hands the removal over to a run that is
+  # dispatched on master, whose ref the policies do allow.
+  request-removal:
     # Fork branches never deployed a preview here, so there is nothing to
     # remove for their pull requests.
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch the removal on master
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run pages-preview --repo "$GITHUB_REPOSITORY" \
+            --ref master \
+            -f remove-pr=${{ github.event.pull_request.number }}
+
+  remove:
+    if: github.event_name == 'workflow_dispatch' && inputs.remove-pr != ''
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -212,7 +232,7 @@ jobs:
           gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" > live.zip
           mkdir -p site
           unzip -q live.zip -d site
-          rm -rf "site/pr-preview/${{ github.event.pull_request.number }}"
+          rm -rf "site/pr-preview/${{ inputs.remove-pr }}"
           echo "skip=false" >> "$GITHUB_OUTPUT"
 
       - name: Upload artifact
