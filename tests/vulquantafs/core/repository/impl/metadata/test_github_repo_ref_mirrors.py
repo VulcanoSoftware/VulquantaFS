@@ -323,6 +323,19 @@ class TestRefMutationsReportThemselves:
         location.note_ref_update.assert_called_once_with(fr, (7, {"tg:1": 2}, None))
         assert fr.mirrors == {"tg:1": 2, "dc:9": 8}
 
+    async def test_a_healed_mirror_is_queued_for_the_repository(self, mock_ghc):
+        root = GithubDirectory(mock_ghc, name="root", parent=None)
+        fr = root.attach_file_ref("readme", 42)
+        client = Mock()
+        client.metadata_api = None
+        resp = FDRepositoryResp(
+            42, Mock(spec=TGFSFileDesc), mirrors={"dc:9": 8}, store=None
+        )
+
+        await _sync_ref(client, fr, resp)
+
+        assert [u.committed_path for u in mock_ghc.pending_ref_updates] == ["readme.42"]
+
     async def test_sync_ref_stays_silent_without_a_change(self):
         location = Mock()
         fr = TGFSFileRef(message_id=7, name="a", location=location)

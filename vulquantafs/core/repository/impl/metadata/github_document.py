@@ -32,10 +32,14 @@ from vulquantafs.core.repository.impl.metadata.breaker import (
     StoreCircuitBreaker,
     probe_github_branch,
 )
+from vulquantafs.core.repository.impl.metadata.github_repo import (
+    REPLICATION_BACKUP_PATH,
+)
 from vulquantafs.core.repository.interface import IMetaDataRepository
 from vulquantafs.crypto.metadata_blob import (
     decrypt_metadata_blob,
     encrypt_metadata_blob,
+    is_encrypted_metadata_blob,
 )
 from vulquantafs.errors import MetadataNotInitialized, NoStoredMetadata, TechnicalError
 
@@ -232,3 +236,70 @@ class GithubDocumentMetadataRepository(IMetaDataRepository):
     async def push_full(self) -> None:
         # A blob store has no partial state to reconcile.
         await self.push()
+
+    async def store_replication_backup(self, data: bytes) -> bool:
+        """Commit one snapshot of the replication queue to the branch root.
+
+        Text exactly as the tree stores commit it, so every store carries an
+        interchangeable copy: sealed with the metadata blob key when at-rest
+        encryption is enabled -- the snapshot names files -- and
+        base64-encoded otherwise. ``False`` when the branch does not exist,
+        since without one there is nothing worth backing up.
+        """
+        if self._blob_key is not None:
+            text = encrypt_metadata_blob(self._blob_key, data)
+        else:
+            text = base64.b64encode(data).decode("ascii")
+        try:
+            current = await asyncio.to_thread(
+                self._repo.get_contents,
+                REPLICATION_BACKUP_PATH,
+                ref=self._config.commit,
+            )
+        except GithubException as ex:
+            if ex.status != 404:
+                raise
+            try:
+                await asyncio.to_thread(
+                    self._repo.create_file,
+                    path=REPLICATION_BACKUP_PATH,
+                    message="Back up the replication queue",
+                    content=text,
+                    branch=self._config.commit,
+                )
+            except GithubException as create_ex:
+                if create_ex.status == 404:
+                    return False
+                raise
+            return True
+        await asyncio.to_thread(
+            self._repo.update_file,
+            path=REPLICATION_BACKUP_PATH,
+            message="Back up the replication queue",
+            content=text,
+            sha=cast(ContentFile, current).sha,
+            branch=self._config.commit,
+        )
+        return True
+
+    async def load_replication_backup(self) -> Optional[bytes]:
+        """The stored snapshot, or ``None`` when there is none."""
+        try:
+            content = cast(
+                ContentFile,
+                await asyncio.to_thread(
+                    self._repo.get_contents,
+                    REPLICATION_BACKUP_PATH,
+                    ref=self._config.commit,
+                ),
+            )
+        except GithubException as ex:
+            if ex.status == 404:
+                return None
+            raise
+        committed = base64.b64decode(content.content).decode("ascii")
+        if self._blob_key is not None and is_encrypted_metadata_blob(committed):
+            return decrypt_metadata_blob(
+                self._blob_key, committed, legacy_key=self._legacy_blob_key
+            )
+        return base64.b64decode(committed)

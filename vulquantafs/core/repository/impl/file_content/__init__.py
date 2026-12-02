@@ -546,15 +546,23 @@ class StoreFileContentRepository(IFileContentRepository):
             )
             deadline = PIECE_FAILOVER_TIMEOUT_S if can_fail_over else None
             if (
-                deadline is None
-                and store is self._store
+                store is self._store
                 and self._mirror_group is not None
                 and self._mirror_group.primary_dead()
             ):
-                # The only copy sits on a store the breaker took away. No
-                # failover is possible, but waiting out its reconnect cycle
-                # costs the client the transfer; bound the read instead.
-                deadline = DEAD_STORE_READ_TIMEOUT_S
+                # The breaker has taken this store away. No failover is
+                # possible when this is the only copy, but even with one
+                # waiting the full failover window on a store the breaker
+                # already condemns stacks the read past the 20 s a client
+                # gives a silent transfer: the field test showed one file
+                # spend 8 s on the parts check and then 10 s here, and
+                # FileZilla dropped the transfer in between. Bound the
+                # read the same either way; the failover starts at once.
+                deadline = (
+                    min(deadline, DEAD_STORE_READ_TIMEOUT_S)
+                    if deadline is not None
+                    else DEAD_STORE_READ_TIMEOUT_S
+                )
             try:
                 async with asyncio.timeout(deadline):
                     resp = await store.download_file(mid, begin + served, end)

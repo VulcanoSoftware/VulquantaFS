@@ -459,3 +459,34 @@ class TestContentReadsDuringAnOutage:
 
         assert data == b"12345"
         assert time.monotonic() - started < 5
+
+    @pytest.mark.asyncio
+    async def test_a_dead_primary_piece_does_not_spend_the_failover_window(
+        self, monkeypatch
+    ):
+        """The breaker can take the primary away while a read is already
+        on its way: the layouts were built while the store looked alive,
+        so the piece asks the primary first. Waiting out the whole
+        failover window there -- the field test's 10 s on top of an 8 s
+        parts check -- is what pushed one transfer past the 20 s a
+        client gives a silent transfer. A store the breaker condemns
+        gets the short dead-store bound, failover or not."""
+        monkeypatch.setattr(file_content, "PIECE_FAILOVER_TIMEOUT_S", 50.0)
+        monkeypatch.setattr(file_content, "DEAD_STORE_READ_TIMEOUT_S", 0.05)
+        primary = FakeStore(key="tg:111")
+        primary.stuck = {"download_file"}
+        mirror = FakeStore(key="dc:9")
+        mirror.messages[44] = FakeMessage(44, document=b"12345")
+        group = _group(primary, mirror)
+        repo = StoreFileContentRepository(primary, mirror_group=group)
+
+        # The layouts are built while the breaker still trusts the store.
+        stream = await repo.get(_version(mirror_part=44), 0, -1, "a.txt")
+        group.mark_primary_dead()
+
+        started = time.monotonic()
+        data = b"".join([chunk async for chunk in stream])
+        elapsed = time.monotonic() - started
+
+        assert data == b"12345"
+        assert elapsed < 5

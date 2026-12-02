@@ -31,14 +31,16 @@ logger = logging.getLogger(__name__)
 # answer -- usually the file from a mirror, or an error -- in time.
 UNREACHABLE_PROBE_TIMEOUT_S = 3.0
 
-# Bound on the "are these parts still there" lookup, which every download
-# and listing does before it reads a single byte. It used to be
-# unbounded: with the primary gone, opening one file blocked for the whole
-# reconnect cycle of the Telegram client, FileZilla abandoned the transfer
-# after 20 s, and the retry hit the same wall -- while the mirror that
-# held the parts all along waited to be asked. A store that does not
-# answer within this window is treated as unavailable, exactly like one
-# that raised.
+# Bound on every store read a download makes before its first byte: the
+# "are these parts still there" lookup, the FD JSON from the primary, its
+# acting copy, and the mirror and replica lookups that take over when
+# those fail. Each of them used to fall back to the much longer part
+# upload bound, and the field test showed what that costs: with the
+# primary just gone, one file stacked an 8 s parts check on a 15 s FD
+# read of the dying connection and FileZilla dropped the transfer at 20
+# s -- while the mirror that held everything waited to be asked. A store
+# that does not answer within this window is treated as unavailable,
+# exactly like one that raised, and the failover starts at once.
 PART_LOOKUP_TIMEOUT_S = 8.0
 
 
@@ -145,7 +147,9 @@ class StoreFDRepository(IFDRepository):
             return
         key = self._foreign_store_of(fr.message_id)
         if key is not None:
-            logger.warning(
+            # Expected once per legacy descriptor, not a fault: a backlog of
+            # thousands logged one warning each in a single afternoon.
+            logger.info(
                 f"File descriptor {fr.message_id} of {fr.name} cannot belong to "
                 f"{self.key}; reading it from {key}"
             )
@@ -341,6 +345,7 @@ class StoreFDRepository(IFDRepository):
                 messages = await _bounded_read(
                     f"the mirror part lookup for messages {mids} in {store_key}",
                     api.get_messages(mids),
+                    timeout=PART_LOOKUP_TIMEOUT_S,
                 )
             except Exception as ex:
                 logger.warning(
@@ -367,6 +372,7 @@ class StoreFDRepository(IFDRepository):
                 messages = await _bounded_read(
                     f"the replica lookup for version {version.id} in {store_key}",
                     store.get_messages(replica.message_ids),
+                    timeout=PART_LOOKUP_TIMEOUT_S,
                 )
             except Exception as ex:
                 logger.warning(
@@ -414,6 +420,7 @@ class StoreFDRepository(IFDRepository):
                 found = await _bounded_read(
                     f"the part lookup in the acting store {store_key}",
                     api.get_messages(ids),
+                    timeout=PART_LOOKUP_TIMEOUT_S,
                 )
             except Exception as ex:
                 unavailable.add(store_key)
@@ -646,6 +653,7 @@ class StoreFDRepository(IFDRepository):
                     await _bounded_read(
                         f"the read of file descriptor {fr.message_id} for {fr.name}",
                         acting.get_messages([fr.message_id]),
+                        timeout=PART_LOOKUP_TIMEOUT_S,
                     )
                 )[0]
             except Exception as ex:
@@ -673,16 +681,19 @@ class StoreFDRepository(IFDRepository):
                         f"the read of file descriptor {fr.message_id} for {fr.name}",
                         self._message_api.get_messages([fr.message_id]),
                         # A primary the breaker took away gets the short
-                        # probe: this read runs before a download's first
-                        # byte, and the client gives up on a silent
-                        # transfer after 20 s. Nothing else holds this
-                        # descriptor, so it is still worth asking -- just
-                        # not for longer than the client waits.
+                        # probe; one that is merely slow still gets the
+                        # first-byte bound instead of the part upload
+                        # bound. Either way this read runs before a
+                        # download's first byte, and the client gives up
+                        # on a silent transfer after 20 s. Nothing else
+                        # holds this descriptor, so it is still worth
+                        # asking -- just not for longer than the client
+                        # waits.
                         timeout=(
                             UNREACHABLE_PROBE_TIMEOUT_S
                             if self._mirror_group is not None
                             and self._mirror_group.primary_dead()
-                            else None
+                            else PART_LOOKUP_TIMEOUT_S
                         ),
                     )
                 )[0]
@@ -718,6 +729,7 @@ class StoreFDRepository(IFDRepository):
                         f"the read of file descriptor mirror {mirror_mid} in "
                         f"{store_key} for {fr.name}",
                         api.get_messages([mirror_mid]),
+                        timeout=PART_LOOKUP_TIMEOUT_S,
                     )
                 )[0]
             except Exception as ex:

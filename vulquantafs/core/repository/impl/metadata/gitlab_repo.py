@@ -30,6 +30,7 @@ from vulquantafs.core.repository.interface import IMetaDataRepository
 from vulquantafs.crypto.metadata_blob import (
     decrypt_metadata_blob,
     encrypt_metadata_blob,
+    is_encrypted_metadata_blob,
 )
 from vulquantafs.errors import MetadataNotInitialized, NoStoredMetadata, TechnicalError
 
@@ -38,6 +39,11 @@ logger = logging.getLogger(__name__)
 # One push, one HTTP round trip; a slow GitLab must not hold a WebDAV
 # write hostage for minutes.
 REQUEST_TIMEOUT_SECONDS = 60.0
+
+# The branch-root file holding the replication queue snapshot; the same
+# path the github_repo store uses, so both stores carry an identical
+# interchangeable copy.
+REPLICATION_BACKUP_PATH = "replication-queue-backup.b64"
 
 
 class GitlabRepoMetadataRepository(IMetaDataRepository):
@@ -61,6 +67,8 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
         # Whether the document exists in the repo; ``None`` until the first
         # successful read or write answered the question.
         self._exists: Optional[bool] = None
+        # The same question for the replication queue snapshot.
+        self._backup_exists: Optional[bool] = None
 
     @property
     def _project_id(self) -> str:
@@ -71,6 +79,13 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
         return (
             f"{self._config.base_url}/api/v4/projects/{self._project_id}"
             f"/repository/files/{quote(self._config.file_path, safe='')}"
+        )
+
+    @property
+    def _backup_file_url(self) -> str:
+        return (
+            f"{self._config.base_url}/api/v4/projects/{self._project_id}"
+            f"/repository/files/{quote(REPLICATION_BACKUP_PATH, safe='')}"
         )
 
     def _headers(self) -> dict:
@@ -194,3 +209,60 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
     async def push_full(self) -> None:
         # A blob store has no partial state to reconcile.
         await self.push()
+
+    async def store_replication_backup(self, data: bytes) -> bool:
+        """Commit one snapshot of the replication queue to the branch root.
+
+        The payload travels as text, exactly as the github_repo store
+        commits it, so both stores carry an interchangeable copy: sealed
+        with the metadata blob key when at-rest encryption is enabled --
+        the snapshot names files -- and base64-encoded otherwise.
+        Replaces the previous snapshot in place; ``False`` when the
+        project or branch does not exist, since without one there is
+        nothing worth backing up."""
+        if self._blob_key is not None:
+            text = encrypt_metadata_blob(self._blob_key, data)
+        else:
+            text = base64.b64encode(data).decode("ascii")
+        payload = {
+            "branch": self._config.branch,
+            "content": text,
+            "commit_message": "Back up the replication queue",
+        }
+        if self._backup_exists is False:
+            return await self._create_backup(payload)
+        updated = await self._request("PUT", self._backup_file_url, json_body=payload)
+        if updated is None:
+            return await self._create_backup(payload)
+        self._backup_exists = True
+        return True
+
+    async def _create_backup(self, payload: dict) -> bool:
+        body = await self._request("POST", self._backup_file_url, json_body=payload)
+        if body is None:
+            # A 404 on create is GitLab saying the branch or project does
+            # not exist; like the github_repo store, that reads as "nothing
+            # kept", not as a failure to retry.
+            self._backup_exists = False
+            return False
+        self._backup_exists = True
+        return True
+
+    async def load_replication_backup(self) -> Optional[bytes]:
+        """The stored snapshot, or ``None`` when there is none."""
+        params = f"?ref={quote(self._config.branch, safe='')}"
+        data = await self._request("GET", self._backup_file_url + params)
+        if data is None:
+            self._backup_exists = False
+            return None
+        self._backup_exists = True
+        # GitLab hands out the file's content base64-encoded; the raw
+        # bytes are the text the backup stored -- a sealed blob when
+        # encryption is on, the base64 payload of a store written before
+        # the snapshot was encrypted.
+        committed = base64.b64decode(data["content"]).decode("ascii")
+        if self._blob_key is not None and is_encrypted_metadata_blob(committed):
+            return decrypt_metadata_blob(
+                self._blob_key, committed, legacy_key=self._legacy_blob_key
+            )
+        return base64.b64decode(committed)

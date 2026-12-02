@@ -706,7 +706,7 @@ class TestGitlabRepoConfig:
         assert config.access_token == "glpat-token"
         assert config.base_url == "https://gitlab.com"
         assert config.file_path == "metadata.json"
-        assert config.requests_per_second == 4.0
+        assert config.requests_per_second == 1.5
 
     def test_overrides(self):
         config = GitlabRepoConfig.from_dict(
@@ -716,12 +716,12 @@ class TestGitlabRepoConfig:
                 "access_token": "glpat-token",
                 "base_url": "https://gitlab.example.com/",
                 "file_path": "/backups/meta.json",
-                "requests_per_second": 1.5,
+                "requests_per_second": 2.5,
             }
         )
         assert config.base_url == "https://gitlab.example.com"
         assert config.file_path == "backups/meta.json"
-        assert config.requests_per_second == 1.5
+        assert config.requests_per_second == 2.5
 
     @pytest.mark.parametrize("rate", [0, -1, float("inf"), float("nan")])
     def test_invalid_request_rate(self, rate):

@@ -44,6 +44,10 @@ def setup_logging(
         # configured the root logger; the queue handler has to be there.
         root.setLevel(level)
         root.addHandler(logging.handlers.QueueHandler(records))
+        # One INFO line per 512 KiB chunk request: 80 000 lines in a day
+        # of testing, burying every real message.
+        for noisy in ("telethon.client.downloads", "telethon.client.uploads"):
+            logging.getLogger(noisy).setLevel(max(level, logging.WARNING))
         _installed = True
 
 

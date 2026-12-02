@@ -854,12 +854,10 @@ class TestDeadPrimaryDescriptorReads:
 
     @pytest.mark.asyncio
     async def test_a_silent_primary_read_gives_up_within_the_part_bound(self, mocker):
-        """A hanging store read returns inside the bound instead of
-        freezing the caller for ``rpc_timeout_s``."""
-        cfg = Mock()
-        cfg.vulquantafs.transfer.upload_part_timeout_s = 0.2
+        """A hanging store read returns inside the first-byte bound
+        instead of freezing the caller for ``rpc_timeout_s``."""
         mocker.patch(
-            "vulquantafs.core.repository.impl.fd.store_msg.get_config", return_value=cfg
+            "vulquantafs.core.repository.impl.fd.store_msg.PART_LOOKUP_TIMEOUT_S", 0.2
         )
         primary = Mock(spec=TelegramStore)
         primary.key = "tg:111"
@@ -882,10 +880,8 @@ class TestDeadPrimaryDescriptorReads:
     async def test_a_silent_primary_read_marks_the_breaker(self, mocker):
         """The timed-out read feeds the circuit breaker, so the write
         that follows is served by the mirrors right away."""
-        cfg = Mock()
-        cfg.vulquantafs.transfer.upload_part_timeout_s = 0.2
         mocker.patch(
-            "vulquantafs.core.repository.impl.fd.store_msg.get_config", return_value=cfg
+            "vulquantafs.core.repository.impl.fd.store_msg.PART_LOOKUP_TIMEOUT_S", 0.2
         )
         primary = Mock(spec=TelegramStore)
         primary.key = "tg:111"
@@ -911,5 +907,45 @@ class TestDeadPrimaryDescriptorReads:
 
         assert time.monotonic() - start < 3
         mirror_group.mark_primary_dead.assert_called_once()
+        mirror_api.get_messages.assert_awaited_once_with([5000])
+        assert fd.get_latest_version().id == "v1"
+
+    @pytest.mark.asyncio
+    async def test_a_slow_primary_read_before_the_breaker_still_fits_the_client(
+        self, mocker
+    ):
+        """The very first reads of an outage run while the breaker has
+        not tripped yet. They used to inherit the part upload bound --
+        with the field test's Telegram outage that stacked an 8 s parts
+        check and a 15 s descriptor read into one transfer, and the
+        client dropped it at 20 s. The descriptor read now keeps the
+        same first-byte bound the parts check has, dead breaker or
+        not."""
+        mocker.patch(
+            "vulquantafs.core.repository.impl.fd.store_msg.PART_LOOKUP_TIMEOUT_S", 0.2
+        )
+        primary = Mock(spec=TelegramStore)
+        primary.key = "tg:111"
+
+        async def hang(mids):
+            await asyncio.sleep(30)
+            return [None]
+
+        primary.get_messages = AsyncMock(side_effect=hang)
+        mirror_api = Mock(spec=TelegramStore)
+        mirror_api.key = "dc:222"
+        mirror_api.get_messages = AsyncMock(
+            return_value=[self._descriptor("v1", 1, [12345], 1000)]
+        )
+        mirror_group = self._mirror_group(mirror_api)
+        mirror_group.primary_dead.return_value = False
+        repository = StoreFDRepository(primary, mirror_group=mirror_group)
+        fr = TGFSFileRef(message_id=999, name="f.bin", location=Mock())
+        fr.mirrors["dc:222"] = 5000
+
+        start = time.monotonic()
+        fd = await repository.get(fr, validate=False)
+
+        assert time.monotonic() - start < 3
         mirror_api.get_messages.assert_awaited_once_with([5000])
         assert fd.get_latest_version().id == "v1"

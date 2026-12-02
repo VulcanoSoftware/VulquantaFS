@@ -10,6 +10,11 @@ of PyGithub's ``Repository`` the metadata store uses, backed by GitLab
 REST v4, and raises PyGithub's ``GithubException`` so every retry,
 fallback and error check of the store keeps working unchanged.
 
+The HTTP transport underneath is python-gitlab's ``Gitlab`` client; the
+facade keeps its own pacing, cooldowns and error translation on top of
+it, and turns every non-2xx answer back into the response-shaped object
+the gate and the error checks read.
+
 All methods are blocking and run on the store's writer thread (or a
 ``to_thread`` read), like their PyGithub counterparts.
 """
@@ -37,9 +42,15 @@ from typing import (
 )
 from urllib.parse import quote
 
+import gitlab
 import requests
 from github import GithubException, InputGitTreeElement
 from github.Repository import Repository
+from gitlab.exceptions import (
+    GitlabAuthenticationError,
+    GitlabError,
+    GitlabHttpError,
+)
 
 from vulquantafs.config import GithubRepoConfig, GitlabRepoConfig
 from vulquantafs.core.model import TGFSMetadata
@@ -235,6 +246,46 @@ def _error_data(response: requests.Response) -> dict:
         return {"message": response.text[:500]}
 
 
+def _failed_response(exc: GitlabError, headers: dict) -> requests.Response:
+    """The answer python-gitlab turned into ``exc``, rebuilt: its
+    ``GitlabHttpError`` carries the status and the body but drops the
+    response headers, and the rate gate times its cooldowns from exactly
+    those headers (``Retry-After``, ``RateLimit-Limit``). The rebuild
+    lets the gate and ``_error_data`` read status, headers and body off
+    one response object, the way they did when the session answered
+    directly."""
+    response = requests.Response()
+    response.status_code = exc.response_code or 0
+    body = exc.response_body
+    response._content = body if isinstance(body, bytes) else str(body or "").encode()
+    for key, value in headers.items():
+        response.headers[key] = value
+    return response
+
+
+class _GitlabApi(gitlab.Gitlab):
+    """python-gitlab's client, extended so a failed answer keeps its
+    headers: ``http_request`` hands the raw response to
+    ``_check_redirects`` before it decides to raise, so the override
+    records the headers of the answer it just saw for ``_request`` to
+    pick up when the exception arrives. Measured on python-gitlab 6.x:
+    the hook runs inside ``http_request`` itself, so it also fires while
+    a test fake answers the session directly."""
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self._last_headers: Optional[dict] = None
+
+    def _check_redirects(self, result: requests.Response) -> None:  # type: ignore[override]
+        self._last_headers = dict(result.headers)
+        super()._check_redirects(result)
+
+    def take_response_headers(self) -> dict:
+        headers = self._last_headers or {}
+        self._last_headers = None
+        return headers
+
+
 def _metadata_revision(commit: dict) -> Optional[datetime]:
     # A delayed mirror commit can land minutes after its snapshot was
     # taken. Its wall-clock commit date must not make that snapshot win
@@ -371,13 +422,20 @@ class GitlabRepository:
     # -- transport -----------------------------------------------------------
 
     @property
-    def _session(self) -> requests.Session:
-        session = getattr(self._local, "session", None)
-        if session is None:
-            session = requests.Session()
-            session.headers["PRIVATE-TOKEN"] = self._token
-            self._local.session = session
-        return session
+    def _api(self) -> _GitlabApi:
+        """A python-gitlab client per thread: the hand-rolled sessions
+        were thread-local (see ``_fetch_blobs``) so every concurrent page
+        and blob fetch kept its own connection pool, and a per-thread
+        client preserves that."""
+        api = getattr(self._local, "api", None)
+        if api is None:
+            api = _GitlabApi(
+                self._base_url,
+                private_token=self._token or None,
+                timeout=REQUEST_TIMEOUT_SECONDS,
+            )
+            self._local.api = api
+        return api
 
     def _request(
         self,
@@ -388,20 +446,21 @@ class GitlabRepository:
         json_body: Optional[dict] = None,
         retry_rate_limit: bool = True,
     ) -> requests.Response:
-        url = f"{self._base_url}/api/v4/projects/{self._project}{path}"
-
         wait_on_limit = retry_rate_limit and self._wait_on_rate_limit
         attempts = RATE_LIMIT_RETRIES if wait_on_limit else 1
         for attempt in range(attempts):
             ticket = self.gate.acquire(wait_on_cooldown=wait_on_limit)
             try:
-                response = self._session.request(
+                response = self._api.http_request(
                     method,
-                    url,
-                    params=params,
-                    json=json_body,
-                    timeout=REQUEST_TIMEOUT_SECONDS,
+                    f"/projects/{self._project}{path}",
+                    query_data=params,
+                    post_data=json_body,
+                    obey_rate_limit=False,
+                    retry_transient_errors=False,
                 )
+            except (GitlabHttpError, GitlabAuthenticationError) as exc:
+                response = _failed_response(exc, self._api.take_response_headers())
             except BaseException:
                 self.gate.finish(ticket, None, {})
                 raise
@@ -1022,7 +1081,7 @@ class GitlabRepository:
     def _fetch_blobs(self, shas: set) -> Dict[str, str]:
         """The base64 content of the named blobs, fetched concurrently.
 
-        The sessions are thread-local (see ``_session``), so one connection
+        The clients are thread-local (see ``_api``), so one connection
         per worker fetches in parallel; a fetch failure surfaces from the
         result iteration, the same exception a sequential fetch would have
         raised, only earlier in wall time.
@@ -1353,10 +1412,6 @@ class GitlabTreeRepoMetadataRepository(GithubRepoMetadataRepository):
         # again, and the heal worker catches this store up afterwards.
         self._gitlab_breaker = StoreCircuitBreaker(raw.probe)
         self._gitlab = cast(Any, FailFastRepository(raw, self._gitlab_breaker))
-        self._blob_key = blob_key
-        # Opens the single-document layout a tgdcfs release may have left
-        # behind, sealed with the pre-rebrand derivation.
-        self._legacy_blob_key = legacy_blob_key
         self._document_path = config.file_path
         # Set once the document is confirmed gone (or never existed), so
         # the cleanup costs one request per process at most.
@@ -1372,6 +1427,10 @@ class GitlabTreeRepoMetadataRepository(GithubRepoMetadataRepository):
         super().__init__(
             gh_config,
             name_key=name_key,
+            blob_key=blob_key,
+            # Opens the single-document layout a tgdcfs release may have
+            # left behind, sealed with the pre-rebrand derivation.
+            legacy_blob_key=legacy_blob_key,
             repo=cast(Repository, self._gitlab),
         )
         self._ghc.delete_subtree = self._gitlab.delete_subtree

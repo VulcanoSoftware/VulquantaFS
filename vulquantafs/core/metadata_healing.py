@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Dict, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional
 
 if TYPE_CHECKING:
     from vulquantafs.core.client import Clients
@@ -23,6 +23,15 @@ logger = logging.getLogger(__name__)
 
 # How often the stores that missed a write are retried.
 HEAL_INTERVAL_SECONDS = 30.0
+
+# A store that is still stale after this many consecutive cycles is not
+# coming back on its own -- a rate-limit cooldown that never lifts, an
+# unreachable repository, a full sync that keeps dying mid-flight. The
+# individual skips are routine; the stall is not, so it gets one warning
+# (measured: a GitLab mirror stayed twelve hours without a commit while
+# the log kept quiet), then repeats at a slower cadence until it heals.
+STALE_WARN_AFTER_CYCLES = 10
+STALE_WARN_EVERY_CYCLES = 40
 
 
 class MetadataHealWorker:
@@ -35,6 +44,9 @@ class MetadataHealWorker:
         self._clients = clients
         self._interval = interval
         self._task: Optional[asyncio.Task] = None
+        # Consecutive heal cycles a file system's stores have been stale,
+        # per file system; cleared when the stores are back in sync.
+        self._stale_cycles: Dict[str, int] = {}
 
     def start(self) -> None:
         if self._task is None:
@@ -60,8 +72,25 @@ class MetadataHealWorker:
                 await client.metadata_api.heal()
             except Exception:
                 logger.exception(f"Metadata heal for file system {name} failed")
-            report[name] = len(client.metadata_api.stale_stores())
+            stale = client.metadata_api.stale_stores()
+            report[name] = len(stale)
+            self._note_persistent_stale(name, stale)
         return report
+
+    def _note_persistent_stale(self, name: str, stale: List[str]) -> None:
+        if not stale:
+            self._stale_cycles.pop(name, None)
+            return
+        cycles = self._stale_cycles.get(name, 0) + 1
+        self._stale_cycles[name] = cycles
+        recurring = (cycles - STALE_WARN_AFTER_CYCLES) % STALE_WARN_EVERY_CYCLES == 0
+        if cycles == STALE_WARN_AFTER_CYCLES or recurring:
+            logger.warning(
+                f"Metadata store(s) {', '.join(stale)} of file system {name} "
+                f"still await a re-sync after {int(cycles * self._interval)} s "
+                f"of heal cycles; check the store's availability and "
+                f"rate limits"
+            )
 
     async def run(self) -> None:
         while True:

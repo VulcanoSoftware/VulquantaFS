@@ -38,6 +38,11 @@ from vulquantafs.core.repository.impl.metadata.replicated import (
     MetadataStore,
     ReplicatedMetadataRepository,
 )
+from vulquantafs.crypto.metadata_blob import (
+    ENCRYPTED_BLOB_PREFIX,
+    derive_metadata_blob_key,
+    encrypt_metadata_blob,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -73,12 +78,13 @@ def build_repository(mock_github_config, mock_ghc):
     return repository
 
 
-def mock_backup_tree(mock_ghc, payload=None):
+def mock_backup_tree(mock_ghc, payload=None, committed_text=None):
     """Make ``load_replication_backup``'s read path answer with one blob.
 
     ``payload`` is the gzip bytes a backup would have handed in; the raw
     blob bytes are the base64 text the backup committed, and PyGithub
-    hands those out base64-encoded again.
+    hands those out base64-encoded again. ``committed_text`` overrides
+    the text the blob carries, for sealed snapshots.
     """
     ref, commit, tree, blob = (
         Mock(spec=GitRef),
@@ -89,11 +95,15 @@ def mock_backup_tree(mock_ghc, payload=None):
     ref.object.sha = "commit-sha"
     commit.tree.sha = "tree-sha"
     tree.truncated = False
-    if payload is None:
+    if payload is None and committed_text is None:
         tree.tree = []
         blob.content = ""
     else:
-        committed = base64.b64encode(payload).decode("ascii")
+        committed = (
+            committed_text
+            if committed_text is not None
+            else base64.b64encode(payload).decode("ascii")
+        )
         blob.content = base64.b64encode(committed.encode("ascii")).decode("ascii")
         entry = Mock()
         entry.type = "blob"
@@ -400,6 +410,59 @@ class TestTreeStoreBackup:
     )
     def test_the_full_sync_leaves_the_snapshot_alone(self, path):
         assert GithubRepoMetadataRepository._is_managed_blob(path) is False
+
+    async def test_an_encrypted_snapshot_is_committed_sealed_and_read_back(
+        self, mock_ghc, mocker
+    ):
+        ghc = Mock()
+        ghc.lock = asyncio.Lock()
+        ghc.write = AsyncMock(side_effect=lambda fn, *a: fn(*a))
+        repository = build_repository(
+            GithubRepoConfig(
+                access_token="test_token", repo="owner/test-repo", commit="main"
+            ),
+            ghc,
+        )
+        key = derive_metadata_blob_key(b"master-secret".ljust(32, b"\0"))
+        repository._blob_key = key
+        overlay = mocker.patch(
+            "vulquantafs.core.repository.impl.metadata.github_repo.commit_tree_overlay"
+        )
+
+        payload = encode_queue_backup([QueueItem(path="a.txt", queued_at=1.0)])
+        assert await repository.store_replication_backup(payload) is True
+
+        _fn, _repo, _branch, elements, _message = ghc.write.await_args.args
+        (element,) = elements
+        sealed = element._InputGitTreeElement__content
+        assert sealed.startswith(ENCRYPTED_BLOB_PREFIX)
+        assert b"a.txt" not in sealed.encode()
+
+        repository2 = build_repository(
+            GithubRepoConfig(
+                access_token="test_token", repo="owner/test-repo", commit="main"
+            ),
+            mock_ghc,
+        )
+        repository2._blob_key = key
+        mock_backup_tree(mock_ghc, committed_text=sealed)
+
+        assert await repository2.load_replication_backup() == payload
+
+    async def test_a_snapshot_written_before_encryption_still_opens(self, mock_ghc):
+        repository = build_repository(
+            GithubRepoConfig(
+                access_token="test_token", repo="owner/test-repo", commit="main"
+            ),
+            mock_ghc,
+        )
+        repository._blob_key = derive_metadata_blob_key(
+            b"master-secret".ljust(32, b"\0")
+        )
+        payload = encode_queue_backup([QueueItem(path="a.txt", queued_at=3.0)])
+        mock_backup_tree(mock_ghc, payload)
+
+        assert await repository.load_replication_backup() == payload
 
 
 class TestReplicatedDispatch:

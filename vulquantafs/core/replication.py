@@ -35,6 +35,7 @@ import asyncio
 import gzip
 import json
 import logging
+import math
 import os
 import time
 from dataclasses import dataclass, field
@@ -312,7 +313,7 @@ class ReplicationQueue:
         push = self._backups[fs_name]
         while self._backup_dirty.get(fs_name):
             self._backup_dirty[fs_name] = False
-            since = time.monotonic() - self._backup_last.get(fs_name, 0.0)
+            since = time.monotonic() - self._backup_last.get(fs_name, -math.inf)
             if since < BACKUP_MIN_INTERVAL_S:
                 await asyncio.sleep(BACKUP_MIN_INTERVAL_S - since)
             snapshot = encode_queue_backup(self.pending(fs_name))
@@ -426,13 +427,16 @@ def queue_descriptor_gaps(client: "Client", queue: ReplicationQueue) -> int:
     missing = [
         file_path(fr) for fr in refs if group.missing_fd_stores(fr.store, fr.mirrors)
     ]
+    queued = queue.enqueue_many(client.name, missing)
     if missing:
         logger.info(
-            "Queueing the descriptor mirror of %d file(s) in '%s'",
+            "%d file(s) in '%s' lack a descriptor mirror; %d newly queued, "
+            "the rest were already queued",
             len(missing),
             client.name,
+            queued,
         )
-    return queue.enqueue_many(client.name, missing)
+    return queued
 
 
 class ReplicationWorker:
