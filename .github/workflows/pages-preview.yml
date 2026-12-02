@@ -1,0 +1,147 @@
+# Preview deployments of the web frontend and the documentation on GitHub
+# Pages for feature branches, the site counterpart of docker-preview.
+#
+# One Pages site can only be served one way: either from this workflow's
+# artifact (the production deploy) or from a branch. The previews therefore
+# live on the `gh-pages` branch under `pr-preview/<id>/`, where <id> is the
+# pull request number (or the branch name when the branch has no open PR),
+# and the production deploy in gh-pages.yml writes the same branch, keeping
+# the preview directories intact. Both are switched on with the repository
+# variable PAGES_FROM_BRANCH=true together with the Pages setting
+# "Deploy from a branch" (gh-pages, root); until then the previews are
+# built and pushed but the site keeps serving the artifact deployment.
+# A preview is removed again when its pull request closes.
+
+name: pages-preview
+
+on:
+  push:
+    branches-ignore: [ master ]
+  pull_request:
+    types: [ closed ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  # One run at a time per pull request (or per branch without one); a new
+  # push replaces the queued one instead of racing it onto the branch.
+  group: pages-preview-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    # The previews are only served once the repository deploys its Pages
+    # site from the gh-pages branch (see the file header); before that the
+    # production artifact deploy owns the site and a preview build would
+    # only burn CI minutes.
+    if: vars.PAGES_FROM_BRANCH == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Resolve the preview identifier
+        id: preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            id="${{ github.event.pull_request.number }}"
+          else
+            # A push may belong to an open pull request; keying the preview
+            # by PR number keeps one stable URL per PR while it lives.
+            id=$(gh pr list --repo "$GITHUB_REPOSITORY" \
+              --head "${GITHUB_REF_NAME}" --state open --json number \
+              --jq '.[0].number' 2>/dev/null || true)
+            if [ -z "$id" ]; then
+              id=$(printf '%s' "${GITHUB_REF_NAME}" \
+                | tr '[:upper:]' '[:lower:]' | sed 's#[^a-z0-9._-]#-#g')
+            fi
+          fi
+          # The Pages site is served under the repository's exact name,
+          # capitals included (see next.config.ts); only the host is
+          # lowercased, since GitHub redirects the capitalised spelling.
+          repo="${GITHUB_REPOSITORY#*/}"
+          {
+            echo "id=$id"
+            echo "base=/${repo}/pr-preview/$id"
+            echo "pages-host=${GITHUB_REPOSITORY_OWNER,,}.github.io/${repo}"
+            echo "url=https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${repo}/pr-preview/$id/"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: |
+            ./vulquantafs-gh-pages/package-lock.json
+            ./docusaurus/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: ./vulquantafs-gh-pages
+
+      - name: Build the web frontend
+        run: npm run build
+        working-directory: ./vulquantafs-gh-pages
+        # NEXT_BASE_PATH puts this build under the preview directory;
+        # next.config.ts derives the Docker images and the Pages URL shown
+        # in the config generator and the guides from the other variables.
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          NEXT_BASE_PATH: ${{ steps.preview.outputs.base }}
+
+      - name: Install documentation dependencies
+        run: npm ci
+        working-directory: ./docusaurus
+
+      - name: Build the documentation
+        run: npm run build
+        working-directory: ./docusaurus
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          DOCS_BASE_URL: ${{ steps.preview.outputs.base }}/docs/
+
+      - name: Assemble the preview site
+        run: |
+          mkdir -p site
+          cp -r vulquantafs-gh-pages/out/. site/
+          cp -r docusaurus/build/. site/docs/
+
+      - name: Deploy the preview to the gh-pages branch
+        uses: rossjrw/pr-preview-action@v1
+        with:
+          source-dir: site
+          preview-branch: gh-pages
+          umbrella-dir: pr-preview
+          pr-number: ${{ steps.preview.outputs.id }}
+          action: ${{ github.event_name == 'pull_request' && 'remove' || 'deploy' }}
+          pages-base-url: https://${{ steps.preview.outputs.pages-host }}
+          comment: ${{ github.event_name != 'pull_request' }}
+          deploy-commit-message: "Deploy pages preview for ${{ steps.preview.outputs.id }} @ ${{ github.sha }}"
+          remove-commit-message: "Remove pages preview for ${{ steps.preview.outputs.id }}"
+
+      - name: Summarise
+        run: |
+          {
+            echo "### Pages preview"
+            echo
+            if [ "${{ github.event_name }}" = "pull_request" ]; then
+              echo "The preview of pull request ${{ steps.preview.outputs.id }} has been removed."
+            else
+              echo "The preview of this branch is served at:"
+              echo
+              echo "${{ steps.preview.outputs.url }}"
+              echo
+              echo "- Frontend (config generator): ${{ steps.preview.outputs.url }}"
+              echo "- Documentation: ${{ steps.preview.outputs.url }}docs/"
+              echo
+              echo "It moves with every commit on the branch and is removed when the pull request closes."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

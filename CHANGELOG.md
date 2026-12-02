@@ -18,6 +18,16 @@ the fact on the commits that shipped them.
 
 ### Added
 
+- Every feature branch gets a GitHub Pages preview of the web frontend
+  and the documentation, next to the Docker preview images: one preview
+  per pull request at `/pr-preview/<pr number>/` on the Pages site,
+  rebuilt on every commit and removed when the pull request closes
+  (branches without an open pull request preview under their branch
+  name). The previews and the production site share the `gh-pages`
+  branch; switching them on takes two repository settings: the variable
+  `PAGES_FROM_BRANCH=true` and, in Settings > Pages, "Deploy from a
+  branch" with `gh-pages` /(root). Until then the production deploy
+  works exactly as before and the preview builds are skipped.
 - Every backend connection can be routed through a proxy of the
   operator's choice, configured per platform in the new top-level
   `network` block. `network.backends.telegram`, `...discord`,

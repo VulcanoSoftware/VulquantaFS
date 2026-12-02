@@ -2,8 +2,19 @@ name: Deploy site to GitHub Pages
 
 # One Pages site per repository: the Next.js web frontend at the site root and
 # the Docusaurus documentation under /docs/, both served beneath the
-# repository's own name (e.g. /VulquantaFS/ and /VulquantaFS/docs/) and
-# assembled into a single artifact below.
+# repository's own name (e.g. /VulquantaFS/ and /VulquantaFS/docs/).
+#
+# The site can be served two ways, and the repository variable
+# PAGES_FROM_BRANCH chooses between them: unset (the default) deploys the
+# artifact below exactly as before; set to `true`, the same assembled site
+# is pushed to the `gh-pages` branch instead and the artifact deploy is
+# skipped. The branch form is what makes the per-branch Pages previews of
+# pages-preview.yml possible (one Pages site cannot serve both ways), so
+# the switch is: set PAGES_FROM_BRANCH=true here in the variables, then in
+# Settings > Pages choose "Deploy from a branch" with `gh-pages` /(root).
+# The branch push keeps the preview directories (keep_files: true), so the
+# production deploy never wipes the pr-preview/ directories of
+# pages-preview.yml, and the previews never touch this workflow's files.
 
 on:
   push:
@@ -11,7 +22,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -79,12 +90,28 @@ jobs:
           cp -r vulquantafs-gh-pages/out/. site/
           cp -r docusaurus/build/. site/docs/
 
+      # Serves the site when Pages is set to "Deploy from a branch"
+      # (PAGES_FROM_BRANCH=true). Pushing the branch is harmless while the
+      # site is still served from the artifact deploy below -- GitHub
+      # ignores the branch in that mode -- so it always runs. keep_files
+      # leaves the pr-preview/ directories of pages-preview.yml alone.
+      - name: Push the site to the gh-pages branch
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: gh-pages
+          publish_dir: ./site
+          keep_files: true
+          full_commit_message: "Deploy site from ${{ github.sha }}"
+
       - name: Upload artifact
+        if: vars.PAGES_FROM_BRANCH != 'true'
         uses: actions/upload-pages-artifact@v4
         with:
           path: ./site
 
   deploy:
+    if: vars.PAGES_FROM_BRANCH != 'true'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
