@@ -34,6 +34,7 @@ import type { ThemeParams } from "@telegram-apps/types";
 import Cookies from "js-cookie";
 import Link from "next/link";
 import React, { useEffect, useState } from "react";
+import logo from "../logo.png";
 import errors from "./error";
 import FileExplorer from "./file-explorer";
 import ManagerClient from "./manager-client";
@@ -466,6 +467,14 @@ export default function TelegramMiniApp() {
           }}
         >
           <Paper elevation={3} sx={{ p: 4, width: "100%" }}>
+            <Box sx={{ display: "flex", justifyContent: "center", mb: 3 }}>
+              <Box
+                component="img"
+                src={logo.src}
+                alt="VulquantaFS logo"
+                sx={{ width: 80, height: 80 }}
+              />
+            </Box>
             <Typography
               variant="h4"
               component="h1"
