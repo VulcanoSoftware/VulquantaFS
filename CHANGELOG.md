@@ -28,7 +28,10 @@ the fact on the commits that shipped them.
   and no repository setting is needed. Each site deployment (production
   or preview) carries the complete site over from the previous one via
   the `pages-site-state` artifact, so the production site and the other
-  previews stay live while one preview is rebuilt or removed.
+  previews stay live while one preview is rebuilt or removed. A preview
+  deploy whose carried-over state lacks the production content rebuilds
+  that content from master first, so the production site never
+disappears.
 - Every backend connection can be routed through a proxy of the
   operator's choice, configured per platform in the new top-level
   `network` block. `network.backends.telegram`, `...discord`,
