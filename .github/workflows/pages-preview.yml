@@ -9,9 +9,11 @@
 # deploy downloads that state and overlays its own content on it. A preview
 # lives at /pr-preview/<id>/, where <id> is the pull request number (or the
 # branch name when the branch has no open pull request), is rebuilt on every
-# commit and is removed again when the pull request closes. Both workflows
-# queue on the shared "pages" concurrency group, so two deployments can never
-# race.
+# commit and is removed again when the pull request closes. Every deploy
+# leaves a status comment on the pull request (success or failure, with the
+# commit it was built from and the preview url); the comment is deleted when
+# the pull request closes. Both workflows queue on the shared "pages"
+# concurrency group, so two deployments can never race.
 
 name: pages-preview
 
@@ -157,23 +159,6 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v5
 
-      - name: Comment the preview url on the pull request
-        if: steps.preview.outputs.pr != ''
-        uses: marocchino/sticky-pull-request-comment@v2
-        with:
-          header: pages-preview
-          message: |
-            ### Pages preview
-
-            A preview of the web frontend and the documentation from this
-            pull request is served on the GitHub Pages site:
-
-            - Frontend (config generator): ${{ steps.preview.outputs.url }}
-            - Documentation: ${{ steps.preview.outputs.url }}docs/
-
-            It is rebuilt on every commit and removed when the pull request
-            closes.
-
       - name: Summarise
         run: |
           {
@@ -210,6 +195,90 @@ jobs:
           gh workflow run pages-preview --repo "$GITHUB_REPOSITORY" \
             --ref master \
             -f remove-pr=${{ github.event.pull_request.number }}
+
+      - name: Delete the preview comment
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          header: pages-preview
+          delete: true
+          number: ${{ github.event.pull_request.number }}
+
+  # The comment lives in its own job so that it is also posted when the
+  # preview deployment is rejected before its first step runs (environment
+  # protection rules fail the job as a whole, leaving no step to react in).
+  report:
+    needs: preview
+    if: always() && needs.preview.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve the preview location
+        id: preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pr=""
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            pr="${{ github.event.pull_request.number }}"
+          else
+            pr=$(gh pr list --repo "$GITHUB_REPOSITORY" \
+              --head "${GITHUB_REF_NAME}" --state open --json number \
+              --jq '.[0].number' 2>/dev/null || true)
+          fi
+          if [ -n "$pr" ]; then
+            id="$pr"
+          else
+            id=$(printf '%s' "${GITHUB_REF_NAME}" \
+              | tr '[:upper:]' '[:lower:]' | sed 's#[^a-z0-9._-]#-#g')
+          fi
+          repo="${GITHUB_REPOSITORY#*/}"
+          {
+            echo "pr=$pr"
+            echo "url=https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${repo}/pr-preview/$id/"
+            echo "built=$(date -u '+%Y-%m-%d %H:%M UTC')"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Report a successful deployment
+        if: needs.preview.result == 'success' && steps.preview.outputs.pr != ''
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          header: pages-preview
+          message: |
+            ### ✅ Pages preview deployed
+
+            | | |
+            |---|---|
+            | **Commit** | [`${{ github.sha }}`](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}) |
+            | **Deployed** | ${{ steps.preview.outputs.built }} |
+
+            Preview of this commit on the GitHub Pages site:
+
+            - Frontend (config generator): ${{ steps.preview.outputs.url }}
+            - Documentation: ${{ steps.preview.outputs.url }}docs/
+
+            This comment is updated on every commit on the branch; the
+            preview is removed when the pull request closes.
+
+      - name: Report a failed deployment
+        if: needs.preview.result == 'failure' && steps.preview.outputs.pr != ''
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          header: pages-preview
+          message: |
+            ### ❌ Pages preview failed
+
+            | | |
+            |---|---|
+            | **Commit** | [`${{ github.sha }}`](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}) |
+            | **Failed** | ${{ steps.preview.outputs.built }} |
+
+            The preview deployment for this commit did not succeed. The
+            previously deployed preview of this pull request is still live:
+
+            - Frontend (config generator): ${{ steps.preview.outputs.url }}
+            - Documentation: ${{ steps.preview.outputs.url }}docs/
+
+            Check the [workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+            for the logs.
 
   remove:
     if: github.event_name == 'workflow_dispatch' && inputs.remove-pr != ''
