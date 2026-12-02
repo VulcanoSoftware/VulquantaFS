@@ -387,13 +387,19 @@ async def _sync_ref(
             fr.message_id != resp.message_id or fr.store != resp.store
         ):
             await client.metadata_api.flush_uploads(ref=fr)
-        # The ref mutates in place; a store whose committed blob names the
-        # old state (a tree store has no write-through hook for mirror
-        # bookkeeping) has to hear about it before the values move.
-        fr.location.note_ref_update(fr, (fr.message_id, dict(fr.mirrors), fr.store))
+        # The ref mutates in place. A tree store's committed blob names the
+        # old state (it has no write-through hook for mirror bookkeeping),
+        # so the location is told once the ref holds the new one: it
+        # compares the old state it is handed with the ref's current one,
+        # and reporting before the values moved compared the old state
+        # with itself -- a no-op that left every healed descriptor mirror
+        # out of the repository, and the whole backlog queued again at the
+        # next start.
+        previous = (fr.message_id, dict(fr.mirrors), fr.store)
         fr.message_id = resp.message_id
         fr.mirrors = dict(resp.mirrors)
         fr.store = resp.store
+        fr.location.note_ref_update(fr, previous)
 
 
 async def backfill_mirrors(

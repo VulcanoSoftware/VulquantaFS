@@ -22,7 +22,15 @@ from vulquantafs.core.repository.impl.metadata.breaker import (
     StoreCircuitBreaker,
     probe_github_branch,
 )
+from vulquantafs.core.repository.impl.metadata.gitlab_throttle import (
+    GitlabRateLimited,
+)
 from vulquantafs.core.repository.interface import IMetaDataRepository
+from vulquantafs.crypto.metadata_blob import (
+    decrypt_metadata_blob,
+    encrypt_metadata_blob,
+    is_encrypted_metadata_blob,
+)
 from vulquantafs.crypto.path_names import (
     PathNameEncryptionError,
     decrypt_path_name,
@@ -45,7 +53,11 @@ from .gh_directory import (
     file_ref_segment,
     parse_ref_segment,
 )
-from .stats_file import STATS_COMMIT_PREFIX, STATS_FILE_NAME
+from .stats_file import (
+    LEGACY_STATS_FILE_NAMES,
+    STATS_COMMIT_PREFIX,
+    STATS_FILE_NAME,
+)
 from .tree_snapshot import TreeSnapshot, snapshot_file_name
 
 logger = logging.getLogger(__name__)
@@ -97,10 +109,17 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         self,
         config: GithubRepoConfig,
         name_key: Optional[bytes] = None,
+        blob_key: Optional[bytes] = None,
+        legacy_blob_key: Optional[bytes] = None,
         repo: Optional[Repository] = None,
     ):
         super().__init__()
         self._stats_loads: dict[int, asyncio.Future[bool]] = {}
+        # Opens the replication queue snapshot (and, in document-layout
+        # subclasses, the metadata document itself) when at-rest
+        # encryption is enabled; ``None`` stores the snapshot plaintext.
+        self._blob_key = blob_key
+        self._legacy_blob_key = legacy_blob_key
 
         # Keep bounded connection retries, but don't sleep through GitHub
         # rate limits on the single metadata writer or the SFTP event loop.
@@ -503,15 +522,22 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
     async def store_replication_backup(self, data: bytes) -> bool:
         """Commit one snapshot of the replication queue to the branch root.
 
-        The payload is gzipped JSON travelling base64-encoded, since the
-        tree API's elements carry text. Replaces the previous snapshot in
-        place; without a branch yet there is nothing worth backing up."""
+        The payload is gzipped JSON travelling as text, since the tree
+        API's elements carry text: sealed with the metadata blob key when
+        at-rest encryption is enabled -- the snapshot names files, and a
+        plain git tree would expose every name -- and base64-encoded
+        otherwise. Replaces the previous snapshot in place; without a
+        branch yet there is nothing worth backing up."""
+        if self._blob_key is not None:
+            text = encrypt_metadata_blob(self._blob_key, data)
+        else:
+            text = base64.b64encode(data).decode("ascii")
         overlay = [
             InputGitTreeElement(
                 path=REPLICATION_BACKUP_PATH,
                 mode="100644",
                 type="blob",
-                content=base64.b64encode(data).decode("ascii"),
+                content=text,
             )
         ]
         try:
@@ -530,7 +556,13 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         return True
 
     async def load_replication_backup(self) -> Optional[bytes]:
-        """The stored snapshot, or ``None`` when there is none."""
+        """The stored snapshot, or ``None`` when there is none.
+
+        The GitHub calls (and a directory-by-directory walk of a large
+        tree) are blocking, so they run off the event loop."""
+        return await asyncio.to_thread(self._load_replication_backup_blocking)
+
+    def _load_replication_backup_blocking(self) -> Optional[bytes]:
         repo, branch = self._ghc.repo, self._ghc.commit
         try:
             ref = repo.get_git_ref(f"heads/{branch}")
@@ -559,8 +591,15 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             return None
         blob = repo.get_git_blob(entry.sha)
         # PyGithub hands out the blob's content base64-encoded; the raw
-        # bytes are the base64 text the backup committed.
-        return base64.b64decode(base64.b64decode(blob.content).decode("ascii"))
+        # bytes are the text the backup committed -- a sealed blob when
+        # encryption is on, the base64 payload of a store written before
+        # the snapshot was encrypted.
+        committed = base64.b64decode(blob.content).decode("ascii")
+        if self._blob_key is not None and is_encrypted_metadata_blob(committed):
+            return decrypt_metadata_blob(
+                self._blob_key, committed, legacy_key=self._legacy_blob_key
+            )
+        return base64.b64decode(committed)
 
     def _desired_blobs(self) -> Set[str]:
         """The blob paths the in-memory tree implies."""
@@ -716,6 +755,13 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                     f"Sync VulquantaFS metadata tree ({len(creates)} created, "
                     f"{len(deletes)} deleted)",
                 )
+            except GitlabRateLimited:
+                # A rate limit is not a branch move: the retry would re-read
+                # the whole tree, burning paced requests against the very
+                # limit that just refused the write. The heal cycle resumes
+                # the sync from its listing checkpoint once the cooldown is
+                # over anyway.
+                raise
             except GithubException as ex:
                 if attempt + 1 == SYNC_COMMIT_ATTEMPTS:
                     raise
@@ -1174,7 +1220,13 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                 self._dir_at(entry.path, dirs)
             elif entry.type == "blob":
                 parent_path, _, segment = entry.path.rpartition("/")
-                if segment == ".gitkeep":
+                if (
+                    segment == ".gitkeep"
+                    or segment in LEGACY_STATS_FILE_NAMES
+                    # The queue snapshot sits at the branch root; it is
+                    # not a file reference.
+                    or entry.path == REPLICATION_BACKUP_PATH
+                ):
                     continue
                 if segment == STATS_FILE_NAME:
                     # Read on the folder's first listing, not here.
@@ -1307,7 +1359,11 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                     )
             elif content.type == "file":
                 try:
-                    if content.name == ".gitkeep":
+                    if (
+                        content.name == ".gitkeep"
+                        or content.name in LEGACY_STATS_FILE_NAMES
+                        or content.path == REPLICATION_BACKUP_PATH
+                    ):
                         continue
                     if content.name == STATS_FILE_NAME:
                         parent_dir.stats_sha = content.sha

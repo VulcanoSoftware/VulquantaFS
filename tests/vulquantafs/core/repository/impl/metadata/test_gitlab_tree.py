@@ -85,6 +85,11 @@ def blob_sha(content: str) -> str:
 
 
 class FakeResponse:
+    # python-gitlab reads these off every answer it wraps; a redirect
+    # history stays empty and the reason phrase is never asserted.
+    history: tuple = ()
+    reason: str = ""
+
     def __init__(self, status: int, body, headers: Optional[dict] = None):
         self.status_code = status
         self._body = body

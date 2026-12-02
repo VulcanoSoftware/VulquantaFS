@@ -1,9 +1,14 @@
 """The periodic metadata heal worker."""
 
 import asyncio
+import logging
 from types import SimpleNamespace
 
-from vulquantafs.core.metadata_healing import MetadataHealWorker
+from vulquantafs.core.metadata_healing import (
+    STALE_WARN_AFTER_CYCLES,
+    STALE_WARN_EVERY_CYCLES,
+    MetadataHealWorker,
+)
 
 
 class FakeClient:
@@ -78,3 +83,58 @@ class TestMetadataHealWorker:
     async def test_stop_without_start_is_a_noop(self):
         worker = MetadataHealWorker(Clients())
         await worker.stop()
+
+    def warns(self, caplog) -> list:
+        return [r for r in caplog.records if "still await a re-sync" in r.message]
+
+    async def test_a_persistently_stale_store_is_warned_about(self, caplog):
+        """A mirror that every heal skips (a rate-limit cooldown that never
+        lifts, a sync that keeps dying mid-flight) stays stale in silence:
+        each skip is routine. The stall itself gets one warning, then a
+        repeat at a slower cadence, until the store is back in sync."""
+        clients = Clients({"fs1": FakeClient(stale=["mirror-a"])})
+        worker = MetadataHealWorker(clients)
+
+        with caplog.at_level(
+            logging.WARNING, logger="vulquantafs.core.metadata_healing"
+        ):
+            for _ in range(STALE_WARN_AFTER_CYCLES - 1):
+                await worker.run_once()
+            assert self.warns(caplog) == []
+
+            await worker.run_once()
+            warns = self.warns(caplog)
+            assert len(warns) == 1
+            assert "mirror-a" in warns[0].message
+            assert "fs1" in warns[0].message
+
+            for _ in range(STALE_WARN_EVERY_CYCLES):
+                await worker.run_once()
+            assert len(self.warns(caplog)) == 2
+
+    async def test_a_store_back_in_sync_resets_the_stale_warning(self, caplog):
+        clients = Clients({"fs1": FakeClient(stale=["mirror-a"])})
+        worker = MetadataHealWorker(clients)
+
+        with caplog.at_level(
+            logging.WARNING, logger="vulquantafs.core.metadata_healing"
+        ):
+            for _ in range(STALE_WARN_AFTER_CYCLES):
+                await worker.run_once()
+            assert len(self.warns(caplog)) == 1
+
+            clients["fs1"].metadata_api = SimpleNamespace(
+                heal=clients["fs1"]._heal, stale_stores=lambda: []
+            )
+            for _ in range(3):
+                await worker.run_once()
+            assert len(self.warns(caplog)) == 1
+
+            # Stale again: the count restarts, so the warning waits for a
+            # full stall instead of firing on the first cycle.
+            clients["fs1"].metadata_api = SimpleNamespace(
+                heal=clients["fs1"]._heal, stale_stores=lambda: ["mirror-a"]
+            )
+            for _ in range(STALE_WARN_AFTER_CYCLES - 1):
+                await worker.run_once()
+            assert len(self.warns(caplog)) == 1

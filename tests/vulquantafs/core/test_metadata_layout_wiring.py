@@ -52,7 +52,11 @@ class TestWiring:
         assert repo is sentinel
         cfg, kwargs = cls.call_args.args[0], cls.call_args.kwargs
         assert cfg.repo == "o/r"
-        assert kwargs == {"name_key": b"k" * 32}
+        assert kwargs == {
+            "name_key": b"k" * 32,
+            "blob_key": b"b" * 32,
+            "legacy_blob_key": b"l" * 32,
+        }
 
     def test_github_document_layout(self):
         with patch(

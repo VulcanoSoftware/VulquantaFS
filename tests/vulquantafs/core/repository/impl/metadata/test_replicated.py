@@ -726,6 +726,49 @@ class TestProbedLoad:
         assert mirror.get_calls == 1
         assert layer.stale_stores() == ["primary"]
 
+    async def test_the_boot_names_each_store_head_and_its_date(self, caplog):
+        primary = FakeMetadataRepo(
+            "primary", tree("primary"), revision_hint=1_000_000.0
+        )
+        mirror = FakeMetadataRepo("mirror", tree("mirror"), revision_hint=None)
+        layer = replicated(primary, mirror)
+
+        with caplog.at_level(
+            logging.INFO,
+            logger="vulquantafs.core.repository.impl.metadata.replicated",
+        ):
+            await layer.init()
+
+        messages = [r.getMessage() for r in caplog.records]
+        assert any(
+            "Metadata store primary dates its head at" in m and "1970-01-12" in m
+            for m in messages
+        )
+
+    async def test_an_undatable_head_warns_and_loses_to_a_dated_mirror(self, caplog):
+        """The shape of the boot that sat silent for minutes: a primary
+        whose head could not be dated ranked below the stale dated mirror,
+        and the load went off to read the mirror in full."""
+        primary = FakeMetadataRepo("primary", tree("primary"), revision_hint=None)
+        mirror = FakeMetadataRepo("mirror", tree("mirror"), revision_hint=1_000_000.0)
+        layer = replicated(primary, mirror)
+
+        with caplog.at_level(
+            logging.INFO,
+            logger="vulquantafs.core.repository.impl.metadata.replicated",
+        ):
+            await layer.init()
+
+        messages = [r.getMessage() for r in caplog.records]
+        assert any(
+            "Metadata store primary could not date its branch head" in m
+            for m in messages
+        )
+        assert any("Reading the full metadata tree of mirror" in m for m in messages)
+        assert any("Read the full metadata tree of mirror in " in m for m in messages)
+        assert mirror.get_calls == 1
+        assert layer.stale_stores() == ["primary"]
+
     async def test_a_store_without_a_cheap_answer_defers_to_the_full_load(self):
         primary = FakeMetadataRepo(
             "primary", tree("primary"), revision_hint=1_000_000.0
@@ -835,6 +878,165 @@ class TestProbedLoad:
 
 
 class TestHeal:
+    async def test_a_cooldown_defers_a_stale_mirror_once_per_stall(self, caplog):
+        """The shape of the twelve silent hours: a mirror behind on its
+        writes that every heal skips while the rate-limit cooldown lasts.
+        Each individual skip is routine, but the stall has to be named in
+        the log once -- not once per cycle -- and the note has to clear
+        when the store takes a write again."""
+
+        class CooldownMirror(FakeMetadataRepo):
+            def __init__(self, name: str, *args, **kwargs):
+                super().__init__(name, *args, **kwargs)
+                self.cooling = False
+
+            def write_in_cooldown(self) -> bool:
+                return self.cooling
+
+        def notes() -> int:
+            return len([r for r in caplog.records if "awaits a re-sync" in r.message])
+
+        primary = FakeMetadataRepo("primary")
+        mirror = CooldownMirror("mirror", push_full_error=TechnicalError("down"))
+        layer = replicated(primary, mirror)
+        layer.metadata = tree("a")
+        with caplog.at_level(
+            logging.INFO, logger="vulquantafs.core.repository.impl.metadata.replicated"
+        ):
+            await layer.push()
+            assert layer.stale_stores() == ["mirror"]
+
+            mirror.push_full_error = None
+            mirror.cooling = True
+            await layer.heal()
+            await layer.heal()
+            await layer.heal()
+            assert notes() == 1
+
+            mirror.cooling = False
+            await layer.heal()
+            assert layer.stale_stores() == []
+            assert any("is back in sync" in r.message for r in caplog.records)
+
+            mirror.push_full_error = TechnicalError("down again")
+            await layer.push()
+            assert layer.stale_stores() == ["mirror"]
+            mirror.push_full_error = None
+            mirror.cooling = True
+            caplog.clear()
+            await layer.heal()
+            await layer.heal()
+            assert notes() == 1
+
+    def notes(self, caplog, needle: str) -> list:
+        return [r for r in caplog.records if needle in r.message]
+
+    async def test_a_startup_push_that_drags_on_says_so_once(self, caplog):
+        """The gated heal of a dragging startup push used to be the
+        quietest place in the log: every cycle returned before the heal
+        even looked at the stores. One line names the situation, and the
+        heal resumes normally once the startup push is done."""
+        primary = FakeMetadataRepo("primary")
+        mirror = FakeMetadataRepo("mirror", push_full_error=TechnicalError("down"))
+        layer = replicated(primary, mirror)
+        layer.metadata = tree("a")
+        await layer.push()
+        assert layer.stale_stores() == ["mirror"]
+
+        stuck = asyncio.create_task(asyncio.sleep(3600))
+        layer._initial_push = stuck
+        with caplog.at_level(
+            logging.INFO, logger="vulquantafs.core.repository.impl.metadata.replicated"
+        ):
+            await layer.heal()
+            await layer.heal()
+            assert len(self.notes(caplog, "waits for the startup push")) == 1
+
+            stuck.cancel()
+            layer._initial_push = None
+            mirror.push_full_error = None
+            await layer.heal()
+            assert layer.stale_stores() == []
+            assert len(self.notes(caplog, "waits for the startup push")) == 1
+
+    async def test_a_running_write_defers_the_heal_once_per_stall(self, caplog):
+        """A full re-sync that holds its store's lock for a long stretch
+        made every heal cycle skip the store without a word. The deferral
+        is named once, and the note clears when the write is done."""
+        primary = FakeMetadataRepo("primary")
+        mirror = FakeMetadataRepo("mirror", push_full_error=TechnicalError("down"))
+        layer = replicated(primary, mirror)
+        layer.metadata = tree("a")
+        await layer.push()
+        assert layer.stale_stores() == ["mirror"]
+
+        lock = layer._store_locks["mirror"]
+        with caplog.at_level(
+            logging.INFO, logger="vulquantafs.core.repository.impl.metadata.replicated"
+        ):
+            await lock.acquire()
+            await layer.heal()
+            await layer.heal()
+            assert len(self.notes(caplog, "still running, the heal defers")) == 1
+
+            lock.release()
+            mirror.push_full_error = None
+            await layer.heal()
+            assert layer.stale_stores() == []
+
+            mirror.push_full_error = TechnicalError("down again")
+            await layer.push()
+            assert layer.stale_stores() == ["mirror"]
+            mirror.push_full_error = None
+            await lock.acquire()
+            caplog.clear()
+            await layer.heal()
+            await layer.heal()
+            assert len(self.notes(caplog, "still running, the heal defers")) == 1
+            lock.release()
+
+    async def test_a_full_resync_names_its_start_and_duration(self, caplog):
+        """A full re-sync commits only at the end, so a slow one is
+        invisible on the remote while it runs: the log has to say that
+        one is underway, and how long it took."""
+        primary = FakeMetadataRepo("primary")
+        mirror = FakeMetadataRepo("mirror", push_full_error=TechnicalError("down"))
+        layer = replicated(primary, mirror)
+        layer.metadata = tree("a")
+        await layer.push()
+        assert layer.stale_stores() == ["mirror"]
+
+        mirror.push_full_error = None
+        with caplog.at_level(
+            logging.INFO, logger="vulquantafs.core.repository.impl.metadata.replicated"
+        ):
+            await layer.heal()
+            assert layer.stale_stores() == []
+            assert len(self.notes(caplog, "Re-syncing mirror with a full write")) == 1
+            assert len(self.notes(caplog, "the full re-sync took")) == 1
+
+    async def test_a_cooldown_does_not_note_an_up_to_date_store(self, caplog):
+        """A healthy store sitting out a cooldown awaits nothing; the heal
+        skipping it must stay silent."""
+
+        class CooldownMirror(FakeMetadataRepo):
+            def __init__(self, name: str, *args, **kwargs):
+                super().__init__(name, *args, **kwargs)
+                self.cooling = False
+
+            def write_in_cooldown(self) -> bool:
+                return self.cooling
+
+        primary = FakeMetadataRepo("primary")
+        mirror = CooldownMirror("mirror")
+        layer = replicated(primary, mirror)
+        layer.metadata = tree("a")
+        with caplog.at_level(
+            logging.INFO, logger="vulquantafs.core.repository.impl.metadata.replicated"
+        ):
+            await layer.heal()
+            assert not [r for r in caplog.records if "awaits a re-sync" in r.message]
+
     async def test_a_slow_heal_does_not_block_the_other_stores(self):
         """The shape of the bulk upload over a rate-limited mirror: the
         heal grinds through a full re-sync of the stale mirror while the

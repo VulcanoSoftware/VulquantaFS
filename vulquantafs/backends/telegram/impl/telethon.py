@@ -132,7 +132,11 @@ class TelethonAPI(ITDLibClient):
             try:
                 async with self._reconnect_locks[id(client)]:
                     if client.is_connected():
-                        await asyncio.wait_for(client.disconnect(), 5.0)
+                        # Telethon's disconnect force-ignores its cleanup
+                        # after its own five-second graceful bound; the
+                        # leash must outlast that or it expires while the
+                        # disconnect is about to complete.
+                        await asyncio.wait_for(client.disconnect(), 10.0)
             except Exception:
                 logger.exception("Dropping a Telegram sender that went silent failed")
 
