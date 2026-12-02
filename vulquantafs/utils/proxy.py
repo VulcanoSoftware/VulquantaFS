@@ -1,0 +1,169 @@
+"""Proxy plumbing for the backends.
+
+Each platform can name a proxy in ``network.backends`` (see
+``NetworkConfig``); the helpers here turn that one ``ProxyConfig`` into
+the tunnel each client library expects, so every connection to a
+backend -- Telegram, Discord, GitHub, GitLab -- runs through the same
+configured proxy and never falls back to a direct connection.
+"""
+
+import asyncio
+import logging
+from typing import Any, Dict, Optional, Tuple, Type
+
+import aiohttp
+import requests
+import urllib3
+
+from vulquantafs.config import ProxyConfig
+
+logger = logging.getLogger(__name__)
+
+VERIFY_TIMEOUT_SECONDS = 10.0
+
+
+def telethon_proxy(proxy: Optional[ProxyConfig]) -> Optional[Tuple[Any, ...]]:
+    """The ``(proxy_type, addr, port, rdns, username, password)`` tuple
+    Telethon accepts, or ``None`` to connect directly."""
+    if proxy is None:
+        return None
+    return (
+        proxy.scheme,
+        proxy.host,
+        proxy.port,
+        True,
+        proxy.username,
+        proxy.password,
+    )
+
+
+def pyrogram_proxy(proxy: Optional[ProxyConfig]) -> Optional[Dict[str, Any]]:
+    """The proxy dict Pyrogram expects, or ``None`` to connect directly."""
+    if proxy is None:
+        return None
+    return {
+        "scheme": proxy.scheme,
+        "hostname": proxy.host,
+        "port": proxy.port,
+        "username": proxy.username,
+        "password": proxy.password,
+    }
+
+
+def aiohttp_connector(proxy: Optional[ProxyConfig]) -> Optional[aiohttp.BaseConnector]:
+    """A session connector that tunnels socks traffic through ``proxy``, or
+    ``None``.
+
+    http/https proxies cannot ride the connector -- ``aiohttp-socks`` does
+    not know the ``https`` scheme -- so they go per-request through
+    :func:`aiohttp_request_proxy` instead.
+    """
+    if proxy is None or proxy.scheme not in ("socks4", "socks5"):
+        return None
+    from aiohttp_socks import ProxyConnector
+
+    return ProxyConnector.from_url(proxy.url)
+
+
+def aiohttp_request_proxy(proxy: Optional[ProxyConfig]) -> Optional[str]:
+    """The per-request ``proxy=`` value for http/https proxies, or ``None``.
+
+    aiohttp only accepts http-style proxies at request level, which is
+    exactly the split: socks goes through the connector, http/https
+    through this.
+    """
+    if proxy is None or proxy.scheme not in ("http", "https"):
+        return None
+    return proxy.url
+
+
+def discord_proxy_kwargs(proxy: Optional[ProxyConfig]) -> Dict[str, Any]:
+    """The ``discord.Client`` options that route its gateway and REST
+    calls through ``proxy``.
+
+    An http/https proxy goes through discord.py's own ``proxy`` option;
+    a socks proxy needs a connector instead, because aiohttp only
+    accepts http proxies as request-level proxies.
+    """
+    if proxy is None:
+        return {}
+    if proxy.scheme in ("http", "https"):
+        return {"proxy": proxy.url}
+    return {"connector": aiohttp_connector(proxy)}
+
+
+def requests_session(proxy: Optional[ProxyConfig]) -> requests.Session:
+    """A ``requests`` session that tunnels through ``proxy``."""
+    session = requests.Session()
+    if proxy is not None:
+        session.proxies.update({"http": proxy.url, "https": proxy.url})
+    return session
+
+
+def apply_github_proxy(client: Any, proxy: Optional[ProxyConfig]) -> Any:
+    """Route a constructed PyGithub client through ``proxy``.
+
+    PyGithub builds its ``requests`` connection classes at client
+    construction, so the proxy goes in right after: the requester's
+    connection class is swapped for one whose sessions carry the proxy.
+    """
+    if proxy is None:
+        return client
+    from github.Requester import (
+        HTTPRequestsConnectionClass,
+        HTTPSRequestsConnectionClass,
+    )
+
+    proxies = {"http": proxy.url, "https": proxy.url}
+
+    def proxied(base: Type[Any]) -> Type[Any]:
+        class Proxied(base):
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, **kwargs)
+                self.session.proxies.update(proxies)
+
+        return Proxied
+
+    requester = client._Github__requester
+    scheme = requester._Requester__scheme
+    requester._Requester__connectionClass = proxied(
+        HTTPSRequestsConnectionClass
+        if scheme == "https"
+        else HTTPRequestsConnectionClass
+    )
+    return client
+
+
+def urllib3_proxy_manager(
+    proxy: Optional[ProxyConfig],
+) -> Optional[urllib3.PoolManager]:
+    """A pool manager for plain ``urllib3`` callers, or ``None``."""
+    if proxy is None:
+        return None
+    if proxy.scheme in ("socks4", "socks5"):
+        from urllib3.contrib.socks import SOCKSProxyManager
+
+        return SOCKSProxyManager(proxy.url)
+    return urllib3.ProxyManager(proxy.url)
+
+
+async def verify_proxy(proxy: ProxyConfig) -> None:
+    """Check the proxy itself is reachable.
+
+    The kill switch calls this at startup: when the proxy does not even
+    accept a TCP connection, the server stops instead of coming up and
+    pushing traffic past the broken tunnel. Deeper failures (wrong
+    credentials, dead exit node) surface afterwards as ordinary backend
+    errors -- again without any direct fallback.
+    """
+    writer = None
+    try:
+        _, writer = await asyncio.wait_for(
+            asyncio.open_connection(proxy.host, proxy.port),
+            timeout=VERIFY_TIMEOUT_SECONDS,
+        )
+    except (OSError, asyncio.TimeoutError) as ex:
+        raise ConnectionError(f"proxy {proxy.display()} is unreachable ({ex})") from ex
+    finally:
+        if writer is not None:
+            writer.close()

@@ -1,9 +1,10 @@
 import asyncio
 import logging
 import os
-from typing import List, Optional
+from typing import Any, Awaitable, Callable, List, Optional, Tuple
 
 from vulquantafs.utils.logger import setup_logging
+from vulquantafs.utils.proxy import verify_proxy
 from vulquantafs.utils.watchdog import EventLoopWatchdog
 
 setup_logging()
@@ -16,7 +17,7 @@ from vulquantafs.app.sftp import start_sftp_server
 from vulquantafs.backends.base import IStore
 from vulquantafs.backends.discord import factory as discord
 from vulquantafs.backends.telegram import factory as telegram
-from vulquantafs.config import Config, StoreConfig, get_config
+from vulquantafs.config import Config, MetadataType, StoreConfig, get_config
 from vulquantafs.core import Client, Clients
 from vulquantafs.core.client import StoreFactory
 from vulquantafs.core.local_cache import CacheSweeper, LocalCache
@@ -31,9 +32,12 @@ from vulquantafs.core.replication import (
 from vulquantafs.utils.message_cache import set_message_cache_size
 
 
-async def create_store_factory(config: Config) -> StoreFactory:
+async def create_store_factory(
+    config: Config,
+) -> Tuple[StoreFactory, List[Any]]:
     """Log in to every backend the config uses and return the factory
-    that turns a store config into a live store."""
+    that turns a store config into a live store, plus the logged-in
+    backend sessions (closed again on shutdown)."""
 
     async def login_telegram():
         return await telegram.login(config) if config.uses_backend["telegram"] else None
@@ -56,7 +60,11 @@ async def create_store_factory(config: Config) -> StoreFactory:
             return await discord.create_store(store_cfg, config, discord_bots)
         raise ValueError(f"Unsupported backend: {store_cfg.backend}")
 
-    return create_store
+    backends: List[Any] = []
+    if tdlib_api is not None:
+        backends.append(tdlib_api)
+    backends.extend(discord_bots or [])
+    return create_store, backends
 
 
 def create_cache(config: Config) -> Optional[LocalCache]:
@@ -72,8 +80,8 @@ async def create_clients(
     config: Config,
     replication: Optional[ReplicationQueue] = None,
     cache: Optional[LocalCache] = None,
-) -> Clients:
-    store_factory = await create_store_factory(config)
+) -> Tuple[Clients, List[Any]]:
+    store_factory, backends = await create_store_factory(config)
 
     clients: Clients = {}
     for filesystem in config.filesystems.values():
@@ -86,7 +94,7 @@ async def create_clients(
             replication=replication,
             cache=cache,
         )
-    return clients
+    return clients, backends
 
 
 def start_cache_sweeper(
@@ -143,6 +151,53 @@ def start_metadata_heal_worker(clients: Clients) -> MetadataHealWorker:
     return worker
 
 
+def _used_network_platforms(config: Config) -> List[str]:
+    """Platforms this deployment actually talks to."""
+    used = [
+        platform
+        for platform in ("telegram", "discord")
+        if config.uses_backend[platform]
+    ]
+    for filesystem in config.filesystems.values():
+        for store in filesystem.metadata_stores:
+            if store.type == MetadataType.GITHUB_REPO:
+                used.append("github")
+            elif store.type == MetadataType.GITLAB_REPO:
+                used.append("gitlab")
+    return used
+
+
+async def check_kill_switch(config: Config) -> None:
+    """With the kill switch on, refuse to start past a dead proxy.
+
+    Every backend connection of a proxied platform is built to run
+    through its tunnel only -- there is no direct fallback anywhere. The
+    startup check keeps the consequence visible: instead of a server
+    that comes up and fails (or, worse, appears to work) behind a
+    tunnel that is down, the operator gets one clear line and the
+    process stops.
+    """
+    if not config.network.kill_switch:
+        return
+    proxies = config.network.configured
+    if not proxies:
+        return
+    logger = logging.getLogger(__name__)
+    used = set(_used_network_platforms(config))
+    for platform, proxy in proxies.items():
+        if platform not in used:
+            continue
+        try:
+            await verify_proxy(proxy)
+        except ConnectionError as ex:
+            raise SystemExit(
+                f"kill_switch is on: the {platform} proxy "
+                f"({proxy.display()}) is unreachable ({ex}); refusing to "
+                f"start so no traffic bypasses the tunnel"
+            ) from ex
+        logger.info("Kill switch check passed: %s via %s", platform, proxy.display())
+
+
 async def run_server(app, host: str, port: int, name: str):
     """Run a server with proper configuration"""
     logger = logging.getLogger(__name__)
@@ -159,6 +214,24 @@ async def run_server(app, host: str, port: int, name: str):
     await server.serve()
 
 
+async def _shutdown_step(
+    logger: logging.Logger, description: str, action: Callable[[], Awaitable[None]]
+) -> None:
+    """Run one cleanup step during shutdown, however it ends.
+
+    A Ctrl+C that lands mid-cleanup cancels every await; a failing step
+    must not cut the rest of the teardown short (or turn the console
+    into a traceback the user did not ask for), so each step carries its
+    own error message and the shutdown carries on.
+    """
+    try:
+        await action()
+    except asyncio.CancelledError:
+        logger.warning("%s: interrupted by the shutdown", description)
+    except Exception as ex:
+        logger.warning("%s: %s", description, ex)
+
+
 async def main():
     logger = logging.getLogger(__name__)
     config = get_config()
@@ -170,9 +243,11 @@ async def main():
     # Before the first store exists, so every channel starts at this size.
     set_message_cache_size(config.vulquantafs.listing.message_cache_size)
 
+    await check_kill_switch(config)
+
     replication = ReplicationQueue(config.replication_queue_file)
     cache = create_cache(config)
-    clients = await create_clients(config, replication, cache)
+    clients, backends = await create_clients(config, replication, cache)
     workers = await start_replication_workers(clients, config, replication)
     heal_worker = start_metadata_heal_worker(clients)
 
@@ -187,6 +262,13 @@ async def main():
         logger.error("Failed to start the SFTP server: %s", ex)
         sftp_acceptor = None
 
+    logger.info(
+        "VulquantaFS is up: WebDAV on %s:%s%s",
+        config.vulquantafs.server.host,
+        config.vulquantafs.server.port,
+        f", SFTP on port {config.vulquantafs.sftp.port}" if sftp_acceptor else "",
+    )
+
     try:
         await run_server(
             app,
@@ -195,22 +277,40 @@ async def main():
             "VulquantaFS",
         )
     finally:
+        logger.info("Shutting down VulquantaFS; please wait while everything is closed")
         for worker in workers:
-            await worker.stop()
-        await heal_worker.stop()
+            await _shutdown_step(logger, "Stopping a replication worker", worker.stop)
+        await _shutdown_step(
+            logger, "Stopping the metadata heal worker", heal_worker.stop
+        )
         # Size and dates read by listings since the last write
         # (``listing.stat_in_metadata``), and the metadata stores' own
         # resources (the GitLab HTTP session).
-        for client in clients.values():
-            await client.file_api.stats.close()
+        for name, client in clients.items():
+            await _shutdown_step(
+                logger,
+                f"Closing the listing stats of file system '{name}'",
+                client.file_api.stats.close,
+            )
             if client.metadata_api is not None:
-                await client.metadata_api.close()
+                await _shutdown_step(
+                    logger,
+                    f"Closing the metadata stores of file system '{name}'",
+                    client.metadata_api.close,
+                )
         if sweeper is not None:
-            await sweeper.stop()
+            await _shutdown_step(logger, "Stopping the cache sweeper", sweeper.stop)
         if sftp_acceptor:
-            sftp_acceptor.close()
-            await sftp_acceptor.wait_closed()
-        await watchdog.stop()
+
+            async def _close_sftp():
+                sftp_acceptor.close()
+                await sftp_acceptor.wait_closed()
+
+            await _shutdown_step(logger, "Closing the SFTP server", _close_sftp)
+        for backend in backends:
+            await _shutdown_step(logger, "Closing a backend session", backend.close)
+        await _shutdown_step(logger, "Stopping the watchdog", watchdog.stop)
+        logger.info("VulquantaFS shut down cleanly. Goodbye!")
 
 
 def run() -> None:
@@ -230,7 +330,15 @@ def run() -> None:
         raise SystemExit("VULQUANTAFS_EVENT_LOOP must be 'asyncio' or 'uvloop'")
 
     logger.info("Using asyncio event loop")
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        # Ctrl+C while the servers were still starting (once they run,
+        # uvicorn turns the signal into a graceful stop and ``main``
+        # finishes through its own cleanup). The start-up work already
+        # unwound; all that is left is a proper goodbye instead of a
+        # raw traceback.
+        logger.info("VulquantaFS stopped before it finished starting. Goodbye!")
 
 
 if __name__ == "__main__":

@@ -23,7 +23,7 @@ import yaml from "js-yaml";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { vscDarkPlus } from "react-syntax-highlighter/dist/esm/styles/prism";
-import { DOCKERHUB_IMAGE, GHCR_IMAGE, PAGES_URL } from "../lib/coordinates";
+import { DOCKERHUB_IMAGE, GHCR_IMAGE } from "../lib/coordinates";
 import { ColumnResizeHandle } from "../appearance/ColumnResizeHandle";
 import { CustomizePanel } from "../appearance/CustomizePanel";
 import { DEFAULT_SETTINGS, useAppearance } from "../appearance/AppearanceProvider";
@@ -50,6 +50,8 @@ import {
   FilesystemConfig,
   LISTING_DEFAULTS,
   ListingConfig,
+  NETWORK_PLATFORMS,
+  NetworkPlatform,
   SftpConfig,
   StoreConfig,
   SyncMode,
@@ -68,6 +70,13 @@ import {
 } from "./types";
 
 // Type-safe path mapping for updateConfig
+const PROXY_LABELS: Record<NetworkPlatform, string> = {
+  telegram: "Telegram Proxy",
+  discord: "Discord Proxy",
+  github: "GitHub Proxy",
+  gitlab: "GitLab Proxy",
+};
+
 type ConfigUpdatePaths = {
   "telegram.enabled": boolean;
   "telegram.api_id": string;
@@ -88,6 +97,11 @@ type ConfigUpdatePaths = {
   "vulquantafs.encryption": EncryptionConfig;
   "vulquantafs.cache": CacheConfig;
   "vulquantafs.listing": ListingConfig;
+  "network.kill_switch": boolean;
+  "network.proxies.telegram": string;
+  "network.proxies.discord": string;
+  "network.proxies.github": string;
+  "network.proxies.gitlab": string;
 };
 
 // One metadata store as it reaches the YAML: only the fields of the
@@ -267,6 +281,16 @@ export default function ConfigGenerator() {
         newConfig.vulquantafs.cache = value as CacheConfig;
       } else if (path === "vulquantafs.listing") {
         newConfig.vulquantafs.listing = value as ListingConfig;
+      } else if (path === "network.kill_switch") {
+        newConfig.network.kill_switch = value as boolean;
+      } else if (path === "network.proxies.telegram") {
+        newConfig.network.proxies.telegram = value as string;
+      } else if (path === "network.proxies.discord") {
+        newConfig.network.proxies.discord = value as string;
+      } else if (path === "network.proxies.github") {
+        newConfig.network.proxies.github = value as string;
+      } else if (path === "network.proxies.gitlab") {
+        newConfig.network.proxies.gitlab = value as string;
       }
 
       setConfig(newConfig);
@@ -760,7 +784,25 @@ export default function ConfigGenerator() {
       })
     );
 
+    const networkYaml = () => {
+      const backends: { [platform: string]: { url: string } } = {};
+      NETWORK_PLATFORMS.forEach((platform) => {
+        const url = config.network.proxies[platform].trim();
+        if (url !== "") backends[platform] = { url };
+      });
+      if (Object.keys(backends).length === 0 && !config.network.kill_switch) {
+        return {};
+      }
+      return {
+        network: {
+          ...(config.network.kill_switch ? { kill_switch: true } : {}),
+          ...(Object.keys(backends).length > 0 ? { backends } : {}),
+        },
+      };
+    };
+
     const configForYaml = {
+      ...networkYaml(),
       backends: {
         ...(config.telegram.enabled && telegramUsed
           ? {
@@ -1379,6 +1421,46 @@ export default function ConfigGenerator() {
               )}
             </FormSection>
 
+            <FormSection title="Network (Optional)">
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                Route every connection to a backend through a proxy of your
+                own. Each platform gets its own proxy; a platform left empty
+                connects directly. Supported proxy urls: <code>socks5://user:pass@host:1080</code>,{" "}
+                <code>socks4://host:1080</code>,{" "}
+                <code>http://user:pass@host:8080</code> and{" "}
+                <code>https://host:8080</code>.
+              </Typography>
+              {NETWORK_PLATFORMS.map((platform) => (
+                <FieldRow key={platform}>
+                  <ConfigTextField
+                    label={PROXY_LABELS[platform]}
+                    placeholder="direct connection"
+                    value={config.network.proxies[platform]}
+                    onChange={(e) =>
+                      updateConfig(`network.proxies.${platform}`, e.target.value)
+                    }
+                    width={480}
+                  />
+                </FieldRow>
+              ))}
+              <FormControlLabel
+                label="Kill switch: refuse to start when a proxy is unreachable"
+                control={
+                  <Checkbox
+                    checked={config.network.kill_switch}
+                    onChange={(e) =>
+                      updateConfig("network.kill_switch", e.target.checked)
+                    }
+                  />
+                }
+              />
+              <Typography variant="body2" color="text.secondary">
+                With the kill switch on, the server checks every configured
+                proxy at startup and refuses to come up when one does not
+                answer, so no backend traffic can leak past a broken tunnel.
+              </Typography>
+            </FormSection>
+
             <FormSection title="VulquantaFS">
               <Box>
                 <Typography variant="h6" sx={{ mb: 2 }}>
@@ -1469,9 +1551,9 @@ export default function ConfigGenerator() {
                 <code>
                   http://{config.vulquantafs.server.host}:{config.vulquantafs.server.port}
                 </code>{" "}
-                {"("}Used in the{" "}
-                <a href={`${PAGES_URL}/telegram-mini-app/`}>
-                  <u>Telegram Mini App</u>
+                {"("}Used by WebDAV clients{" "}
+                <a href="https://vulcanosoftware.github.io/VulquantaFS/docs/users/connecting-clients/">
+                  <u>such as the tested client apps</u>
                 </a>
                 {")"}.
               </Typography>

@@ -18,10 +18,25 @@ the fact on the commits that shipped them.
 
 ### Added
 
+- Every backend connection can be routed through a proxy of the
+  operator's choice, configured per platform in the new top-level
+  `network` block. `network.backends.telegram`, `...discord`,
+  `...github` and `...gitlab` each take their own proxy url
+  (`socks5://user:pass@host:1080`, `socks4://host:1080`,
+  `http://user:pass@host:8080` or `https://host:8080`), so a deployment
+  can give every platform its own tunnel. A platform without a proxy
+  connects directly; a platform with one has no direct fallback --
+  every connection to it (the Telegram and Discord channels, the
+  GitHub and GitLab metadata repositories) runs through the configured
+  proxy. With `network.kill_switch: true` the server verifies every
+  configured proxy of a platform it actually uses at startup and
+  refuses to start when one is unreachable, so a broken tunnel is a
+  clear boot failure instead of backend traffic silently leaking past
+  it. The web config generator gained a matching Network section where
+  the per-platform proxies and the kill switch can be set.
 - A project logo, now visible across the project: in the README, as the
   favicon, navbar logo, docs hero image and social card of the
-  documentation site, and on the web frontend's landing page and the
-  Telegram Mini App login screen.
+  documentation site, and on the web frontend's landing page.
 - Git-backed metadata stores (GitHub and GitLab, tree layout) take a new
   `squash_history_max_commits` setting (default `0`, off). Once the
   branch's commit history grows past it, the periodic heal rewrites the
@@ -56,8 +71,27 @@ the fact on the commits that shipped them.
   equivalent) turns a catch-up sync over thousands of blobs from a chain
   of round trips into a handful of parallel ones.
 
+### Removed
+
+- The Telegram Mini App. The site's `/telegram-mini-app` pages (the file
+  explorer, the manager and Telegram-import clients and the WebDAV
+  client they shared), the manager API endpoints that existed only for
+  them, the `@telegram-apps/sdk` dependency, the docs page and every
+  mention in the README and the docs are gone; the web frontend keeps
+  its config generator, docs and landing page, and the Manager API
+  keeps the endpoints that are useful outside the mini app.
+
 ### Fixed
 
+- Stopping the server with Ctrl+C now shuts down cleanly. The shutdown
+  closes the replication workers, the metadata heal worker, the
+  per-file-system listing stats and metadata stores, the cache sweeper,
+  the SFTP server and every backend session one by one, logging a short
+  line per step and carrying on when one step fails or is interrupted,
+  and ends with a proper goodbye. A Ctrl+C while the server is still
+  starting up (or one that lands in the middle of the cleanup) ends
+  with that same goodbye instead of a raw KeyboardInterrupt traceback
+  in the console.
 - A Telegram hiccup at startup (the 12 simultaneous fresh bot sign-ins of
   the fix-build preview all hit `RPC_CALL_FAIL` and the container exited)
   no longer aborts the whole start. Transient login failures -- Telegram

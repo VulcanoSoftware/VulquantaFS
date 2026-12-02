@@ -1,10 +1,12 @@
 import asyncio
+import logging
 import sys
 from typing import Any, Dict
 
 import pytest
 
 from main import (
+    check_kill_switch,
     create_clients,
     create_store_factory,
     main,
@@ -88,6 +90,10 @@ def test_run_rejects_an_invalid_event_loop(monkeypatch, mocker):
 
 
 class TestMain:
+    @staticmethod
+    async def _accept(_, writer):
+        writer.close()
+
     @pytest.mark.asyncio
     async def test_create_clients_logs_in_once_and_builds_every_filesystem(
         self, mocker
@@ -117,10 +123,11 @@ class TestMain:
 
         mocker.patch("main.Client.create", side_effect=fake_client_create)
 
-        result = await create_clients(config)
+        result, backends = await create_clients(config)
 
         login.assert_awaited_once_with(config)
         assert set(result) == {"media", "notes"}
+        assert backends == [tdlib]
         assert created["media"].key == "tg:-1001"
         assert created["notes"].key == "tg:-1002"
 
@@ -177,18 +184,23 @@ class TestMain:
             "main.discord.create_store", mocker.AsyncMock(return_value="store")
         )
 
-        factory = await asyncio.wait_for(create_store_factory(config), timeout=2)
+        factory, backends = await asyncio.wait_for(
+            create_store_factory(config), timeout=2
+        )
         result = await factory(config.stores["dc-mirror"])
 
         login.assert_awaited_once_with(config)
         create.assert_awaited_once_with(config.stores["dc-mirror"], config, bots)
         assert result == "store"
+        # The Telegram session is closed alongside the Discord bots.
+        assert len(backends) == 2
+        assert backends[1:] == bots
 
     @pytest.mark.asyncio
     async def test_store_factory_rejects_unknown_backend(self, mocker):
         config = Config.from_dict(CONFIG)
         mocker.patch("main.telegram.login", mocker.AsyncMock())
-        factory = await create_store_factory(config)
+        factory, _ = await create_store_factory(config)
 
         store_cfg = mocker.Mock(backend="carrier-pigeon")
         with pytest.raises(ValueError, match="Unsupported backend"):
@@ -200,33 +212,27 @@ class TestMain:
         config.stores.clear()
         login = mocker.patch("main.telegram.login", mocker.AsyncMock())
 
-        await create_store_factory(config)
+        _, backends = await create_store_factory(config)
 
         login.assert_not_awaited()
+        assert backends == []
 
     @pytest.mark.asyncio
-    async def test_run_server(self, mocker):
-        # Setup mocks
-        mock_get_logger = mocker.patch("main.logging.getLogger")
+    async def test_run_server(self, mocker, caplog):
         mock_uvicorn_config = mocker.patch("main.UvicornConfig")
         mock_server_class = mocker.patch("main.Server")
         mock_app = mocker.Mock()
-        mock_logger = mocker.Mock()
         mock_config = mocker.Mock()
         mock_server = mocker.Mock()
         mock_server.serve = mocker.AsyncMock()
 
-        mock_get_logger.return_value = mock_logger
         mock_uvicorn_config.return_value = mock_config
         mock_server_class.return_value = mock_server
 
-        # Call function
-        await run_server(mock_app, "localhost", 8080, "Test Server")
+        with caplog.at_level(logging.INFO, logger="main"):
+            await run_server(mock_app, "localhost", 8080, "Test Server")
 
-        # Assertions
-        mock_logger.info.assert_called_once_with(
-            "Starting Test Server server on localhost:8080"
-        )
+        assert "Starting Test Server server on localhost:8080" in caplog.text
         mock_uvicorn_config.assert_called_once_with(
             mock_app,
             host="localhost",
@@ -254,19 +260,24 @@ class TestMain:
         mock_config.vulquantafs.cache.enabled = False
         mock_config.vulquantafs.listing.message_cache_size = 1024
         mock_config.replication_queue_file = None
+        mock_config.network.kill_switch = False
 
         mock_clients = mocker.Mock()
         stats = mocker.Mock()
         stats.close = mocker.AsyncMock()
         metadata_api = mocker.Mock()
         metadata_api.close = mocker.AsyncMock()
-        mock_clients.values.return_value = [
-            mocker.Mock(file_api=mocker.Mock(stats=stats), metadata_api=metadata_api)
-        ]
+        mock_client = mocker.Mock(
+            file_api=mocker.Mock(stats=stats), metadata_api=metadata_api
+        )
+        mock_clients.values.return_value = [mock_client]
+        mock_clients.items.return_value = [("fs", mock_client)]
+        backend = mocker.Mock()
+        backend.close = mocker.AsyncMock()
         mock_app = mocker.Mock()
 
         mock_get_config.return_value = mock_config
-        mock_create_clients.return_value = mock_clients
+        mock_create_clients.return_value = (mock_clients, [backend])
         mock_create_app.return_value = mock_app
         mock_run_server.return_value = None
 
@@ -283,3 +294,75 @@ class TestMain:
             mock_app, "0.0.0.0", 9000, "VulquantaFS"
         )
         stats.close.assert_awaited_once()
+        backend.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_the_kill_switch_refuses_to_start_past_a_dead_proxy(self):
+        config = Config.from_dict(
+            {
+                **CONFIG,
+                "network": {
+                    "kill_switch": True,
+                    "backends": {"telegram": "socks5://127.0.0.1:9"},
+                },
+            }
+        )
+
+        with pytest.raises(SystemExit, match="kill_switch is on"):
+            await check_kill_switch(config)
+
+    @pytest.mark.asyncio
+    async def test_the_kill_switch_passes_a_reachable_proxy(self):
+        server = await asyncio.start_server(self._accept, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            config = Config.from_dict(
+                {
+                    **CONFIG,
+                    "network": {
+                        "kill_switch": True,
+                        "backends": {
+                            "telegram": f"socks5://user:pass@127.0.0.1:{port}"
+                        },
+                    },
+                }
+            )
+
+            await check_kill_switch(config)
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    @pytest.mark.asyncio
+    async def test_the_kill_switch_only_checks_platforms_in_use(self):
+        config = Config.from_dict(
+            {
+                **CONFIG,
+                "network": {
+                    "kill_switch": True,
+                    # Telegram is used, GitHub is not; the dead GitHub
+                    # proxy must not stop the start-up.
+                    "backends": {
+                        "telegram": "socks5://127.0.0.1:9",
+                        "github": "http://127.0.0.1:9",
+                    },
+                },
+            }
+        )
+        config.network.telegram = None
+
+        await check_kill_switch(config)
+
+    @pytest.mark.asyncio
+    async def test_the_kill_switch_off_skips_the_proxy_check(self):
+        config = Config.from_dict(
+            {
+                **CONFIG,
+                "network": {
+                    "kill_switch": False,
+                    "backends": {"telegram": "socks5://127.0.0.1:9"},
+                },
+            }
+        )
+
+        await check_kill_switch(config)

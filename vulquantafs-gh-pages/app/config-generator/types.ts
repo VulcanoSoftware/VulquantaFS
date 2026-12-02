@@ -223,6 +223,24 @@ export interface TransferConfig {
   tee_buffer_mb: number;
 }
 
+// Per-platform outbound proxy settings: one optional proxy URL per
+// platform, plus the kill switch that refuses to start when a proxy is
+// unreachable.
+export type NetworkPlatform = "telegram" | "discord" | "github" | "gitlab";
+
+export const NETWORK_PLATFORMS: NetworkPlatform[] = [
+  "telegram",
+  "discord",
+  "github",
+  "gitlab",
+];
+
+export interface NetworkConfig {
+  kill_switch: boolean;
+  // Empty means the platform connects directly.
+  proxies: Record<NetworkPlatform, string>;
+}
+
 export interface ConfigData {
   telegram: {
     // UI only: off leaves the whole backends.telegram block out.
@@ -241,6 +259,7 @@ export interface ConfigData {
   discord: DiscordConfig;
   stores: StoreConfig[];
   filesystems: FilesystemConfig[];
+  network: NetworkConfig;
   vulquantafs: {
     users: UserConfig[];
     jwt: {
@@ -304,6 +323,15 @@ export const defaultConfig = (): ConfigData => ({
   },
   stores: [{ name: "tg-main", backend: "telegram", channel: "" }],
   filesystems: [newFilesystem("default", "tg-main")],
+  network: {
+    kill_switch: false,
+    proxies: {
+      telegram: "",
+      discord: "",
+      github: "",
+      gitlab: "",
+    },
+  },
   vulquantafs: {
     users: [
       {

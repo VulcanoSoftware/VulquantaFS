@@ -31,6 +31,7 @@ import {
   MetadataPushMode,
   MetadataType,
   MirrorMode,
+  NetworkPlatform,
   StoreConfig,
   SyncMode,
   TransferConfig,
@@ -593,6 +594,7 @@ export const importConfig = (text: string): ImportedConfig => {
     "tgdcfs",
     "tgfs",
     "telegram",
+    "network",
   ]);
 
   // Backend credentials: ``backends.telegram``, or top-level ``telegram``
@@ -655,6 +657,36 @@ export const importConfig = (text: string): ImportedConfig => {
   }
 
   config.discord = readDiscord(backends.discord, config.discord, notes);
+
+  // Outbound proxies per platform plus the kill switch; the block is
+  // optional and absent from older configs.
+  if ("network" in doc) {
+    const network = asMapping(doc.network);
+    notes.unknownKeys("network", network, ["kill_switch", "backends"]);
+    config.network.kill_switch = asBoolean(network.kill_switch, false);
+    const networkBackends = asMapping(network.backends);
+    notes.unknownKeys("network.backends", networkBackends, [
+      "telegram",
+      "discord",
+      "github",
+      "gitlab",
+    ]);
+    (Object.keys(config.network.proxies) as NetworkPlatform[]).forEach(
+      (platform) => {
+        const raw = networkBackends[platform];
+        const url =
+          typeof raw === "string"
+            ? asString(raw).trim()
+            : isMapping(raw)
+            ? asString(raw.url).trim()
+            : "";
+        if (raw !== undefined && url === "") {
+          notes.add(`network.backends.${platform} holds no proxy url`);
+        }
+        config.network.proxies[platform] = url;
+      }
+    );
+  }
 
   const { stores, filesystems } = legacyLayout
     ? readLegacyStoresAndFilesystems(telegram ?? {}, app, notes)
