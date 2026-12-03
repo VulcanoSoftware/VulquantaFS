@@ -6,6 +6,8 @@ from typing import Any, Dict
 import pytest
 
 from main import (
+    GRACEFUL_SHUTDOWN_SECONDS,
+    LoggedServer,
     check_kill_switch,
     create_clients,
     create_store_factory,
@@ -220,7 +222,7 @@ class TestMain:
     @pytest.mark.asyncio
     async def test_run_server(self, mocker, caplog):
         mock_uvicorn_config = mocker.patch("main.UvicornConfig")
-        mock_server_class = mocker.patch("main.Server")
+        mock_server_class = mocker.patch("main.LoggedServer")
         mock_app = mocker.Mock()
         mock_config = mocker.Mock()
         mock_server = mocker.Mock()
@@ -239,6 +241,7 @@ class TestMain:
             port=8080,
             loop="none",
             log_level="info",
+            timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_SECONDS,
         )
         mock_server_class.assert_called_once_with(config=mock_config)
         mock_server.serve.assert_called_once()
@@ -369,3 +372,19 @@ class TestMain:
         )
 
         await check_kill_switch(config)
+
+
+class TestLoggedServer:
+    @pytest.mark.asyncio
+    async def test_the_shutdown_phase_is_narrated(self, mocker, caplog):
+        mocker.patch("uvicorn.server.Server.shutdown", new=mocker.AsyncMock())
+        server = LoggedServer(mocker.Mock())
+
+        with caplog.at_level(logging.INFO, logger="main"):
+            await server.shutdown(None)
+
+        assert (
+            f"open client connections get up to "
+            f"{GRACEFUL_SHUTDOWN_SECONDS} seconds to finish" in caplog.text
+        )
+        assert "the backends and the background workers are closed next" in caplog.text

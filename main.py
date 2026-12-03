@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import socket
 import time
 from typing import Any, Awaitable, Callable, List, Optional, Tuple
 
@@ -187,6 +188,35 @@ async def check_kill_switch(config: Config) -> None:
         logger.info("Kill switch check passed: %s via %s", platform, proxy.display())
 
 
+# The open client connections get this long to finish during a Ctrl+C
+# before the server force-closes them. A mounted WebDAV client keeps a
+# connection alive for a long time; without a bound the shutdown waits
+# for it indefinitely and the console reads as a hang.
+GRACEFUL_SHUTDOWN_SECONDS = 10
+
+
+class LoggedServer(Server):
+    """Uvicorn's server with the shutdown phase narrated.
+
+    The drain of the still-open client connections is the longest part
+    of a Ctrl+C; announcing it (and its bound) keeps the console
+    reading as progress instead of a silence to force-exit out of.
+    """
+
+    async def shutdown(self, sockets: Optional[List[socket.socket]] = None) -> None:
+        logger = logging.getLogger(__name__)
+        logger.info(
+            "The web server is stopping; open client connections get "
+            "up to %s seconds to finish",
+            GRACEFUL_SHUTDOWN_SECONDS,
+        )
+        await super().shutdown(sockets)
+        logger.info(
+            "The web server stopped; the backends and the background "
+            "workers are closed next"
+        )
+
+
 async def run_server(app, host: str, port: int, name: str):
     """Run a server with proper configuration"""
     logger = logging.getLogger(__name__)
@@ -198,8 +228,9 @@ async def run_server(app, host: str, port: int, name: str):
         port=port,
         loop="none",
         log_level="info",
+        timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_SECONDS,
     )
-    server = Server(config=server_config)
+    server = LoggedServer(config=server_config)
     await server.serve()
 
 
@@ -267,6 +298,7 @@ async def main():
         config.vulquantafs.server.port,
         f", SFTP on port {config.vulquantafs.sftp.port}" if sftp_acceptor else "",
     )
+    logger.info("Press Ctrl+C to stop VulquantaFS")
 
     try:
         await run_server(
