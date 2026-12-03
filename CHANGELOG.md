@@ -63,15 +63,19 @@ disappears.
   (api hashes, tokens, passwords, jwt secret, encryption passphrase
   and proxy passwords become `<redacted>`), so a console or bug
   report starts with the full picture and no credentials.
-- Shutting down reports its progress step by step: the web server's
+- One Ctrl+C always shuts the server down cleanly. The signal itself
+  is announced ("Shutdown signal received"), the web server's
   shutdown phase is announced with its bound (open client connections
   get up to 10 seconds to finish before they are force-closed, so a
   mounted WebDAV client can no longer stretch the shutdown
-  indefinitely), every cleanup step announces itself and reports how
-  long it took, and the goodbye message carries the total shutdown
-  time, so a slow teardown (a backend session that takes a while to
-  close) reads as progress instead of a hang and does not invite a
-  force exit.
+  indefinitely), a heartbeat logs "Still shutting down..." every
+  couple of seconds until the shutdown is done, every cleanup step
+  announces itself and reports how long it took, and the goodbye
+  message carries the total shutdown time. A second Ctrl+C drops the
+  remaining connections immediately, and one pressed during the
+  cleanup only gets a note that the shutdown is already running, so
+  an impatient extra Ctrl+C can no longer cut the cleanup short and
+  force the multiple-press dance.
 - A project logo, now visible across the project: in the README, as the
   favicon, navbar logo, docs hero image and social card of the
   documentation site, and on the web frontend's landing page.

@@ -1,10 +1,12 @@
 import asyncio
 import logging
+import signal
 import sys
 from typing import Any, Dict
 
 import pytest
 
+import main as main_module
 from main import (
     GRACEFUL_SHUTDOWN_SECONDS,
     LoggedServer,
@@ -388,3 +390,59 @@ class TestLoggedServer:
             f"{GRACEFUL_SHUTDOWN_SECONDS} seconds to finish" in caplog.text
         )
         assert "the backends and the background workers are closed next" in caplog.text
+
+
+class TestShutdownSignals:
+    def test_the_first_shutdown_signal_is_announced(self, mocker, caplog):
+        server = LoggedServer(mocker.Mock())
+        server._loop = None
+
+        with caplog.at_level(logging.INFO, logger="main"):
+            server.handle_exit(signal.SIGINT, None)
+
+        assert (
+            "Shutdown signal received; VulquantaFS is shutting down "
+            "cleanly (press Ctrl+C again to force it)" in caplog.text
+        )
+        assert server.should_exit is True
+
+    def test_a_second_shutdown_signal_forces_the_exit(self, mocker, caplog):
+        server = LoggedServer(mocker.Mock())
+        server.should_exit = True
+
+        with caplog.at_level(logging.INFO, logger="main"):
+            server.handle_exit(signal.SIGINT, None)
+
+        assert "Shutdown forced; the remaining connections are dropped" in caplog.text
+        assert server.force_exit is True
+
+    async def test_the_heartbeat_keeps_reporting_progress(self, monkeypatch, caplog):
+        monkeypatch.setattr(main_module, "SHUTDOWN_HEARTBEAT_SECONDS", 0.01)
+
+        with caplog.at_level(logging.INFO, logger="main"):
+            task = asyncio.create_task(main_module._heartbeat())
+            await asyncio.sleep(0.05)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        assert caplog.text.count("Still shutting down...") >= 2
+
+    def test_a_sigint_during_the_cleanup_is_ignored(self, caplog):
+        main_module._shutdown_cleanup_running.set()
+        try:
+            with caplog.at_level(logging.INFO, logger="main"):
+                main_module._handle_sigint(signal.SIGINT, None)
+        finally:
+            main_module._shutdown_cleanup_running.clear()
+
+        assert (
+            "The shutdown is already running; every remaining step is "
+            "bounded, there is nothing to force" in caplog.text
+        )
+
+    def test_a_sigint_outside_the_cleanup_raises(self):
+        assert main_module._shutdown_cleanup_running.is_set() is False
+
+        with pytest.raises(KeyboardInterrupt):
+            main_module._handle_sigint(signal.SIGINT, None)

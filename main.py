@@ -1,7 +1,9 @@
 import asyncio
 import logging
 import os
+import signal
 import socket
+import threading
 import time
 from typing import Any, Awaitable, Callable, List, Optional, Tuple
 
@@ -194,14 +196,77 @@ async def check_kill_switch(config: Config) -> None:
 # for it indefinitely and the console reads as a hang.
 GRACEFUL_SHUTDOWN_SECONDS = 10
 
+# While the shutdown runs, a heartbeat proves the process is still
+# working on it instead of hanging.
+SHUTDOWN_HEARTBEAT_SECONDS = 2.0
+
+_heartbeat_task: Optional[asyncio.Task[None]] = None
+
+# Set once the shutdown's cleanup phase is running: a Ctrl+C from then
+# on only gets a note that the shutdown is already under way (every
+# step is bounded), so an impatient extra Ctrl+C cannot cut the
+# cleanup short and leave the process half-closed.
+_shutdown_cleanup_running = threading.Event()
+
+
+def _handle_sigint(sig, frame) -> None:
+    if _shutdown_cleanup_running.is_set():
+        logging.getLogger(__name__).info(
+            "The shutdown is already running; every remaining step is "
+            "bounded, there is nothing to force"
+        )
+        return
+    raise KeyboardInterrupt
+
+
+async def _heartbeat() -> None:
+    logger = logging.getLogger(__name__)
+    while True:
+        await asyncio.sleep(SHUTDOWN_HEARTBEAT_SECONDS)
+        logger.info("Still shutting down...")
+
+
+def _start_heartbeat() -> None:
+    global _heartbeat_task
+    if _heartbeat_task is None or _heartbeat_task.done():
+        _heartbeat_task = asyncio.get_event_loop().create_task(_heartbeat())
+
+
+def _stop_heartbeat() -> None:
+    global _heartbeat_task
+    if _heartbeat_task is not None and not _heartbeat_task.done():
+        _heartbeat_task.cancel()
+    _heartbeat_task = None
+
 
 class LoggedServer(Server):
-    """Uvicorn's server with the shutdown phase narrated.
+    """Uvicorn's server with the whole shutdown narrated.
 
-    The drain of the still-open client connections is the longest part
-    of a Ctrl+C; announcing it (and its bound) keeps the console
-    reading as progress instead of a silence to force-exit out of.
+    The first Ctrl+C announces itself and starts the heartbeat; a second
+    one drops the remaining connections immediately instead of waiting
+    out the graceful timeout again.
     """
+
+    def __init__(self, config: UvicornConfig):
+        super().__init__(config)
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+
+    async def serve(self, sockets: Optional[List[socket.socket]] = None) -> None:
+        self._loop = asyncio.get_running_loop()
+        await super().serve(sockets)
+
+    def handle_exit(self, sig, frame) -> None:
+        logger = logging.getLogger(__name__)
+        if not self.should_exit:
+            logger.info(
+                "Shutdown signal received; VulquantaFS is shutting down "
+                "cleanly (press Ctrl+C again to force it)"
+            )
+            if self._loop is not None:
+                self._loop.call_soon_threadsafe(_start_heartbeat)
+        else:
+            logger.info("Shutdown forced; the remaining connections are dropped")
+        super().handle_exit(sig, frame)
 
     async def shutdown(self, sockets: Optional[List[socket.socket]] = None) -> None:
         logger = logging.getLogger(__name__)
@@ -309,6 +374,7 @@ async def main():
         )
     finally:
         shutdown_started = time.monotonic()
+        _shutdown_cleanup_running.set()
         logger.info("Shutting down VulquantaFS; please wait while everything is closed")
         for worker in workers:
             await _shutdown_step(logger, "Stopping a replication worker", worker.stop)
@@ -342,6 +408,7 @@ async def main():
         for backend in backends:
             await _shutdown_step(logger, "Closing a backend session", backend.close)
         await _shutdown_step(logger, "Stopping the watchdog", watchdog.stop)
+        _stop_heartbeat()
         logger.info(
             "VulquantaFS shut down cleanly in %.1fs. Goodbye!",
             time.monotonic() - shutdown_started,
@@ -352,20 +419,26 @@ def run() -> None:
     """Run the shared server loop without changing the process-wide policy."""
     logger = logging.getLogger(__name__)
     loop_name = os.environ.get("VULQUANTAFS_EVENT_LOOP", "asyncio").strip().lower()
-    if loop_name == "uvloop":
-        try:
-            import uvloop
-        except ImportError:
-            logger.warning("uvloop is unavailable; falling back to asyncio")
-        else:
-            logger.info("Using uvloop event loop (explicitly enabled)")
-            uvloop.run(main())
-            return
-    elif loop_name != "asyncio":
-        raise SystemExit("VULQUANTAFS_EVENT_LOOP must be 'asyncio' or 'uvloop'")
-
-    logger.info("Using asyncio event loop")
+    # One Ctrl+C is always enough. While the servers run, uvicorn turns
+    # the signal into a graceful stop (see LoggedServer); before they
+    # run it aborts the start-up, and after uvicorn has handed the
+    # signal handling back, the handler above keeps an impatient extra
+    # Ctrl+C from cutting the cleanup short.
+    original_sigint = signal.signal(signal.SIGINT, _handle_sigint)
     try:
+        if loop_name == "uvloop":
+            try:
+                import uvloop
+            except ImportError:
+                logger.warning("uvloop is unavailable; falling back to asyncio")
+            else:
+                logger.info("Using uvloop event loop (explicitly enabled)")
+                uvloop.run(main())
+                return
+        elif loop_name != "asyncio":
+            raise SystemExit("VULQUANTAFS_EVENT_LOOP must be 'asyncio' or 'uvloop'")
+
+        logger.info("Using asyncio event loop")
         asyncio.run(main())
     except KeyboardInterrupt:
         # Ctrl+C while the servers were still starting (once they run,
@@ -374,6 +447,8 @@ def run() -> None:
         # unwound; all that is left is a proper goodbye instead of a
         # raw traceback.
         logger.info("VulquantaFS stopped before it finished starting. Goodbye!")
+    finally:
+        signal.signal(signal.SIGINT, original_sigint)
 
 
 if __name__ == "__main__":
