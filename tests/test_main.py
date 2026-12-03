@@ -261,6 +261,9 @@ class TestMain:
         mock_config.vulquantafs.listing.message_cache_size = 1024
         mock_config.replication_queue_file = None
         mock_config.network.kill_switch = False
+        mock_config.network.configured = {}
+        mock_config.uses_backend = {"telegram": False, "discord": False}
+        mock_config.filesystems = {}
 
         mock_clients = mocker.Mock()
         stats = mocker.Mock()

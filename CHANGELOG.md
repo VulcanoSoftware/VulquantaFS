@@ -48,7 +48,26 @@ disappears.
   refuses to start when one is unreachable, so a broken tunnel is a
   clear boot failure instead of backend traffic silently leaking past
   it. The web config generator gained a matching Network section where
-  the per-platform proxies and the kill switch can be set.
+  the per-platform proxies and the kill switch can be set. Each proxy
+  is composed there from a protocol dropdown, a "proxy runs on"
+  dropdown (in the container or on the host) and an `ip:port` address
+  field; a proxy marked as running on the host is written as
+  `host.docker.internal` and the generated docker run and compose
+  commands carry the `--add-host=host.docker.internal:host-gateway`
+  mapping, so a host-side proxy works without hand-editing either.
+- The server prints a startup report before it does anything else:
+  the system specs (host, operating system, architecture, cpu count,
+  memory, python version), the outbound route of every backend it
+  uses (the proxy's scheme, host and port, or a direct connection)
+  and the configuration file re-read with every secret redacted
+  (api hashes, tokens, passwords, jwt secret, encryption passphrase
+  and proxy passwords become `<redacted>`), so a console or bug
+  report starts with the full picture and no credentials.
+- Shutting down reports its progress step by step: every cleanup step
+  announces itself and reports how long it took, and the goodbye
+  message carries the total shutdown time, so a slow teardown (a
+  backend session that takes a while to close) reads as progress
+  instead of a hang and does not invite a force exit.
 - A project logo, now visible across the project: in the README, as the
   favicon, navbar logo, docs hero image and social card of the
   documentation site, and on the web frontend's landing page.

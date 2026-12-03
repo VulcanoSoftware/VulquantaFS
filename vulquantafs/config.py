@@ -1922,3 +1922,8 @@ def get_config() -> Config:
         logger.info(f"Using configuration file: {__config_file_path}")
         __config = _load_config(__config_file_path)
     return __config
+
+
+def get_config_file_path() -> str:
+    """The file the current config was loaded from."""
+    return __config_file_path

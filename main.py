@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import time
 from typing import Any, Awaitable, Callable, List, Optional, Tuple
 
 from vulquantafs.utils.logger import setup_logging
@@ -17,7 +18,7 @@ from vulquantafs.app.sftp import start_sftp_server
 from vulquantafs.backends.base import IStore
 from vulquantafs.backends.discord import factory as discord
 from vulquantafs.backends.telegram import factory as telegram
-from vulquantafs.config import Config, MetadataType, StoreConfig, get_config
+from vulquantafs.config import Config, StoreConfig, get_config
 from vulquantafs.core import Client, Clients
 from vulquantafs.core.client import StoreFactory
 from vulquantafs.core.local_cache import CacheSweeper, LocalCache
@@ -30,6 +31,10 @@ from vulquantafs.core.replication import (
     restore_replication_backups,
 )
 from vulquantafs.utils.message_cache import set_message_cache_size
+from vulquantafs.utils.startup_report import (
+    log_startup_report,
+    used_network_platforms,
+)
 
 
 async def create_store_factory(
@@ -151,22 +156,6 @@ def start_metadata_heal_worker(clients: Clients) -> MetadataHealWorker:
     return worker
 
 
-def _used_network_platforms(config: Config) -> List[str]:
-    """Platforms this deployment actually talks to."""
-    used = [
-        platform
-        for platform in ("telegram", "discord")
-        if config.uses_backend[platform]
-    ]
-    for filesystem in config.filesystems.values():
-        for store in filesystem.metadata_stores:
-            if store.type == MetadataType.GITHUB_REPO:
-                used.append("github")
-            elif store.type == MetadataType.GITLAB_REPO:
-                used.append("gitlab")
-    return used
-
-
 async def check_kill_switch(config: Config) -> None:
     """With the kill switch on, refuse to start past a dead proxy.
 
@@ -183,7 +172,7 @@ async def check_kill_switch(config: Config) -> None:
     if not proxies:
         return
     logger = logging.getLogger(__name__)
-    used = set(_used_network_platforms(config))
+    used = set(used_network_platforms(config))
     for platform, proxy in proxies.items():
         if platform not in used:
             continue
@@ -222,19 +211,29 @@ async def _shutdown_step(
     A Ctrl+C that lands mid-cleanup cancels every await; a failing step
     must not cut the rest of the teardown short (or turn the console
     into a traceback the user did not ask for), so each step carries its
-    own error message and the shutdown carries on.
+    own error message and the shutdown carries on. Every step announces
+    itself before it starts and reports how long it took, so a slow
+    step reads as progress instead of a hang.
     """
+    started = time.monotonic()
+    logger.info("%s...", description[0].upper() + description[1:])
     try:
         await action()
     except asyncio.CancelledError:
         logger.warning("%s: interrupted by the shutdown", description)
     except Exception as ex:
         logger.warning("%s: %s", description, ex)
+    else:
+        logger.info("%s: done in %.1fs", description, time.monotonic() - started)
 
 
 async def main():
     logger = logging.getLogger(__name__)
     config = get_config()
+    # First thing after the config exists: the environment and the
+    # secret-free config, so every later log (and bug report) starts
+    # from the same clear picture.
+    log_startup_report(config)
     # Size and dates read by listings since the last write (see the
     # finally block): the watchdog reads the loop's pace off them while
     # a stall is ongoing, before any handler could log it.
@@ -277,6 +276,7 @@ async def main():
             "VulquantaFS",
         )
     finally:
+        shutdown_started = time.monotonic()
         logger.info("Shutting down VulquantaFS; please wait while everything is closed")
         for worker in workers:
             await _shutdown_step(logger, "Stopping a replication worker", worker.stop)
@@ -310,7 +310,10 @@ async def main():
         for backend in backends:
             await _shutdown_step(logger, "Closing a backend session", backend.close)
         await _shutdown_step(logger, "Stopping the watchdog", watchdog.stop)
-        logger.info("VulquantaFS shut down cleanly. Goodbye!")
+        logger.info(
+            "VulquantaFS shut down cleanly in %.1fs. Goodbye!",
+            time.monotonic() - shutdown_started,
+        )
 
 
 def run() -> None:
