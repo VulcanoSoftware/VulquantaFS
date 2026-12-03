@@ -4,7 +4,9 @@ import os
 
 import pytest
 
+from vulquantafs.app.sftp import handles as handles_module
 from vulquantafs.app.sftp.handles import (
+    MAX_CONCURRENT_UPLOADS,
     SEEK_DATA,
     SEEK_FORWARD_THRESHOLD,
     SEEK_HOLE,
@@ -288,6 +290,70 @@ class TestWriteHandle:
             await handle.write(4, b"more")
         with pytest.raises(TechnicalError):
             await handle.close()
+
+
+class TestUploadSlotPacing:
+    """Streaming uploads may not all push bytes into the stores at once.
+
+    A backend outage lets hundreds of handles reach their upload phase
+    together; without a cap, that convoy of open senders and buffers
+    starves a small host's event loop. Uploads beyond the cap wait for a
+    free slot before contacting the stores.
+    """
+
+    async def test_an_upload_beyond_the_cap_waits_for_a_free_slot(self, mocker):
+        ops = mocker.Mock(spec=Ops)
+        ops.uploaded = {}
+        first_running = asyncio.Event()
+        release_first = asyncio.Event()
+        second_started = asyncio.Event()
+
+        async def upload_from_stream(stream, size, remote):
+            if remote == "/first.bin":
+                first_running.set()
+                await release_first.wait()
+            data = b"".join([chunk async for chunk in stream])
+            ops.uploaded[remote] = data
+            if remote == "/second.bin":
+                second_started.set()
+
+        ops.upload_from_stream = mocker.AsyncMock(side_effect=upload_from_stream)
+        mocker.patch.object(handles_module, "_UPLOAD_SLOTS", asyncio.Semaphore(1))
+
+        first = WriteHandle(ops, "/first.bin", buffer_max_bytes=1024)
+        await first.write(0, b"one")
+        await asyncio.wait_for(first_running.wait(), 5)
+
+        second = WriteHandle(ops, "/second.bin", buffer_max_bytes=1024)
+        await second.write(0, b"two")
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(second_started.wait(), 0.2)
+
+        release_first.set()
+        await first.close()
+        await second.close()
+
+        assert ops.uploaded == {"/first.bin": b"one", "/second.bin": b"two"}
+
+    async def test_a_finished_upload_frees_its_slot_for_the_next_one(self, mocker):
+        ops = mocker.Mock(spec=Ops)
+        ops.uploaded = {}
+
+        async def upload_from_stream(stream, size, remote):
+            ops.uploaded[remote] = b"".join([chunk async for chunk in stream])
+
+        ops.upload_from_stream = mocker.AsyncMock(side_effect=upload_from_stream)
+        mocker.patch.object(handles_module, "_UPLOAD_SLOTS", asyncio.Semaphore(1))
+
+        for index in range(3):
+            handle = WriteHandle(ops, f"/file-{index}.bin", buffer_max_bytes=1024)
+            await handle.write(0, b"data")
+            await handle.close()
+
+        assert len(ops.uploaded) == 3
+
+    def test_the_default_cap_is_the_module_constant(self):
+        assert handles_module._UPLOAD_SLOTS._value == MAX_CONCURRENT_UPLOADS
 
 
 class TestWriteHandleCancellation:

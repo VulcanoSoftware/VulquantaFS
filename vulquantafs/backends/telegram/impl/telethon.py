@@ -84,6 +84,17 @@ TELEGRAM_DATACENTERS: Tuple[Tuple[int, str, int], ...] = (
 )
 T = TypeVar("T")
 
+# How many Telegram RPCs may be in flight across every bot at the same
+# time. Telethon queues each request on its sender's socket; when the
+# network vanishes, those queues keep growing while the callers keep
+# streaming, and hundreds of queued requests plus their waiters starve a
+# small host's event loop -- the escalation the logs showed during an
+# outage. Callers beyond the cap wait on this semaphore; the existing
+# bounds around every RPC turn that wait into a timeout, so failover to
+# the acting store still happens on schedule.
+MAX_INFLIGHT_RPCS = 128
+_rpc_slots = asyncio.Semaphore(MAX_INFLIGHT_RPCS)
+
 
 class _RPCOnlyTelegramClient(TelegramClient):
     """The storage backend uses requests, not Telegram event handlers."""
@@ -174,7 +185,8 @@ class TelethonAPI(ITDLibClient):
                 async with self._reconnect_locks[id(client)]:
                     if not client.is_connected():
                         await client.connect()
-            return await action()
+            async with _rpc_slots:
+                return await action()
 
         try:
             return await self._bounded(what, run())

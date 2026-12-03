@@ -147,6 +147,24 @@ disappears.
 
 ### Fixed
 
+- A backend outage no longer takes the whole server down with it. A
+  simulated five-minute Telegram downtime with a client streaming
+  hundreds of files (one fresh SFTP connection per file, FileZilla
+  style) showed the event loop's stalls escalating from 5 s to 45 s
+  until the process died mid-transfer -- the listening socket went
+  away and every further client connection was refused -- while the
+  failover machinery itself kept working. Three bounded-concurrency
+  guards now cut the escalation paths that feed that spiral: the SFTP
+  server refuses sessions beyond 32 simultaneous ones (a client that
+  opens a fresh connection per file can no longer pile up hundreds),
+  at most 8 streaming uploads push bytes into the stores at the same
+  time (extra handles wait for a free slot instead of joining the
+  convoy of open senders and buffers), and at most 128 Telegram RPCs
+  are in flight across every bot (the rest wait, covered by the
+  existing per-call bounds, so the failover to the acting store still
+  happens on schedule). The caps are fixed module constants, not
+  configuration knobs, so the server cannot be configured into the
+  failure mode they guard against.
 - Stopping the server with Ctrl+C now shuts down cleanly. The shutdown
   closes the replication workers, the metadata heal worker, the
   per-file-system listing stats and metadata stores, the cache sweeper,
