@@ -58,11 +58,16 @@ disappears.
 - The server prints a startup report before it does anything else:
   a fastfetch-style panel with the project mark on the left and the
   facts on the right -- host, operating system, kernel, architecture,
-  cpu model and count, memory (total and available), swap, disk usage
-  of the config directory, system uptime, python and VulquantaFS
-  versions and the config file's path --, the outbound route of every
-  backend it uses (the proxy's scheme, host and port, or a direct
-  connection) plus the public ip each tunnel exits from, fetched like
+  the host board (where the kernel exposes it), cpu model, cores and
+  threads, gpu's (when lspci can name them), memory (total and
+  available, plus the container's cgroup cap when one is set), swap,
+  disk usage of the config directory, system uptime, the python and
+  VulquantaFS versions, the exact commit this build runs -- the
+  docker images bake it in as `VULQUANTAFS_COMMIT`, the same sha
+  their tag carries, and a repo checkout falls back to git -- and
+  the config file's path --, the outbound route of every backend it
+  uses (the proxy's scheme, host and port, or a direct connection)
+  plus the public ip each tunnel exits from, fetched like
   `curl https://ifconfig.me` through that very proxy (a failed lookup
   reports itself instead of guessing), and the configuration file
   re-read with every secret redacted (api hashes, tokens, passwords,

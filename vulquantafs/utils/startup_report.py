@@ -12,8 +12,9 @@ import platform
 import re
 import shutil
 import socket
+import subprocess
 import tomllib
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 import yaml
@@ -125,14 +126,103 @@ def _gib(kib: int) -> str:
     return f"{kib / (1024 * 1024):.1f} GiB"
 
 
-def _cpu_model() -> Optional[str]:
+def _cpu_model(path: str = "/proc/cpuinfo") -> Optional[str]:
+    # x86 calls it "model name", arm "Model" or "Hardware"; anything
+    # else falls back to what python knows.
     try:
-        with open("/proc/cpuinfo", "r") as file:
-            for line in file:
-                if line.startswith("model name"):
-                    return line.split(":", 1)[1].strip()
+        with open(path, "r") as file:
+            for key in ("model name", "Model", "Hardware"):
+                file.seek(0)
+                for line in file:
+                    if line.startswith(key):
+                        return line.split(":", 1)[1].strip()
     except OSError:
         pass
+    return platform.processor() or None
+
+
+def _cpu_core_counts(path: str = "/proc/cpuinfo") -> Optional[Tuple[int, int]]:
+    """(cores, threads) as far as /proc/cpuinfo tells; threads fall
+    back to ``os.cpu_count`` and cores stay unknown on kernels that do
+    not name them (some arm layouts)."""
+    cores = set()
+    sockets = set()
+    try:
+        with open(path, "r") as file:
+            for line in file:
+                if line.startswith("cpu cores"):
+                    cores.add(line.split(":", 1)[1].strip())
+                elif line.startswith("physical id"):
+                    sockets.add(line.split(":", 1)[1].strip())
+    except OSError:
+        return None
+    if not cores or len(cores) != 1:
+        return None
+    total = os.cpu_count() or 0
+    return (int(cores.pop()) * max(len(sockets), 1), total)
+
+
+def _machine() -> Optional[str]:
+    """The board the host runs on, when the kernel exposes the DMI ids
+    (it does not inside a container)."""
+    parts = []
+    for name in ("sys_vendor", "product_name"):
+        try:
+            with open(f"/sys/devices/virtual/dmi/id/{name}", "r") as file:
+                value = file.read().strip()
+        except OSError:
+            return None
+        if value and value != "System Product":
+            parts.append(value)
+    return " ".join(parts) or None
+
+
+def _gpus() -> List[str]:
+    """The display adapters lspci names, when lspci exists at all (the
+    slim docker image ships without it, and a server rarely has one)."""
+    lspci = shutil.which("lspci")
+    if lspci is None:
+        return []
+    try:
+        out = subprocess.run(  # noqa: S603 -- fully static argv
+            [lspci],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    gpus = [
+        line.split(":", 2)[-1].strip()
+        for line in out.stdout.splitlines()
+        if " VGA " in line or " 3D " in line or " Display " in line
+    ]
+    return [gpu for gpu in gpus if gpu and gpu != "Non-VGA unclassified device"]
+
+
+def _cgroup_memory_limit(
+    v2_path: str = "/sys/fs/cgroup/memory.max",
+    v1_path: str = "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+) -> Optional[int]:
+    """The container's memory cap in bytes, when one is set -- what a
+    container may use matters more than what the host has."""
+    for path, unlimited in ((v2_path, "max"), (v1_path, str(1 << 60))):
+        try:
+            with open(path, "r") as file:
+                value = file.read().strip()
+        except OSError:
+            continue
+        try:
+            number = int(value)
+        except ValueError:
+            if value == unlimited:
+                continue
+            return None
+        # cgroup v1 reports an enormous sentinel when unlimited.
+        if number >= (1 << 60):
+            continue
+        return number
     return None
 
 
@@ -154,6 +244,30 @@ def _uptime() -> Optional[str]:
 
 def _in_container() -> bool:
     return os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
+
+
+def _commit() -> str:
+    """The commit this build runs, so a log pins the exact version.
+
+    The docker images bake it in as ``VULQUANTAFS_COMMIT`` (it is what
+    their ``preview-`` tag is built from); a repo checkout falls back
+    to git itself."""
+    baked = os.environ.get("VULQUANTAFS_COMMIT", "").strip()
+    if baked:
+        return baked[:12]
+    try:
+        out = subprocess.run(  # noqa: S603 -- fully static argv
+            [shutil.which("git") or "git", "rev-parse", "--short=12", "HEAD"],
+            cwd=os.path.join(os.path.dirname(__file__), "..", ".."),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if out.returncode == 0 and out.stdout.strip():
+            return out.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "unknown"
 
 
 def _version() -> str:
@@ -180,10 +294,18 @@ def system_specs() -> List[str]:
         f"kernel: {platform.release()}",
         f"architecture: {platform.machine()}",
     ]
+    machine = _machine()
+    if machine is not None:
+        lines.append(f"machine: {machine}")
     cpu = _cpu_model()
     if cpu is not None:
         lines.append(f"cpu: {cpu}")
-    lines.append(f"cpus: {os.cpu_count()}")
+    counts = _cpu_core_counts()
+    cpus = os.cpu_count()
+    if counts is not None and counts[1] and counts[0] != counts[1]:
+        lines.append(f"cpus: {counts[1]} threads, {counts[0]} cores")
+    else:
+        lines.append(f"cpus: {cpus}")
     memory = _meminfo()
     if memory:
         total = memory.get("MemTotal")
@@ -193,9 +315,14 @@ def system_specs() -> List[str]:
             if available is not None:
                 value += f" ({_gib(available)} available)"
             lines.append(f"memory: {value}")
+        limit = _cgroup_memory_limit()
+        if limit is not None:
+            lines.append(f"memory limit (cgroup): {limit / (1024**3):.1f} GiB")
         swap = memory.get("SwapTotal")
         if swap:
             lines.append(f"swap: {_gib(swap)}")
+    for gpu in _gpus():
+        lines.append(f"gpu: {gpu}")
     try:
         root = os.path.dirname(get_config_file_path()) or os.getcwd()
         usage = shutil.disk_usage(root)
@@ -214,6 +341,7 @@ def system_specs() -> List[str]:
         f"python: {platform.python_implementation()} {platform.python_version()}"
     )
     lines.append(f"vulquantafs: {_version()}")
+    lines.append(f"commit: {_commit()}")
     lines.append(f"config: {get_config_file_path()}")
     return lines
 

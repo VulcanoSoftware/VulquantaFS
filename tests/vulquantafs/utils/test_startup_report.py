@@ -1,6 +1,7 @@
 """The startup report: specs, outbound routes and the redacted config."""
 
 import logging
+import platform
 
 import pytest
 import yaml
@@ -10,6 +11,10 @@ from vulquantafs.config import Config
 from vulquantafs.utils import startup_report
 from vulquantafs.config import ProxyConfig
 from vulquantafs.utils.startup_report import (
+    _commit,
+    _cpu_core_counts,
+    _cpu_model,
+    _cgroup_memory_limit,
     log_startup_report,
     outbound_routes,
     proxy_public_ip,
@@ -91,9 +96,12 @@ class TestSystemSpecs:
         assert any(line.startswith("os: ") for line in lines)
         assert any(line.startswith("kernel: ") for line in lines)
         assert any(line.startswith("architecture: ") for line in lines)
+        assert any(line.startswith("cpu: ") for line in lines)
         assert any(line.startswith("cpus: ") for line in lines)
+        assert any(line.startswith("memory: ") for line in lines)
         assert any(line.startswith("python: ") for line in lines)
         assert any(line.startswith("vulquantafs: ") for line in lines)
+        assert any(line.startswith("commit: ") for line in lines)
         assert any(line.startswith("config: ") for line in lines)
 
 
@@ -135,6 +143,65 @@ class TestProxyPublicIp:
         config = Config.from_dict(data)
 
         assert proxy_public_ip_lines(config) == ["telegram public ip: 203.0.113.7"]
+
+
+class TestHardwareDetails:
+    def test_an_arm_cpuinfo_names_its_model(self, tmp_path):
+        cpuinfo = tmp_path / "cpuinfo"
+        cpuinfo.write_text("processor\t: 0\nModel\t\t: Raspberry Pi 5\n")
+
+        assert _cpu_model(str(cpuinfo)) == "Raspberry Pi 5"
+
+    def test_a_cpuinfo_without_a_model_falls_back_to_python(self, tmp_path):
+        cpuinfo = tmp_path / "cpuinfo"
+        cpuinfo.write_text("processor\t: 0\n")
+
+        assert _cpu_model(str(cpuinfo)) in (platform.processor() or None, None)
+
+    def test_cores_times_sockets_make_the_core_count(self, tmp_path):
+        cpuinfo = tmp_path / "cpuinfo"
+        cpuinfo.write_text(
+            "physical id\t: 0\ncpu cores\t: 4\n" "physical id\t: 1\ncpu cores\t: 4\n"
+        )
+
+        counts = _cpu_core_counts(str(cpuinfo))
+
+        assert counts is not None and counts[0] == 8
+
+    def test_a_cpuinfo_without_core_names_reports_nothing(self, tmp_path):
+        cpuinfo = tmp_path / "cpuinfo"
+        cpuinfo.write_text("processor\t: 0\n")
+
+        assert _cpu_core_counts(str(cpuinfo)) is None
+
+    def test_the_cgroup_v2_limit_is_read_when_it_is_set(self, tmp_path):
+        v2 = tmp_path / "memory.max"
+        v2.write_text("1073741824\n")
+        missing = tmp_path / "missing"
+
+        assert _cgroup_memory_limit(str(v2), str(missing)) == 1073741824
+
+    def test_an_unlimited_cgroup_reports_no_limit(self, tmp_path):
+        v2 = tmp_path / "memory.max"
+        v2.write_text("max\n")
+        v1 = tmp_path / "memory.limit_in_bytes"
+        v1.write_text(str(1 << 60))
+
+        assert _cgroup_memory_limit(str(v2), str(v1)) is None
+
+
+class TestCommit:
+    def test_the_baked_commit_is_truncated_to_the_tag_length(self, monkeypatch):
+        monkeypatch.setenv(
+            "VULQUANTAFS_COMMIT", "4debec78c4640000000000000000000000000000"
+        )
+
+        assert _commit() == "4debec78c464"
+
+    def test_a_repo_checkout_falls_back_to_git(self, monkeypatch):
+        monkeypatch.delenv("VULQUANTAFS_COMMIT", raising=False)
+
+        assert len(_commit()) == 12
 
 
 class TestStartupBanner:
