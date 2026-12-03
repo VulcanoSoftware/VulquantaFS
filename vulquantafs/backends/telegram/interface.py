@@ -176,3 +176,14 @@ class TDLibApi:
     @property
     def next_bot(self) -> ITDLibClient:
         return next(self.__bots_cycle)
+
+    async def close(self) -> None:
+        """Disconnect every logged-in Telegram session."""
+        for api in self.bots:
+            close = getattr(api, "close", None)
+            if close is not None:
+                await close()
+        if self.account is not None:
+            close = getattr(self.account, "close", None)
+            if close is not None:
+                await close()

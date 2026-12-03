@@ -4,6 +4,14 @@ name: Deploy site to GitHub Pages
 # the Docusaurus documentation under /docs/, both served beneath the
 # repository's own name (e.g. /VulquantaFS/ and /VulquantaFS/docs/) and
 # assembled into a single artifact below.
+#
+# A Pages deployment is always the whole site, so the per-branch previews of
+# pages-preview.yml (under pr-preview/) are carried over from the live site
+# state before this deploy replaces it: every deploy of this workflow and of
+# pages-preview.yml uploads the site it deploys as the pages-site-state
+# artifact (90 days), and the next deploy merges its own content over that
+# state. All site deployments share the "pages" concurrency group, so two
+# of them can never race.
 
 on:
   push:
@@ -14,6 +22,7 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  actions: read
 
 concurrency:
   group: "pages"
@@ -79,10 +88,37 @@ jobs:
           cp -r vulquantafs-gh-pages/out/. site/
           cp -r docusaurus/build/. site/docs/
 
+      # The production site replaces everything except the previews, which
+      # belong to their pull requests, not to master.
+      - name: Carry the branch previews over from the live site
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          artifact_id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=pages-site-state" \
+            --jq '[.artifacts[] | select(.expired == false)][0].id' 2>/dev/null || true)
+          if [ -n "$artifact_id" ]; then
+            gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" > live.zip
+            mkdir -p live
+            unzip -q live.zip -d live
+            find live -mindepth 1 -maxdepth 1 ! -name pr-preview -exec rm -rf {} +
+            cp -r site/. live/
+            rm -rf site
+            mv live site
+          fi
+
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v4
         with:
           path: ./site
+
+      # The deploy artifact expires after a day; this copy is what the next
+      # deploy of the site (production or a preview) merges over.
+      - name: Store the deployed site state
+        uses: actions/upload-artifact@v4
+        with:
+          name: pages-site-state
+          path: ./site
+          retention-days: 90
 
   deploy:
     environment:

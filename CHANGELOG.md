@@ -18,10 +18,94 @@ the fact on the commits that shipped them.
 
 ### Added
 
+- Every feature branch gets a GitHub Pages preview of the web frontend
+  and the documentation, next to the Docker preview images: one preview
+  per pull request at `/pr-preview/<pr number>/` on the Pages site,
+  rebuilt on every commit and removed when the pull request closes
+  (branches without an open pull request preview under their branch
+  name). The previews deploy through the same GitHub Actions mechanism
+  as the production site -- the Pages source stays on "GitHub Actions"
+  and no repository setting is needed. Each site deployment (production
+  or preview) carries the complete site over from the previous one via
+  the `pages-site-state` artifact, so the production site and the other
+  previews stay live while one preview is rebuilt or removed. A preview
+  deploy whose carried-over state lacks the production content rebuilds
+  that content from master first, so the production site never
+disappears.
+- Every backend connection can be routed through a proxy of the
+  operator's choice, configured per platform in the new top-level
+  `network` block. `network.backends.telegram`, `...discord`,
+  `...github` and `...gitlab` each take their own proxy url
+  (`socks5://user:pass@host:1080`, `socks5h://host:1080` -- socks5 with
+  the hostname resolved at the proxy --, `socks4://host:1080`,
+  `http://user:pass@host:8080` or `https://host:8080`), so a deployment
+  can give every platform its own tunnel. A platform without a proxy
+  connects directly; a platform with one has no direct fallback --
+  every connection to it (the Telegram and Discord channels, the
+  GitHub and GitLab metadata repositories) runs through the configured
+  proxy. A proxy whose scheme a platform's client stack cannot speak
+  (an `https` tunnel for Telegram, Discord or GitLab -- their
+  libraries know socks and plain http only) is rejected at startup
+  with the platform named, instead of failing every connect with a
+  bare library error. With `network.kill_switch: true` the server
+  verifies every configured proxy of a platform it actually uses at
+  startup and refuses to start when one is unreachable, so a broken
+  tunnel is a clear boot failure instead of backend traffic silently
+  leaking past it. The web config generator gained a matching Network section where
+  the per-platform proxies and the kill switch can be set. Each proxy
+  is composed there from a protocol dropdown, a "proxy runs on"
+  dropdown (in the container or on the host) and an `ip:port` address
+  field; a proxy marked as running on the host is written as
+  `host.docker.internal` and the generated docker run and compose
+  commands carry the `--add-host=host.docker.internal:host-gateway`
+  mapping, so a host-side proxy works without hand-editing either.
+- The server prints a startup report before it does anything else:
+  a fastfetch-style panel with the project mark on the left and the
+  facts on the right -- host, operating system, kernel, architecture,
+  the host board (where the kernel exposes it), cpu model, cores and
+  threads, gpu's (when lspci can name them), memory (total and
+  available, plus the container's cgroup cap when one is set), swap,
+  disk usage of the config directory, system uptime, the python and
+  VulquantaFS versions, the exact commit this build runs -- the
+  docker images bake it in as `VULQUANTAFS_COMMIT`, the same sha
+  their tag carries, and a repo checkout falls back to git -- and
+  the config file's path --, the outbound route of every backend it
+  uses (the proxy's scheme, host and port, or a direct connection)
+  plus the public ip each tunnel exits from, fetched like
+  `curl https://ifconfig.me` through that very proxy (a failed lookup
+  reports itself instead of guessing), and the configuration file
+  re-read with every secret redacted (api hashes, tokens, passwords,
+  jwt secret, encryption passphrase and proxy passwords become
+  `<redacted>`), so a console or bug report starts with the full
+  picture and no credentials.
+- One Ctrl+C always shuts the server down cleanly. The signal itself
+  is announced ("Shutdown signal received"), the web server's
+  shutdown phase is announced with its bound (open client connections
+  get up to 10 seconds to finish before they are force-closed, so a
+  mounted WebDAV client can no longer stretch the shutdown
+  indefinitely), a heartbeat logs "Still shutting down..." every
+  couple of seconds until the shutdown is done -- from a daemon
+  thread, so it keeps beating even while the event loop itself is
+  stuck inside a cleanup call --, every cleanup step announces itself,
+  reports how long it took and is bounded (a step that overruns 15
+  seconds is cancelled, logged and abandoned, so the shutdown always
+  terminates), leftover background tasks are cancelled before the
+  goodbye, and the process exits outright once the goodbye is logged
+  instead of letting a lingering library thread hold the console. The
+  goodbye arrives in a box: "VulquantaFS shut down successfully in
+  X.Xs. Goodbye!". A second Ctrl+C drops the remaining connections
+  immediately, and one pressed during the cleanup only gets a note
+  that the shutdown is already running (every step is bounded, so
+  there is nothing to wait out); pressing it twice more force-exits
+  as an escape hatch, abandoning the cleanup mid-way. Every step is
+  also awaited through a bounded wait rather than a timeout that
+  would itself hang on a step defying its cancellation, an error that
+  ended the server still reports a failing exit code after the
+  cleanup, and the process exits outright right after the goodbye, so
+  nothing in the exit path can hold the console hostage.
 - A project logo, now visible across the project: in the README, as the
   favicon, navbar logo, docs hero image and social card of the
-  documentation site, and on the web frontend's landing page and the
-  Telegram Mini App login screen.
+  documentation site, and on the web frontend's landing page.
 - Git-backed metadata stores (GitHub and GitLab, tree layout) take a new
   `squash_history_max_commits` setting (default `0`, off). Once the
   branch's commit history grows past it, the periodic heal rewrites the
@@ -56,8 +140,45 @@ the fact on the commits that shipped them.
   equivalent) turns a catch-up sync over thousands of blobs from a chain
   of round trips into a handful of parallel ones.
 
+### Removed
+
+- The Telegram Mini App. The site's `/telegram-mini-app` pages (the file
+  explorer, the manager and Telegram-import clients and the WebDAV
+  client they shared), the manager API endpoints that existed only for
+  them, the `@telegram-apps/sdk` dependency, the docs page and every
+  mention in the README and the docs are gone; the web frontend keeps
+  its config generator, docs and landing page, and the Manager API
+  keeps the endpoints that are useful outside the mini app.
+
 ### Fixed
 
+- A backend outage no longer takes the whole server down with it. A
+  simulated five-minute Telegram downtime with a client streaming
+  hundreds of files (one fresh SFTP connection per file, FileZilla
+  style) showed the event loop's stalls escalating from 5 s to 45 s
+  until the process died mid-transfer -- the listening socket went
+  away and every further client connection was refused -- while the
+  failover machinery itself kept working. Three bounded-concurrency
+  guards now cut the escalation paths that feed that spiral: the SFTP
+  server refuses sessions beyond 32 simultaneous ones (a client that
+  opens a fresh connection per file can no longer pile up hundreds),
+  at most 8 streaming uploads push bytes into the stores at the same
+  time (extra handles wait for a free slot instead of joining the
+  convoy of open senders and buffers), and at most 128 Telegram RPCs
+  are in flight across every bot (the rest wait, covered by the
+  existing per-call bounds, so the failover to the acting store still
+  happens on schedule). The caps are fixed module constants, not
+  configuration knobs, so the server cannot be configured into the
+  failure mode they guard against.
+- Stopping the server with Ctrl+C now shuts down cleanly. The shutdown
+  closes the replication workers, the metadata heal worker, the
+  per-file-system listing stats and metadata stores, the cache sweeper,
+  the SFTP server and every backend session one by one, logging a short
+  line per step and carrying on when one step fails or is interrupted,
+  and ends with a proper goodbye. A Ctrl+C while the server is still
+  starting up (or one that lands in the middle of the cleanup) ends
+  with that same goodbye instead of a raw KeyboardInterrupt traceback
+  in the console.
 - A Telegram hiccup at startup (the 12 simultaneous fresh bot sign-ins of
   the fix-build preview all hit `RPC_CALL_FAIL` and the container exited)
   no longer aborts the whole start. Transient login failures -- Telegram
