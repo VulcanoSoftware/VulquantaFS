@@ -1,6 +1,8 @@
 import asyncio
 import errno
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -353,7 +355,22 @@ class TestUploadSlotPacing:
         assert len(ops.uploaded) == 3
 
     def test_the_default_cap_is_the_module_constant(self):
-        assert handles_module._UPLOAD_SLOTS._value == MAX_CONCURRENT_UPLOADS
+        # The live semaphore is shared with every other test, so its
+        # remaining value says nothing; a fresh interpreter reads the
+        # wiring as shipped.
+        probe = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import vulquantafs.app.sftp.handles as handles\n"
+                "print(handles._UPLOAD_SLOTS._value, handles.MAX_CONCURRENT_UPLOADS)\n",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+        assert probe.stdout.split() == ["8", "8"]
 
 
 class TestWriteHandleCancellation:

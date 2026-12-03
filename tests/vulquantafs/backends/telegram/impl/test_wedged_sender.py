@@ -152,6 +152,22 @@ class TestInflightRpcCap:
             assert await api._connected_rpc("the probe", client, lambda: _answer(7)) == 7  # type: ignore[arg-type]
 
     def test_the_default_cap_is_the_module_constant(self):
-        from vulquantafs.backends.telegram.impl import telethon
+        # The live semaphore is shared with every other test, so its
+        # remaining value says nothing; a fresh interpreter reads the
+        # wiring as shipped.
+        import subprocess
+        import sys
 
-        assert telethon._rpc_slots._value == MAX_INFLIGHT_RPCS
+        probe = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from vulquantafs.backends.telegram.impl import telethon\n"
+                "print(telethon._rpc_slots._value, telethon.MAX_INFLIGHT_RPCS)\n",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+        assert probe.stdout.split() == ["128", "128"]
