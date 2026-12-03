@@ -197,10 +197,18 @@ async def check_kill_switch(config: Config) -> None:
 GRACEFUL_SHUTDOWN_SECONDS = 10
 
 # While the shutdown runs, a heartbeat proves the process is still
-# working on it instead of hanging.
+# working on it instead of hanging. It beats from a daemon thread, so
+# it keeps reporting even while the event loop itself is stuck inside
+# a cleanup call.
 SHUTDOWN_HEARTBEAT_SECONDS = 2.0
 
-_heartbeat_task: Optional[asyncio.Task[None]] = None
+# One cleanup step may take this long; a step that overruns it (a
+# backend session whose close never returns) is cancelled and
+# abandoned, so the shutdown always terminates.
+SHUTDOWN_STEP_TIMEOUT_SECONDS = 15.0
+
+_heartbeat_thread: Optional[threading.Thread] = None
+_heartbeat_stop = threading.Event()
 
 # Set once the shutdown's cleanup phase is running: a Ctrl+C from then
 # on only gets a note that the shutdown is already under way (every
@@ -219,24 +227,34 @@ def _handle_sigint(sig, frame) -> None:
     raise KeyboardInterrupt
 
 
-async def _heartbeat() -> None:
+def _heartbeat() -> None:
     logger = logging.getLogger(__name__)
-    while True:
-        await asyncio.sleep(SHUTDOWN_HEARTBEAT_SECONDS)
+    while not _heartbeat_stop.wait(SHUTDOWN_HEARTBEAT_SECONDS):
         logger.info("Still shutting down...")
 
 
 def _start_heartbeat() -> None:
-    global _heartbeat_task
-    if _heartbeat_task is None or _heartbeat_task.done():
-        _heartbeat_task = asyncio.get_event_loop().create_task(_heartbeat())
+    global _heartbeat_thread
+    if _heartbeat_thread is None or not _heartbeat_thread.is_alive():
+        _heartbeat_stop.clear()
+        _heartbeat_thread = threading.Thread(
+            target=_heartbeat, name="shutdown-heartbeat", daemon=True
+        )
+        _heartbeat_thread.start()
 
 
 def _stop_heartbeat() -> None:
-    global _heartbeat_task
-    if _heartbeat_task is not None and not _heartbeat_task.done():
-        _heartbeat_task.cancel()
-    _heartbeat_task = None
+    global _heartbeat_thread
+    _heartbeat_stop.set()
+    thread, _heartbeat_thread = _heartbeat_thread, None
+    if (
+        thread is not None
+        and thread.is_alive()
+        and thread is not threading.current_thread()
+    ):
+        # The wait above returns as soon as the stop event is set, so
+        # this only ever waits out the beat currently being logged.
+        thread.join(timeout=SHUTDOWN_HEARTBEAT_SECONDS)
 
 
 class LoggedServer(Server):
@@ -247,14 +265,6 @@ class LoggedServer(Server):
     out the graceful timeout again.
     """
 
-    def __init__(self, config: UvicornConfig):
-        super().__init__(config)
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
-
-    async def serve(self, sockets: Optional[List[socket.socket]] = None) -> None:
-        self._loop = asyncio.get_running_loop()
-        await super().serve(sockets)
-
     def handle_exit(self, sig, frame) -> None:
         logger = logging.getLogger(__name__)
         if not self.should_exit:
@@ -262,8 +272,7 @@ class LoggedServer(Server):
                 "Shutdown signal received; VulquantaFS is shutting down "
                 "cleanly (press Ctrl+C again to force it)"
             )
-            if self._loop is not None:
-                self._loop.call_soon_threadsafe(_start_heartbeat)
+            _start_heartbeat()
         else:
             logger.info("Shutdown forced; the remaining connections are dropped")
         super().handle_exit(sig, frame)
@@ -314,13 +323,42 @@ async def _shutdown_step(
     started = time.monotonic()
     logger.info("%s...", description[0].upper() + description[1:])
     try:
-        await action()
+        await asyncio.wait_for(action(), timeout=SHUTDOWN_STEP_TIMEOUT_SECONDS)
     except asyncio.CancelledError:
         logger.warning("%s: interrupted by the shutdown", description)
+    except asyncio.TimeoutError:
+        logger.warning(
+            "%s: did not finish within %.0fs; it is abandoned and the "
+            "shutdown continues",
+            description,
+            SHUTDOWN_STEP_TIMEOUT_SECONDS,
+        )
     except Exception as ex:
         logger.warning("%s: %s", description, ex)
     else:
         logger.info("%s: done in %.1fs", description, time.monotonic() - started)
+
+
+async def _cancel_leftover_tasks(logger: logging.Logger) -> None:
+    """Cancel the background tasks that are still standing after the
+    cleanup (a backend library's internals, mostly) and give them a
+    moment to unwind, so nothing is left running when the process
+    exits."""
+    current = asyncio.current_task()
+    leftover = [
+        task for task in asyncio.all_tasks() if task is not current and not task.done()
+    ]
+    for task in leftover:
+        task.cancel()
+    if not leftover:
+        return
+    _, pending = await asyncio.wait(leftover, timeout=5)
+    if pending:
+        logger.warning(
+            "%d background task(s) ignored the shutdown; they are "
+            "abandoned and die with the process",
+            len(pending),
+        )
 
 
 async def main():
@@ -408,6 +446,7 @@ async def main():
         for backend in backends:
             await _shutdown_step(logger, "Closing a backend session", backend.close)
         await _shutdown_step(logger, "Stopping the watchdog", watchdog.stop)
+        await _cancel_leftover_tasks(logger)
         _stop_heartbeat()
         logger.info(
             "VulquantaFS shut down cleanly in %.1fs. Goodbye!",
@@ -425,6 +464,7 @@ def run() -> None:
     # signal handling back, the handler above keeps an impatient extra
     # Ctrl+C from cutting the cleanup short.
     original_sigint = signal.signal(signal.SIGINT, _handle_sigint)
+    main_ran = False
     try:
         if loop_name == "uvloop":
             try:
@@ -434,12 +474,14 @@ def run() -> None:
             else:
                 logger.info("Using uvloop event loop (explicitly enabled)")
                 uvloop.run(main())
+                main_ran = True
                 return
         elif loop_name != "asyncio":
             raise SystemExit("VULQUANTAFS_EVENT_LOOP must be 'asyncio' or 'uvloop'")
 
         logger.info("Using asyncio event loop")
         asyncio.run(main())
+        main_ran = True
     except KeyboardInterrupt:
         # Ctrl+C while the servers were still starting (once they run,
         # uvicorn turns the signal into a graceful stop and ``main``
@@ -449,6 +491,12 @@ def run() -> None:
         logger.info("VulquantaFS stopped before it finished starting. Goodbye!")
     finally:
         signal.signal(signal.SIGINT, original_sigint)
+        if main_ran and "PYTEST_CURRENT_TEST" not in os.environ:
+            # Everything was closed cleanly (or explicitly abandoned and
+            # logged); exit the process outright instead of letting a
+            # leftover library thread or a cancellation-defying task
+            # keep the console hostage after the goodbye.
+            os._exit(0)
 
 
 if __name__ == "__main__":

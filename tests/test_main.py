@@ -2,6 +2,7 @@ import asyncio
 import logging
 import signal
 import sys
+import time
 from typing import Any, Dict
 
 import pytest
@@ -395,7 +396,6 @@ class TestLoggedServer:
 class TestShutdownSignals:
     def test_the_first_shutdown_signal_is_announced(self, mocker, caplog):
         server = LoggedServer(mocker.Mock())
-        server._loop = None
 
         with caplog.at_level(logging.INFO, logger="main"):
             server.handle_exit(signal.SIGINT, None)
@@ -405,6 +405,8 @@ class TestShutdownSignals:
             "cleanly (press Ctrl+C again to force it)" in caplog.text
         )
         assert server.should_exit is True
+        main_module._stop_heartbeat()
+        assert main_module._heartbeat_thread is None
 
     def test_a_second_shutdown_signal_forces_the_exit(self, mocker, caplog):
         server = LoggedServer(mocker.Mock())
@@ -416,17 +418,50 @@ class TestShutdownSignals:
         assert "Shutdown forced; the remaining connections are dropped" in caplog.text
         assert server.force_exit is True
 
-    async def test_the_heartbeat_keeps_reporting_progress(self, monkeypatch, caplog):
+    def test_the_heartbeat_keeps_beating_until_it_is_stopped(self, monkeypatch, caplog):
         monkeypatch.setattr(main_module, "SHUTDOWN_HEARTBEAT_SECONDS", 0.01)
 
         with caplog.at_level(logging.INFO, logger="main"):
-            task = asyncio.create_task(main_module._heartbeat())
-            await asyncio.sleep(0.05)
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
+            main_module._start_heartbeat()
+            time.sleep(0.05)
+            main_module._stop_heartbeat()
 
         assert caplog.text.count("Still shutting down...") >= 2
+
+    async def test_a_cleanup_step_that_never_finishes_is_abandoned(
+        self, monkeypatch, caplog
+    ):
+        monkeypatch.setattr(main_module, "SHUTDOWN_STEP_TIMEOUT_SECONDS", 0.05)
+
+        async def hang():
+            await asyncio.sleep(30)
+
+        with caplog.at_level(logging.INFO, logger="main"):
+            await main_module._shutdown_step(
+                logging.getLogger("main"), "closing a hung session", hang
+            )
+
+        assert (
+            "closing a hung session: did not finish within 0s; it is "
+            "abandoned and the shutdown continues" in caplog.text
+        )
+
+    async def test_leftover_tasks_are_cancelled(self, caplog):
+        released = asyncio.Event()
+
+        async def linger():
+            try:
+                await released.wait()
+            except asyncio.CancelledError:
+                return
+
+        task = asyncio.create_task(linger())
+
+        with caplog.at_level(logging.INFO, logger="main"):
+            await main_module._cancel_leftover_tasks(logging.getLogger("main"))
+
+        assert task.cancelled()
+        assert "ignored the shutdown" not in caplog.text
 
     def test_a_sigint_during_the_cleanup_is_ignored(self, caplog):
         main_module._shutdown_cleanup_running.set()

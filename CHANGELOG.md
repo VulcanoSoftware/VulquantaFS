@@ -69,13 +69,19 @@ disappears.
   get up to 10 seconds to finish before they are force-closed, so a
   mounted WebDAV client can no longer stretch the shutdown
   indefinitely), a heartbeat logs "Still shutting down..." every
-  couple of seconds until the shutdown is done, every cleanup step
-  announces itself and reports how long it took, and the goodbye
-  message carries the total shutdown time. A second Ctrl+C drops the
-  remaining connections immediately, and one pressed during the
-  cleanup only gets a note that the shutdown is already running, so
-  an impatient extra Ctrl+C can no longer cut the cleanup short and
-  force the multiple-press dance.
+  couple of seconds until the shutdown is done -- from a daemon
+  thread, so it keeps beating even while the event loop itself is
+  stuck inside a cleanup call --, every cleanup step announces itself,
+  reports how long it took and is bounded (a step that overruns 15
+  seconds is cancelled, logged and abandoned, so the shutdown always
+  terminates), leftover background tasks are cancelled before the
+  goodbye, and the process exits outright once the goodbye is logged
+  instead of letting a lingering library thread hold the console. The
+  goodbye message carries the total shutdown time. A second Ctrl+C
+  drops the remaining connections immediately, and one pressed during
+  the cleanup only gets a note that the shutdown is already running,
+  so an impatient extra Ctrl+C can no longer cut the cleanup short
+  and force the multiple-press dance.
 - A project logo, now visible across the project: in the README, as the
   favicon, navbar logo, docs hero image and social card of the
   documentation site, and on the web frontend's landing page.
