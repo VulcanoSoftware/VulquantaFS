@@ -79,9 +79,13 @@ disappears.
   instead of letting a lingering library thread hold the console. The
   goodbye message carries the total shutdown time. A second Ctrl+C
   drops the remaining connections immediately, and one pressed during
-  the cleanup only gets a note that the shutdown is already running,
-  so an impatient extra Ctrl+C can no longer cut the cleanup short
-  and force the multiple-press dance.
+  the cleanup only gets a note that the shutdown is already running
+  (every step is bounded, so there is nothing to wait out); pressing
+  it twice more force-exits as an escape hatch, abandoning the
+  cleanup mid-way. Every step is also awaited through a bounded wait
+  rather than a timeout that would itself hang on a step defying its
+  cancellation, and the process exits outright right after the
+  goodbye, so nothing in the exit path can hold the console hostage.
 - A project logo, now visible across the project: in the README, as the
   favicon, navbar logo, docs hero image and social card of the
   documentation site, and on the web frontend's landing page.

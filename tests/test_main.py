@@ -463,7 +463,8 @@ class TestShutdownSignals:
         assert task.cancelled()
         assert "ignored the shutdown" not in caplog.text
 
-    def test_a_sigint_during_the_cleanup_is_ignored(self, caplog):
+    def test_a_sigint_during_the_cleanup_is_ignored(self, caplog, monkeypatch):
+        monkeypatch.setattr(main_module, "_cleanup_ctrl_c_presses", 0)
         main_module._shutdown_cleanup_running.set()
         try:
             with caplog.at_level(logging.INFO, logger="main"):
@@ -473,8 +474,19 @@ class TestShutdownSignals:
 
         assert (
             "The shutdown is already running; every remaining step is "
-            "bounded, there is nothing to force" in caplog.text
+            "bounded, there is nothing to wait out" in caplog.text
         )
+
+    def test_a_second_sigint_during_the_cleanup_force_exits(self, caplog, monkeypatch):
+        monkeypatch.setattr(main_module, "_cleanup_ctrl_c_presses", 1)
+        main_module._shutdown_cleanup_running.set()
+        try:
+            with caplog.at_level(logging.INFO, logger="main"):
+                main_module._handle_sigint(signal.SIGINT, None)
+        finally:
+            main_module._shutdown_cleanup_running.clear()
+
+        assert "Force exit; the cleanup was abandoned mid-way" in caplog.text
 
     def test_a_sigint_outside_the_cleanup_raises(self):
         assert main_module._shutdown_cleanup_running.is_set() is False

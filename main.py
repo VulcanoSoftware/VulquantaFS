@@ -5,7 +5,14 @@ import signal
 import socket
 import threading
 import time
-from typing import Any, Awaitable, Callable, List, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Coroutine,
+    List,
+    Optional,
+    Tuple,
+)
 
 from vulquantafs.utils.logger import setup_logging
 from vulquantafs.utils.proxy import verify_proxy
@@ -215,13 +222,23 @@ _heartbeat_stop = threading.Event()
 # step is bounded), so an impatient extra Ctrl+C cannot cut the
 # cleanup short and leave the process half-closed.
 _shutdown_cleanup_running = threading.Event()
+_cleanup_ctrl_c_presses = 0
 
 
 def _handle_sigint(sig, frame) -> None:
+    global _cleanup_ctrl_c_presses
     if _shutdown_cleanup_running.is_set():
+        _cleanup_ctrl_c_presses += 1
+        if _cleanup_ctrl_c_presses >= 2:
+            logging.getLogger(__name__).warning(
+                "Force exit; the cleanup was abandoned mid-way"
+            )
+            if "PYTEST_CURRENT_TEST" not in os.environ:
+                os._exit(1)
+            return
         logging.getLogger(__name__).info(
             "The shutdown is already running; every remaining step is "
-            "bounded, there is nothing to force"
+            "bounded, there is nothing to wait out"
         )
         return
     raise KeyboardInterrupt
@@ -309,7 +326,9 @@ async def run_server(app, host: str, port: int, name: str):
 
 
 async def _shutdown_step(
-    logger: logging.Logger, description: str, action: Callable[[], Awaitable[None]]
+    logger: logging.Logger,
+    description: str,
+    action: Callable[[], Coroutine[Any, Any, None]],
 ) -> None:
     """Run one cleanup step during shutdown, however it ends.
 
@@ -322,17 +341,27 @@ async def _shutdown_step(
     """
     started = time.monotonic()
     logger.info("%s...", description[0].upper() + description[1:])
-    try:
-        await asyncio.wait_for(action(), timeout=SHUTDOWN_STEP_TIMEOUT_SECONDS)
-    except asyncio.CancelledError:
-        logger.warning("%s: interrupted by the shutdown", description)
-    except asyncio.TimeoutError:
+    # Deliberately not ``asyncio.wait_for``: on a timeout it waits for
+    # the cancelled step to actually finish, and a step that swallows
+    # its cancellation would hang the shutdown all over again. Waiting
+    # on the task here is bounded, and a step that ignores even the
+    # cancellation is simply left behind.
+    task: asyncio.Task[None] = asyncio.create_task(action())
+    _, pending = await asyncio.wait({task}, timeout=SHUTDOWN_STEP_TIMEOUT_SECONDS)
+    if pending:
+        task.cancel()
+        await asyncio.wait({task}, timeout=1)
         logger.warning(
             "%s: did not finish within %.0fs; it is abandoned and the "
             "shutdown continues",
             description,
             SHUTDOWN_STEP_TIMEOUT_SECONDS,
         )
+        return
+    try:
+        await task
+    except asyncio.CancelledError:
+        logger.warning("%s: interrupted by the shutdown", description)
     except Exception as ex:
         logger.warning("%s: %s", description, ex)
     else:
@@ -452,6 +481,12 @@ async def main():
             "VulquantaFS shut down cleanly in %.1fs. Goodbye!",
             time.monotonic() - shutdown_started,
         )
+        if "PYTEST_CURRENT_TEST" not in os.environ:
+            # Everything was closed cleanly (or explicitly abandoned and
+            # logged); exit the process outright instead of letting a
+            # leftover library thread or a cancellation-defying task
+            # keep the console hostage after the goodbye.
+            os._exit(0)
 
 
 def run() -> None:
@@ -464,7 +499,6 @@ def run() -> None:
     # signal handling back, the handler above keeps an impatient extra
     # Ctrl+C from cutting the cleanup short.
     original_sigint = signal.signal(signal.SIGINT, _handle_sigint)
-    main_ran = False
     try:
         if loop_name == "uvloop":
             try:
@@ -474,14 +508,12 @@ def run() -> None:
             else:
                 logger.info("Using uvloop event loop (explicitly enabled)")
                 uvloop.run(main())
-                main_ran = True
                 return
         elif loop_name != "asyncio":
             raise SystemExit("VULQUANTAFS_EVENT_LOOP must be 'asyncio' or 'uvloop'")
 
         logger.info("Using asyncio event loop")
         asyncio.run(main())
-        main_ran = True
     except KeyboardInterrupt:
         # Ctrl+C while the servers were still starting (once they run,
         # uvicorn turns the signal into a graceful stop and ``main``
@@ -491,12 +523,6 @@ def run() -> None:
         logger.info("VulquantaFS stopped before it finished starting. Goodbye!")
     finally:
         signal.signal(signal.SIGINT, original_sigint)
-        if main_ran and "PYTEST_CURRENT_TEST" not in os.environ:
-            # Everything was closed cleanly (or explicitly abandoned and
-            # logged); exit the process outright instead of letting a
-            # leftover library thread or a cancellation-defying task
-            # keep the console hostage after the goodbye.
-            os._exit(0)
 
 
 if __name__ == "__main__":
