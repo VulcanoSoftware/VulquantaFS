@@ -56,13 +56,19 @@ disappears.
   commands carry the `--add-host=host.docker.internal:host-gateway`
   mapping, so a host-side proxy works without hand-editing either.
 - The server prints a startup report before it does anything else:
-  the system specs (host, operating system, architecture, cpu count,
-  memory, python version), the outbound route of every backend it
-  uses (the proxy's scheme, host and port, or a direct connection)
-  and the configuration file re-read with every secret redacted
-  (api hashes, tokens, passwords, jwt secret, encryption passphrase
-  and proxy passwords become `<redacted>`), so a console or bug
-  report starts with the full picture and no credentials.
+  a fastfetch-style panel with the project mark on the left and the
+  facts on the right -- host, operating system, kernel, architecture,
+  cpu model and count, memory (total and available), swap, disk usage
+  of the config directory, system uptime, python and VulquantaFS
+  versions and the config file's path --, the outbound route of every
+  backend it uses (the proxy's scheme, host and port, or a direct
+  connection) plus the public ip each tunnel exits from, fetched like
+  `curl https://ifconfig.me` through that very proxy (a failed lookup
+  reports itself instead of guessing), and the configuration file
+  re-read with every secret redacted (api hashes, tokens, passwords,
+  jwt secret, encryption passphrase and proxy passwords become
+  `<redacted>`), so a console or bug report starts with the full
+  picture and no credentials.
 - One Ctrl+C always shuts the server down cleanly. The signal itself
   is announced ("Shutdown signal received"), the web server's
   shutdown phase is announced with its bound (open client connections
@@ -77,7 +83,8 @@ disappears.
   terminates), leftover background tasks are cancelled before the
   goodbye, and the process exits outright once the goodbye is logged
   instead of letting a lingering library thread hold the console. The
-  goodbye message carries the total shutdown time. A second Ctrl+C
+  the goodbye arrives in a box: "VulquantaFS shut down successfully
+  in X.Xs. Goodbye!". A second Ctrl+C
   drops the remaining connections immediately, and one pressed during
   the cleanup only gets a note that the shutdown is already running
   (every step is bounded, so there is nothing to wait out); pressing

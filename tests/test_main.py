@@ -493,3 +493,11 @@ class TestShutdownSignals:
 
         with pytest.raises(KeyboardInterrupt):
             main_module._handle_sigint(signal.SIGINT, None)
+
+    def test_the_goodbye_boxes_the_success_verdict(self, caplog):
+        with caplog.at_level(logging.INFO, logger="main"):
+            main_module._log_goodbye(logging.getLogger("main"), 3.2)
+
+        text = "\n".join(record.getMessage() for record in caplog.records)
+        assert "VulquantaFS shut down successfully in 3.2s. Goodbye!" in text
+        assert "┌" in text and "└" in text

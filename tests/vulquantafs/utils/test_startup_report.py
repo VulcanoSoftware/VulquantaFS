@@ -8,10 +8,14 @@ import yaml
 from tests.vulquantafs.config.test_stores import current_layout
 from vulquantafs.config import Config
 from vulquantafs.utils import startup_report
+from vulquantafs.config import ProxyConfig
 from vulquantafs.utils.startup_report import (
     log_startup_report,
     outbound_routes,
+    proxy_public_ip,
+    proxy_public_ip_lines,
     redact_secrets,
+    render_startup_banner,
     system_specs,
     used_network_platforms,
 )
@@ -85,7 +89,63 @@ class TestSystemSpecs:
 
         assert any(line.startswith("host: ") for line in lines)
         assert any(line.startswith("os: ") for line in lines)
+        assert any(line.startswith("kernel: ") for line in lines)
+        assert any(line.startswith("architecture: ") for line in lines)
+        assert any(line.startswith("cpus: ") for line in lines)
         assert any(line.startswith("python: ") for line in lines)
+        assert any(line.startswith("vulquantafs: ") for line in lines)
+        assert any(line.startswith("config: ") for line in lines)
+
+
+class TestProxyPublicIp:
+    def test_the_ip_is_read_through_the_proxy(self, mocker):
+        proxy = ProxyConfig.from_dict("socks5h://127.0.0.1:40000")
+        assert proxy is not None
+        session = mocker.patch(
+            "vulquantafs.utils.startup_report.requests_session"
+        ).return_value
+        session.get.return_value.text = "203.0.113.7\n"
+
+        assert proxy_public_ip(proxy) == "203.0.113.7"
+        assert session.get.call_args.args[0] == "https://ifconfig.me"
+
+    def test_a_failing_fetch_names_itself_instead_of_guessing(self, mocker):
+        proxy = ProxyConfig.from_dict("socks5h://127.0.0.1:40000")
+        assert proxy is not None
+        import requests as requests_module
+
+        session = mocker.patch(
+            "vulquantafs.utils.startup_report.requests_session"
+        ).return_value
+        session.get.side_effect = requests_module.ConnectTimeout("refused")
+
+        assert "unavailable" in proxy_public_ip(proxy)
+
+    def test_only_proxied_platforms_get_a_public_ip_line(self, mocker):
+        mocker.patch(
+            "vulquantafs.utils.startup_report.proxy_public_ip",
+            return_value="203.0.113.7",
+        )
+        config = Config.from_dict(current_layout())
+
+        assert proxy_public_ip_lines(config) == []
+
+        data = current_layout()
+        data["network"] = {"backends": {"telegram": "socks5h://127.0.0.1:40000"}}
+        config = Config.from_dict(data)
+
+        assert proxy_public_ip_lines(config) == ["telegram public ip: 203.0.113.7"]
+
+
+class TestStartupBanner:
+    def test_the_logo_and_the_specs_share_one_line_each(self):
+        config = Config.from_dict(current_layout())
+
+        banner = render_startup_banner(config)
+
+        assert any("██╗" in line and "host: " in line for line in banner)
+        assert any("VulquantaFS" in line for line in banner)
+        assert any("outbound routes:" in line for line in banner)
 
 
 class TestLogStartupReport:
@@ -102,12 +162,17 @@ class TestLogStartupReport:
         monkeypatch.setattr(startup_report, "get_config_file_path", lambda: str(path))
         config = Config.from_dict(data)
 
+        monkeypatch.setattr(
+            startup_report, "proxy_public_ip", lambda proxy: "203.0.113.7"
+        )
+
         with caplog.at_level(logging.INFO, logger=startup_report.__name__):
             log_startup_report(config)
 
         text = "\n".join(record.getMessage() for record in caplog.records)
         assert "python: " in text
         assert "telegram: via socks5h://user:***@127.0.0.1:40000" in text
+        assert "telegram public ip: 203.0.113.7" in text
         assert "api_hash" in text
         assert "hash123" not in text
         assert "pw@127.0.0.1" not in text

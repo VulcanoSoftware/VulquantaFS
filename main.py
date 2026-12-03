@@ -390,6 +390,15 @@ async def _cancel_leftover_tasks(logger: logging.Logger) -> None:
         )
 
 
+def _log_goodbye(logger: logging.Logger, elapsed: float) -> None:
+    """The shutdown's final line, boxed so it reads as a verdict."""
+    message = f"VulquantaFS shut down successfully in {elapsed:.1f}s. Goodbye!"
+    bar = "─" * (len(message) + 2)
+    logger.info("┌%s┐", bar)
+    logger.info("│ %s │", message)
+    logger.info("└%s┘", bar)
+
+
 async def main():
     logger = logging.getLogger(__name__)
     config = get_config()
@@ -477,10 +486,7 @@ async def main():
         await _shutdown_step(logger, "Stopping the watchdog", watchdog.stop)
         await _cancel_leftover_tasks(logger)
         _stop_heartbeat()
-        logger.info(
-            "VulquantaFS shut down cleanly in %.1fs. Goodbye!",
-            time.monotonic() - shutdown_started,
-        )
+        _log_goodbye(logger, time.monotonic() - shutdown_started)
         if "PYTEST_CURRENT_TEST" not in os.environ:
             # Everything was closed cleanly (or explicitly abandoned and
             # logged); exit the process outright instead of letting a
