@@ -153,3 +153,11 @@ async def test_without_a_watchdog_the_bound_is_a_plain_deadline():
     with pytest.raises(TimeoutError):
         async with watchdog.stall_tolerant_timeout(0.1):
             await asyncio.sleep(0.3)
+
+
+def test_the_sampler_reads_resident_memory_on_linux():
+    resident = watchdog._resident_mib()
+
+    if resident is None:
+        pytest.skip("no /proc/self/statm on this platform")
+    assert resident > 0

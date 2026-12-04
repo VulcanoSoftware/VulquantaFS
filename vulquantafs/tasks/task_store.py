@@ -6,6 +6,15 @@ from uuid import uuid4
 
 from .models import Task, TaskStatus, TaskType
 
+# A finished task is kept for the task list, but every upload creates a
+# task, so a server that runs for days at one upload per second would
+# otherwise hold hundreds of thousands of them. Finished tasks older than
+# the TTL go on the next progress update, and however young they are no
+# more than the cap survive -- the oldest finished tasks are dropped
+# first. Tasks that never finish are never pruned here.
+FINISHED_TASK_TTL_SECONDS = 3600.0
+MAX_FINISHED_TASKS = 1000
+
 
 def utcnow() -> datetime.datetime:
     return datetime.datetime.now(datetime.UTC)
@@ -94,7 +103,37 @@ class TaskStore:
             if error_message is not None:
                 task.error_message = error_message
 
+            if status in (TaskStatus.COMPLETED, TaskStatus.FAILED):
+                self._prune_finished_locked()
+
             return True
+
+    def _prune_finished_locked(self) -> None:
+        """Drop finished tasks past the TTL or beyond the cap.
+
+        Runs while holding ``self._lock``; the store only ever holds this
+        lock from the event loop, so the simple sort is safe."""
+        finished = [
+            (task_id, task)
+            for task_id, task in self._tasks.items()
+            if task.status in (TaskStatus.COMPLETED, TaskStatus.FAILED)
+        ]
+        if not finished:
+            return
+        cutoff = utcnow() - datetime.timedelta(seconds=FINISHED_TASK_TTL_SECONDS)
+
+        def updated_at_of(entry: tuple[str, Task]) -> datetime.datetime:
+            try:
+                return datetime.datetime.fromisoformat(entry[1].updated_at or "")
+            except (TypeError, ValueError):
+                return utcnow()
+
+        finished.sort(key=updated_at_of)
+        for index, (task_id, task) in enumerate(finished):
+            is_stale = updated_at_of((task_id, task)) < cutoff
+            over_cap = index < len(finished) - MAX_FINISHED_TASKS
+            if is_stale or over_cap:
+                del self._tasks[task_id]
 
     async def get_task(self, task_id: str) -> Optional[Task]:
         async with self._lock:

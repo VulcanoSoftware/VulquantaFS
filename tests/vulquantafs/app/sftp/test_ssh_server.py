@@ -1,4 +1,7 @@
+import asyncio
+
 import pytest
+
 from vulquantafs.app.sftp.server import (
     MAX_SESSIONS,
     USER_INFO_KEY,
@@ -28,64 +31,87 @@ class TestSessionGate:
     def test_counts_sessions_up_to_the_cap(self):
         gate = SessionGate(limit=2)
 
-        gate.enter()
-        gate.enter()
-
-        with pytest.raises(ConnectionRefusedError, match="At most 2"):
-            gate.enter()
+        assert gate.try_enter() is True
+        assert gate.try_enter() is True
+        assert gate.try_enter() is False
 
     def test_a_departed_session_frees_its_slot(self):
         gate = SessionGate(limit=1)
 
-        gate.enter()
-        with pytest.raises(ConnectionRefusedError):
-            gate.enter()
+        assert gate.try_enter() is True
+        assert gate.try_enter() is False
 
         gate.leave()
-        gate.enter()
+        assert gate.try_enter() is True
 
     def test_leaving_more_than_entered_stays_at_zero(self):
         gate = SessionGate(limit=1)
 
         gate.leave()
-        gate.enter()
+        assert gate.try_enter() is True
         gate.leave()
         gate.leave()
 
-        gate.enter()
+        assert gate.try_enter() is True
 
     def test_the_default_cap_is_the_module_constant(self):
         gate = SessionGate()
 
         for _ in range(MAX_SESSIONS):
-            gate.enter()
+            assert gate.try_enter() is True
 
-        with pytest.raises(ConnectionRefusedError):
-            gate.enter()
+        assert gate.try_enter() is False
 
-    def test_the_factory_refuses_a_connection_at_the_cap(self, mocker):
+    def test_the_factory_leaves_the_refusal_to_connection_made(self, mocker):
         from vulquantafs.app.sftp import server as server_module
 
         gate = mocker.Mock(spec=SessionGate)
-        gate.enter.side_effect = ConnectionRefusedError("at the cap")
         mocker.patch.object(server_module, "SessionGate", return_value=gate)
         factory = server_module.make_server_factory(mocker.Mock())
 
-        with pytest.raises(ConnectionRefusedError):
-            factory()
-        gate.leave.assert_not_called()
+        factory()
+        gate.try_enter.assert_not_called()
+
+    def test_a_connection_at_the_cap_is_closed_instead_of_hanging(self, mocker):
+        from vulquantafs.app.sftp import server as server_module
+
+        gate = mocker.Mock(spec=SessionGate)
+        gate.try_enter.return_value = False
+        gate.limit = 32
+        mocker.patch.object(server_module, "SessionGate", return_value=gate)
+        server = server_module.make_server_factory(mocker.Mock())()
+        conn = mocker.Mock()
+
+        server.connection_made(conn)
+
+        conn.close.assert_called_once_with()
 
     def test_a_lost_connection_frees_its_slot_again(self, mocker):
         from vulquantafs.app.sftp import server as server_module
 
         gate = mocker.Mock(spec=SessionGate)
+        gate.try_enter.return_value = True
         mocker.patch.object(server_module, "SessionGate", return_value=gate)
-        factory = server_module.make_server_factory(mocker.Mock())
+        server = server_module.make_server_factory(mocker.Mock())()
+        server.connection_made(mocker.Mock())
 
-        server = factory()
         server.connection_lost(None)
 
         gate.leave.assert_called_once_with()
+
+    def test_a_refused_connection_never_takes_a_slot_back(self, mocker):
+        from vulquantafs.app.sftp import server as server_module
+
+        gate = mocker.Mock(spec=SessionGate)
+        gate.try_enter.return_value = False
+        gate.limit = 32
+        mocker.patch.object(server_module, "SessionGate", return_value=gate)
+        server = server_module.make_server_factory(mocker.Mock())()
+        server.connection_made(mocker.Mock())
+
+        server.connection_lost(None)
+
+        gate.leave.assert_not_called()
 
 
 def remembered_user(conn):
@@ -217,3 +243,39 @@ class TestPublicKeyAuth:
 
         assert server.validate_public_key("viewer", key.convert_to_public()) is True
         assert remembered_user(conn).readonly is True
+
+
+class TestHandshakeGrace:
+    async def test_a_connection_that_never_reaches_auth_is_closed(
+        self, mocker, monkeypatch
+    ):
+        from vulquantafs.app.sftp import server as server_module
+
+        monkeypatch.setattr(server_module, "SESSION_GRACE_SECONDS", 0.05)
+        server, conn = build_server(mocker, build_config(mocker, users={}))
+
+        await asyncio.sleep(0.2)
+
+        conn.close.assert_called_once_with()
+
+    async def test_a_connection_that_reaches_auth_is_kept(self, mocker, monkeypatch):
+        from vulquantafs.app.sftp import server as server_module
+
+        monkeypatch.setattr(server_module, "SESSION_GRACE_SECONDS", 0.05)
+        server, conn = build_server(mocker, build_config(mocker, users={}))
+        server.begin_auth("whoever")
+
+        await asyncio.sleep(0.2)
+
+        conn.close.assert_not_called()
+
+    async def test_a_departed_connection_is_not_reaped(self, mocker, monkeypatch):
+        from vulquantafs.app.sftp import server as server_module
+
+        monkeypatch.setattr(server_module, "SESSION_GRACE_SECONDS", 0.05)
+        server, conn = build_server(mocker, build_config(mocker, users={}))
+        server.connection_lost(None)
+
+        await asyncio.sleep(0.2)
+
+        conn.close.assert_not_called()

@@ -18,6 +18,7 @@ without any store to fail over to.
 
 import asyncio
 import logging
+import os
 import sys
 import threading
 import time
@@ -32,6 +33,13 @@ CHECK_INTERVAL_SECONDS = 1.0
 WARN_LAG_SECONDS = 5.0
 DUMP_LAG_SECONDS = 10.0
 STACK_FRAME_LIMIT = 15
+
+# How often the sampler reports the process's resident memory. The sampler
+# thread keeps running while the event loop is frozen, so the memory curve
+# of a stall -- the hours of growth that end in swap-thrash -- lands in the
+# log even then, one line a minute.
+RSS_LOG_INTERVAL_SECONDS = 60.0
+MIB = 1024 * 1024
 
 # A heartbeat gap counts as a stall worth compensating for once it is
 # this wide; smaller gaps are ordinary scheduler jitter that no store
@@ -51,6 +59,16 @@ STALL_HISTORY_SECONDS = 600.0
 # and the loop runs expired timers in deadline order -- the heartbeat
 # therefore reschedules (and thereby cancels) an already expired bound
 # before the loop delivers its cancel to the protected task.
+
+
+def _resident_mib() -> Optional[float]:
+    """The process's resident memory in MiB, or ``None`` where unavailable."""
+    try:
+        with open("/proc/self/statm", "rb") as statm:
+            fields = statm.read().split()
+        return int(fields[1]) * os.sysconf("SC_PAGE_SIZE") / MIB
+    except (OSError, IndexError, ValueError):
+        return None
 
 
 def _thread_stack(ident: Optional[int]) -> Optional[str]:
@@ -84,6 +102,7 @@ class EventLoopWatchdog:
         self._dump_after = dump_after
         self._record_after = record_after
         self._last_tick = time.monotonic()
+        self._next_rss_log = 0.0
         self._closing = asyncio.Event()
         self._sampler_stop = threading.Event()
         self._task: Optional[asyncio.Task[None]] = None
@@ -191,6 +210,11 @@ class EventLoopWatchdog:
             now = time.monotonic()
             late_by = now - deadline
             stalled_for = now - self._last_tick
+            if now >= self._next_rss_log:
+                self._next_rss_log = now + RSS_LOG_INTERVAL_SECONDS
+                resident = _resident_mib()
+                if resident is not None:
+                    logger.info("Process memory usage: %.1f MiB resident", resident)
             if late_by >= self._dump_after:
                 logger.warning(
                     "The watchdog sampler itself ran %.1f seconds late; "
