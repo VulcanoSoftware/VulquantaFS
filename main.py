@@ -228,10 +228,14 @@ SHUTDOWN_STEP_TIMEOUT_SECONDS = 15.0
 _heartbeat_thread: Optional[threading.Thread] = None
 _heartbeat_stop = threading.Event()
 
-# Set once the shutdown's cleanup phase is running: a Ctrl+C from then
-# on only gets a note that the shutdown is already under way (every
-# step is bounded), so an impatient extra Ctrl+C cannot cut the
-# cleanup short and leave the process half-closed.
+# Set as soon as the shutdown begins (the first Ctrl+C that reaches
+# uvicorn): a signal from then on only gets a note that the shutdown is
+# already under way (every step is bounded), so an impatient extra
+# Ctrl+C cannot cut the cleanup short and leave the process
+# half-closed. Uvicorn also re-delivers the captured Ctrl+C once it has
+# restored the signal handlers after the graceful stop, so without this
+# flag that redelivery would arrive before the cleanup and look like a
+# brand-new interrupt.
 _shutdown_cleanup_running = threading.Event()
 _cleanup_ctrl_c_presses = 0
 
@@ -301,6 +305,9 @@ class LoggedServer(Server):
                 "cleanly (press Ctrl+C again to force it)"
             )
             _start_heartbeat()
+            # From here every signal is a nudge at a shutdown that is
+            # already running, never a fresh interrupt; see the flag.
+            _shutdown_cleanup_running.set()
         else:
             logger.info("Shutdown forced; the remaining connections are dropped")
         super().handle_exit(sig, frame)
@@ -504,7 +511,8 @@ async def main():
         # process reports a failing exit code.
         if sys.exc_info()[0] is not None:
             logger.error(
-                "VulquantaFS shut down after an error in %.1fs",
+                "VulquantaFS shut down after an error (%s) in %.1fs",
+                sys.exc_info()[1],
                 time.monotonic() - shutdown_started,
             )
         else:
@@ -518,15 +526,45 @@ async def main():
                 os._exit(0)
 
 
+def _run_loop(loop: asyncio.AbstractEventLoop, coro: Coroutine[Any, Any, None]) -> None:
+    """Run ``coro`` on ``loop`` without asyncio.Runner's SIGINT takeover.
+
+    ``asyncio.run`` (and ``uvloop.run``) install the runner's own SIGINT
+    handler for the duration, which would replace ``_handle_sigint``:
+    the Ctrl+C that uvicorn re-delivers after the graceful stop (see
+    ``capture_signals`` in uvicorn's server) would then cancel the main
+    task mid-cleanup instead of being answered by this module's own
+    handler, and an impatient extra Ctrl+C during the cleanup would
+    never reach the force-exit logic either.
+    """
+    asyncio.set_event_loop(loop)
+    try:
+        loop.run_until_complete(coro)
+    finally:
+        try:
+            pending = asyncio.all_tasks(loop)
+            for task in pending:
+                task.cancel()
+            if pending:
+                loop.run_until_complete(
+                    asyncio.gather(*pending, return_exceptions=True)
+                )
+            loop.run_until_complete(loop.shutdown_asyncgens())
+            loop.run_until_complete(loop.shutdown_default_executor())
+        finally:
+            asyncio.set_event_loop(None)
+            loop.close()
+
+
 def run() -> None:
     """Run the shared server loop without changing the process-wide policy."""
     logger = logging.getLogger(__name__)
     loop_name = os.environ.get("VULQUANTAFS_EVENT_LOOP", "asyncio").strip().lower()
     # One Ctrl+C is always enough. While the servers run, uvicorn turns
-    # the signal into a graceful stop (see LoggedServer); before they
-    # run it aborts the start-up, and after uvicorn has handed the
-    # signal handling back, the handler above keeps an impatient extra
-    # Ctrl+C from cutting the cleanup short.
+    # the signal into a graceful stop (see LoggedServer) and re-delivers
+    # it once the handlers are back; before the servers run the handler
+    # below aborts the start-up, and afterwards it keeps an impatient
+    # extra Ctrl+C from cutting the cleanup short.
     original_sigint = signal.signal(signal.SIGINT, _handle_sigint)
     try:
         if loop_name == "uvloop":
@@ -536,13 +574,13 @@ def run() -> None:
                 logger.warning("uvloop is unavailable; falling back to asyncio")
             else:
                 logger.info("Using uvloop event loop (explicitly enabled)")
-                uvloop.run(main())
+                _run_loop(uvloop.new_event_loop(), main())
                 return
         elif loop_name != "asyncio":
             raise SystemExit("VULQUANTAFS_EVENT_LOOP must be 'asyncio' or 'uvloop'")
 
         logger.info("Using asyncio event loop")
-        asyncio.run(main())
+        _run_loop(asyncio.new_event_loop(), main())
     except KeyboardInterrupt:
         # Ctrl+C while the servers were still starting (once they run,
         # uvicorn turns the signal into a graceful stop and ``main``
