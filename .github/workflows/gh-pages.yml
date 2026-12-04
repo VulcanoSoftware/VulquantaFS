@@ -9,6 +9,10 @@ name: Deploy site to GitHub Pages
 # site, so every run assembles production plus all previews that should exist
 # now (see .github/scripts/pages_preview.py). pages-preview.yml starts a run
 # when a branch or pull request changes.
+#
+# A run on a preview/** branch deploys too (the github-pages environment has to
+# allow those branches), which makes previews work before the default branch
+# has this workflow. Production is always built from the default branch.
 
 on:
   push:
@@ -26,8 +30,10 @@ concurrency:
 
 jobs:
   plan:
-    # Only the default branch may publish the site.
-    if: github.ref_name == github.event.repository.default_branch
+    # Only the default branch and preview/** branches may publish the site.
+    if: >-
+      github.ref_name == github.event.repository.default_branch ||
+      startsWith(github.ref_name, 'preview/')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -50,6 +56,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          # Whatever branch the run is on, production is the default branch.
+          ref: ${{ github.event.repository.default_branch }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -198,6 +207,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           PREVIEWS: ${{ needs.plan.outputs.previews }}
+
+      # Branches that still carry the older preview workflow overlay their
+      # preview on this copy of the site; without it they would drop ours.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pages-site-state
+          path: ./site
+          include-hidden-files: true
+          retention-days: 90
+          overwrite: true
 
       - uses: actions/upload-pages-artifact@v4
         with:

@@ -162,7 +162,7 @@ it, coverage uploads are skipped on branches where they are not required
 
 Every open pull request of the repository gets a preview of the web frontend and the documentation at `https://<owner>.github.io/<repo>/pr-preview/<pr number>/` (`…/docs/` for the documentation). A branch without a pull request is previewed at `pr-preview/branch-<name>/`. Previews are rebuilt on every commit and disappear when the pull request closes. A comment on the pull request reports success or failure; if a build fails, the previous commit's preview stays online. Pull requests from forks get no preview.
 
-`pages-preview.yml` only starts `gh-pages.yml` on the default branch, which assembles production and all previews into one deployment. This therefore works once both files are on the default branch. A branch that predates this feature needs the default branch merged into it before it can be previewed.
+`pages-preview.yml` starts `gh-pages.yml`, which assembles production (always built from the default branch) and all previews into one deployment. A branch named `preview/…` deploys from itself, so it is previewed even before the default branch has these files; the `github-pages` environment (*Settings → Environments*) must allow `preview/**` for that. Other branches are deployed from the default branch and are previewed once these files are there. Anyone who can push a `preview/…` branch can change what that deployment publishes. A branch that predates this feature needs the default branch merged into it before it can be previewed.
 
 Previews share the origin of the production site, so only give push access to people you trust with it.
 

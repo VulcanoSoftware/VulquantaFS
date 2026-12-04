@@ -82,7 +82,8 @@ def plan_previews(
 
 
 def trusted_artifacts(artifacts: List[dict], default_branch: str) -> List[dict]:
-    """Only artifacts made by this repository's runs on the default branch.
+    """Only artifacts made by this repository's runs on the default branch or
+    on a preview/ branch.
 
     A fork's pull request can upload an artifact of any name; it must never
     end up on the site.
@@ -90,9 +91,10 @@ def trusted_artifacts(artifacts: List[dict], default_branch: str) -> List[dict]:
 
     def trusted(artifact: dict) -> bool:
         run = artifact.get("workflow_run") or {}
+        branch = run.get("head_branch") or ""
         return (
             not artifact.get("expired")
-            and run.get("head_branch") == default_branch
+            and (branch == default_branch or branch.startswith("preview/"))
             and run.get("repository_id") is not None
             and run.get("repository_id") == run.get("head_repository_id")
         )

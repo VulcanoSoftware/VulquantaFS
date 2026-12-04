@@ -80,19 +80,22 @@ def test_branch_ids_are_safe_and_distinct():
         assert "/" not in ident
 
 
-def test_only_artifacts_of_default_branch_runs_are_trusted():
+def test_only_artifacts_of_default_and_preview_branch_runs_are_trusted():
     good = artifact("good")
+    preview = artifact("preview", head_branch="preview/x")
     found = pages.trusted_artifacts(
         [
             good,
+            preview,
             artifact("fork", head_repository_id=2),
+            artifact("fork preview", head_branch="preview/x", head_repository_id=2),
             artifact("branch", head_branch="feature"),
             {**artifact("old"), "expired": True},
             {**artifact("no run"), "workflow_run": None},
         ],
         "master",
     )
-    assert found == [good]
+    assert found == [good, preview]
 
 
 def test_the_exact_build_wins_else_the_newest_older_one():
