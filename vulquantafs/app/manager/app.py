@@ -15,6 +15,8 @@ from vulquantafs.core.local_cache import LocalCache
 from vulquantafs.core.replication import ReplicationQueue
 from vulquantafs.tasks import task_store
 
+from .outage import create_outage_app
+
 logger = logging.getLogger(__name__)
 
 
@@ -212,5 +214,8 @@ def create_manager_app(
 
         asyncio.get_running_loop().create_task(run())
         return {"task_id": task_id}
+
+    outage_app = create_outage_app()
+    app.mount("/outage", outage_app)
 
     return app

@@ -150,7 +150,9 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         self._breaker: Optional[StoreCircuitBreaker] = None
         if repo is None:
             raw = gh.get_repo(config.repo, lazy=True)
-            self._breaker = StoreCircuitBreaker(probe_github_branch(raw, config.commit))
+            self._breaker = StoreCircuitBreaker(
+                probe_github_branch(raw, config.commit), service="github"
+            )
             repo = cast(Repository, FailFastRepository(raw, self._breaker))
 
         self._timestamps = DirTimestampStore(

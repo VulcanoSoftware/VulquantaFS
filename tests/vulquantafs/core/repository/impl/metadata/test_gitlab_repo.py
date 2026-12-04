@@ -409,3 +409,31 @@ class TestSession:
 
         assert session.closed
         await repo.close()
+
+
+class TestSimulatedOutage:
+    """The manager's /outage switch for gitlab refuses every request
+    before it is sent, with the error a real outage produces."""
+
+    @pytest.fixture(autouse=True)
+    def clean_switch(self):
+        from vulquantafs.utils.outage import outage_switch
+
+        outage_switch().set_down("gitlab", False)
+        yield
+        outage_switch().set_down("gitlab", False)
+
+    async def test_a_flipped_service_refuses_the_request_without_sending(self):
+        from vulquantafs.core.repository.impl.metadata.breaker import (
+            StoreUnreachable,
+        )
+        from vulquantafs.utils.outage import outage_switch
+
+        session = FakeGitlabSession(lambda m, u, j: (200, "{}"))
+        repo = repository(session)
+        outage_switch().set_down("gitlab", True)
+
+        with pytest.raises(StoreUnreachable, match="simulated outage"):
+            await repo.get()
+
+        assert session.requests == []

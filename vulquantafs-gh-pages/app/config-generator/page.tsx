@@ -910,10 +910,13 @@ export default function ConfigGenerator() {
             acc[user.username] = {
               password: user.password,
               ...(user.readonly ? { readonly: true } : {}),
+              ...(user.admin ? { admin: true } : {}),
             };
           }
           return acc;
-        }, {} as { [key: string]: { password: string; readonly?: boolean } }),
+        }, {} as {
+          [key: string]: { password: string; readonly?: boolean; admin?: boolean };
+        }),
         jwt: config.vulquantafs.jwt,
         server: config.vulquantafs.server,
         ...(() => {
@@ -1042,7 +1045,7 @@ export default function ConfigGenerator() {
   const addUser = () => {
     const newUsers = [
       ...config.vulquantafs.users,
-      { username: "", password: "", readonly: false },
+      { username: "", password: "", readonly: false, admin: false },
     ];
     updateConfig("vulquantafs.users", newUsers);
   };
@@ -1584,6 +1587,7 @@ export default function ConfigGenerator() {
                     username={user.username}
                     password={user.password}
                     readonly={user.readonly}
+                    admin={user.admin}
                     onUsernameChange={(username) =>
                       updateUser(index, "username", username)
                     }
@@ -1593,6 +1597,7 @@ export default function ConfigGenerator() {
                     onReadonlyChange={(readonly) =>
                       updateUser(index, "readonly", readonly)
                     }
+                    onAdminChange={(admin) => updateUser(index, "admin", admin)}
                     onDelete={index > 0 ? () => removeUser(index) : undefined}
                     canDelete={index > 0}
                   />

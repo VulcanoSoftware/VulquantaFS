@@ -84,7 +84,9 @@ class GithubDocumentMetadataRepository(IMetaDataRepository):
         raw = apply_github_proxy(
             Github(config.access_token, retry=GithubRetry(total=1)), proxy
         ).get_repo(config.repo, lazy=True)
-        self._breaker = StoreCircuitBreaker(probe_github_branch(raw, config.commit))
+        self._breaker = StoreCircuitBreaker(
+            probe_github_branch(raw, config.commit), service="github"
+        )
         self._repo: Any = FailFastRepository(raw, self._breaker)
         # Whether the document exists in the repo; ``None`` until the first
         # successful read or write answered the question.

@@ -48,6 +48,7 @@ from vulquantafs.reqres import (
     aclose_content,
 )
 from vulquantafs.utils.message_cache import channel_cache
+from vulquantafs.utils.outage import check_outage
 from vulquantafs.utils.watchdog import stall_tolerant_timeout
 
 from .client import DiscordBotAPI, SentMessage, is_transient
@@ -150,6 +151,9 @@ class DiscordStore(IStore):
 
     async def _retry(self, what: str, action):
         """Run ``action()`` again on transient failures, with backoff."""
+        # Every store operation enters here, so a simulated outage
+        # refuses them all before the first attempt is made.
+        check_outage("discord")
         last: Optional[Exception] = None
         for attempt in range(1, self._max_retries + 1):
             try:

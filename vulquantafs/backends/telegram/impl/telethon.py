@@ -57,6 +57,7 @@ from vulquantafs.reqres import (
 from vulquantafs.utils.chunk_cache import chunk_cache
 from vulquantafs.utils.message_cache import channel_cache
 from vulquantafs.utils.others import exclude_none
+from vulquantafs.utils.outage import check_outage
 from vulquantafs.utils.proxy import telethon_proxy
 
 logger = logging.getLogger(__name__)
@@ -177,6 +178,11 @@ class TelethonAPI(ITDLibClient):
     async def _connected_rpc(
         self, what: str, client: TelegramClient, action: Callable[[], Awaitable[T]]
     ) -> T:
+        # Every RPC of this API passes here, uploads and downloads
+        # included: a simulated outage refuses them before any sender
+        # state is touched.
+        check_outage("telegram")
+
         async def run() -> T:
             # Telethon stops auto-reconnecting after its retry budget.
             # A later queue attempt must be able to use the same session

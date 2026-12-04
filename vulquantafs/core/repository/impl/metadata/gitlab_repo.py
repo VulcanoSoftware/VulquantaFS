@@ -25,6 +25,7 @@ import aiohttp
 
 from vulquantafs.config import GitlabRepoConfig, ProxyConfig
 from vulquantafs.core.model import TGFSMetadata
+from vulquantafs.core.repository.impl.metadata.breaker import StoreUnreachable
 from vulquantafs.core.repository.impl.metadata.gitlab_throttle import gate_for
 from vulquantafs.core.repository.interface import IMetaDataRepository
 from vulquantafs.crypto.metadata_blob import (
@@ -33,6 +34,7 @@ from vulquantafs.crypto.metadata_blob import (
     is_encrypted_metadata_blob,
 )
 from vulquantafs.errors import MetadataNotInitialized, NoStoredMetadata, TechnicalError
+from vulquantafs.utils.outage import outage_switch
 from vulquantafs.utils.proxy import aiohttp_connector, aiohttp_request_proxy
 
 logger = logging.getLogger(__name__)
@@ -115,6 +117,8 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
         self, method: str, url: str, *, json_body: Optional[dict] = None
     ) -> Optional[dict]:
         """One API call; ``None`` for a 404, the parsed body otherwise."""
+        if outage_switch().is_down("gitlab"):
+            raise StoreUnreachable("gitlab is unreachable (simulated outage)")
         session = await self._ensure_session()
         ticket = await self._gate.acquire_async()
         answered = False

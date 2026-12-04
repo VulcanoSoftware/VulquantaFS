@@ -75,6 +75,7 @@ vulquantafs:
     admin:
       password: "SuperSecretPassword123"
       readonly: false
+      admin: true
     guest:
       password: "GuestPassword123"
       readonly: true
@@ -199,6 +200,7 @@ Main application parameters:
 - **`users`** and **`server`** are required keys (like `jwt`); `users` may be an empty mapping.
 - **`users`**: User accounts for WebDAV and SFTP authentication.
   - `readonly: true`: Users can list and download, but upload/delete operations return permission denied.
+  - `admin: true`: The user may simulate outages through `/outage` (see [Management API](./management-api.md)).
   - When `users` is empty, every login is served as a read-only `anonymous` user. SFTP needs no credentials then; HTTP/WebDAV still requires an `Authorization` header, but accepts any credentials in it.
 - **`jwt`** *(required)*: Bearer-token settings used by the Manager API and WebDAV clients that log in via `POST /login` (see [Management API](./management-api.md)). This section has no default; the config loader refuses to start without it.
   - `secret` *(string)*: Secret used to sign the tokens. Use a long random string.

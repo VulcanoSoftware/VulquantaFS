@@ -1427,7 +1427,7 @@ class GitlabTreeRepoMetadataRepository(GithubRepoMetadataRepository):
         # GitLab was unwell. A deadline answer or a dead connection trips
         # the breaker; a background probe alone waits until GitLab answers
         # again, and the heal worker catches this store up afterwards.
-        self._gitlab_breaker = StoreCircuitBreaker(raw.probe)
+        self._gitlab_breaker = StoreCircuitBreaker(raw.probe, service="gitlab")
         self._gitlab = cast(Any, FailFastRepository(raw, self._gitlab_breaker))
         self._document_path = config.file_path
         # Set once the document is confirmed gone (or never existed), so

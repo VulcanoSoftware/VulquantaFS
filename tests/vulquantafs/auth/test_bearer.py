@@ -31,6 +31,7 @@ class TestBearerAuth:
         mock_user = mocker.Mock()
         mock_user.password = "correctpass"
         mock_user.readonly = False
+        mock_user.admin = False
 
         mock_config = mocker.Mock()
         mock_config.vulquantafs.users = {"testuser": mock_user}
@@ -50,6 +51,7 @@ class TestBearerAuth:
         mock_user = mocker.Mock()
         mock_user.password = "correctpass"
         mock_user.readonly = False
+        mock_user.admin = False
 
         mock_config = mocker.Mock()
         mock_config.vulquantafs.users = {"testuser": mock_user}
@@ -73,6 +75,7 @@ class TestBearerAuth:
         mock_user = mocker.Mock()
         mock_user.password = "correctpass"
         mock_user.readonly = False
+        mock_user.admin = False
 
         mock_config = mocker.Mock()
         mock_config.vulquantafs.users = {"testuser": mock_user}
@@ -94,6 +97,7 @@ class TestBearerAuth:
         mock_user = mocker.Mock()
         mock_user.password = "correctpass"
         mock_user.readonly = False
+        mock_user.admin = False
 
         mock_config = mocker.Mock()
         mock_config.vulquantafs.users = {"testuser": mock_user}
@@ -115,6 +119,7 @@ class TestBearerAuth:
         mock_user = mocker.Mock()
         mock_user.password = "correctpass"
         mock_user.readonly = True
+        mock_user.admin = False
 
         mock_config = mocker.Mock()
         mock_config.vulquantafs.users = {"readonly_user": mock_user}
@@ -139,7 +144,10 @@ class TestBearerAuth:
 
         # Create a valid admin token
         payload = JWTPayload(
-            username="admin", exp=int(time.time()) + 3600, readonly=False
+            username="admin",
+            exp=int(time.time()) + 3600,
+            readonly=False,
+            admin=True,
         )
         token = jwt.encode(dict(payload), key="test_secret", algorithm="HS256")
 
@@ -156,7 +164,10 @@ class TestBearerAuth:
 
         # Create a valid readonly token
         payload = JWTPayload(
-            username="readonly", exp=int(time.time()) + 3600, readonly=True
+            username="readonly",
+            exp=int(time.time()) + 3600,
+            readonly=True,
+            admin=False,
         )
         token = jwt.encode(dict(payload), key="test_secret", algorithm="HS256")
 
@@ -187,6 +198,7 @@ class TestBearerAuth:
             username="admin",
             exp=int(time.time()) - 3600,  # Expired 1 hour ago
             readonly=False,
+            admin=True,
         )
         token = jwt.encode(dict(payload), key="test_secret", algorithm="HS256")
 

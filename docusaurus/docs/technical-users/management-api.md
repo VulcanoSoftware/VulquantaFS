@@ -140,6 +140,24 @@ Returns a single task; `404` when unknown.
 #### `DELETE /api/tasks/{task_id}`
 Deletes a task record; `404` when unknown.
 
+---
+
+### 4. Outage Simulation (`/outage`)
+
+Admin-only endpoints that simulate a downtime of one of the backing services (`telegram`, `discord`, `github`, `gitlab`). While a service is switched off, its calls are refused with the errors a real outage produces, so the existing failover, replication and heal logic takes over; everything catches up once the outage is lifted. The switches are process-wide and start cleared on every restart. Every route answers `403 Forbidden` for users without the `admin` flag (see [Configuration](./configuration.md)) and `401` without credentials.
+
+#### `GET /outage/status`
+Returns the switch states, e.g. `{"telegram": false, "discord": true, "github": false, "gitlab": false}`.
+
+#### `POST /outage/{service}`
+Takes the service down (`404` for an unknown service).
+
+#### `DELETE /outage/{service}`
+Lifts the simulated outage again.
+
+#### `GET /outage`
+A small HTML page, authenticated the same way, with one toggle button per service.
+
 ## Health Monitoring
 
 `/api/stores` and `/api/filesystems` report the configuration (plus the circuit-breaker flag above); they do not contact Telegram or Discord. A probe on them only shows that the HTTP server is up. Like every request they need an `Authorization` header, so a bare `curl -f` answers `401`:
