@@ -31,9 +31,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, AsyncGenerator, Awaitable, Callable, Deque, Dict, List
+from typing import Any, AsyncGenerator, Awaitable, Callable, Deque, Dict, List, Optional
 
 from vulquantafs.errors import TechnicalError
 from vulquantafs.reqres import (
@@ -50,6 +51,33 @@ logger = logging.getLogger(__name__)
 # those extra buffers small on live streams as well as bounding the branch.
 LIVE_FEED_CHUNK_BYTES = 64 * 1024
 
+# How often the supervisor below re-checks a primary that stopped making
+# progress.
+PRIMARY_STALL_POLL_SECONDS = 0.5
+
+# When the stream is fully handed out and every mirror finished, a mirror
+# copy can carry the upload alone; the primary only has to confirm or fail.
+# Waiting for that confirm-or-fail costs the client the whole part bound of
+# the silent store -- an SFTP CLOSE that stays unanswered for 15 s or more
+# outlives FileZilla's 20 s inactivity timeout and kills the transfer even
+# though the data is already safe on the mirror. This is the extra window a
+# silent-but-alive primary gets after the mirrors are done before the tee
+# completes without it (the acting-store path then records the mirror copy
+# and the breaker skips the primary for a while).
+PRIMARY_DONE_GRACE_SECONDS = 5.0
+
+# While the stream is still open, a primary whose branch is full and that
+# has not consumed anything for this long is stalling the shared source:
+# the producer sits in ``feed`` unable to hand out another byte, so the
+# mirrors starve with it. Detaching the branch lets the mirrors carry the
+# rest of the stream live instead of freezing every write acknowledgement
+# until the store's own RPC bound expires. A primary that is merely slow
+# still consumes within this window; one that is truly stuck was going to
+# be abandoned by the client's own inactivity timeout anyway. A pause on
+# the client's side keeps the producer out of ``feed`` altogether, so it
+# never trips this.
+PRIMARY_STALLED_GRACE_SECONDS = 10.0
+
 
 class TeeBranch:
     """A bounded byte queue between the source and one store."""
@@ -63,10 +91,25 @@ class TeeBranch:
         self._detached = False
         self._changed = asyncio.Condition()
         self.has_alternative = False
+        # When this branch last gained or lost bytes: a consumer that
+        # keeps taking chunks keeps this fresh, a stalled one lets it age.
+        self._last_movement = time.monotonic()
+        # True while the producer sits in ``feed`` waiting for room: the
+        # shared source is blocked on this branch and nobody else makes
+        # progress until it drains.
+        self._producer_waiting = False
 
     @property
     def buffered(self) -> int:
         return self._buffered
+
+    @property
+    def stalled_for(self) -> float:
+        return time.monotonic() - self._last_movement
+
+    @property
+    def producer_waiting(self) -> bool:
+        return self._producer_waiting
 
     @property
     def detached(self) -> bool:
@@ -81,16 +124,21 @@ class TeeBranch:
         if not data or self._detached:
             return
         async with self._changed:
-            while (
-                self._buffered
-                and self._buffered + len(data) > self._capacity
-                and not self._detached
-            ):
-                await self._changed.wait()
+            try:
+                while (
+                    self._buffered
+                    and self._buffered + len(data) > self._capacity
+                    and not self._detached
+                ):
+                    self._producer_waiting = True
+                    await self._changed.wait()
+            finally:
+                self._producer_waiting = False
             if self._detached:
                 return
             self._chunks.append(data)
             self._buffered += len(data)
+            self._last_movement = time.monotonic()
             self._changed.notify_all()
 
     async def finish(self) -> None:
@@ -120,6 +168,7 @@ class TeeBranch:
                     return
                 data = self._chunks.popleft()
                 self._buffered -= len(data)
+                self._last_movement = time.monotonic()
                 self._changed.notify_all()
             yield data
 
@@ -285,6 +334,60 @@ class TeeUpload:
         consumers = asyncio.gather(
             primary_task, *self._tasks.values(), return_exceptions=True
         )
+
+        async def supervise() -> None:
+            """Cut a primary that stopped making progress, so its silence
+            costs the client neither the stream nor the whole part bound.
+
+            Two ways a primary holds an upload hostage: still open, it
+            stops consuming a full branch and starves the mirrors with it
+            (the producer cannot hand out another byte); fully handed out,
+            it sits on the last confirm-or-fail while the mirrors already
+            hold every byte. Either way the mirrors can finish the stream
+            without it -- detach it, cancel it, and let the acting-store
+            path take over.
+            """
+            deadline: Optional[float] = None
+            while not primary_task.done():
+                await asyncio.sleep(PRIMARY_STALL_POLL_SECONDS)
+                if primary_task.done() or primary_branch.detached:
+                    return
+                if not self._tasks:
+                    # Without mirrors there is nobody to carry the stream;
+                    # the store's own bounds apply.
+                    return
+                if source_finished and all(t.done() for t in self._tasks.values()):
+                    now = time.monotonic()
+                    if deadline is None:
+                        deadline = now + PRIMARY_DONE_GRACE_SECONDS
+                    elif now >= deadline:
+                        logger.info(
+                            "Primary store %s stayed silent after the stream and "
+                            "every mirror finished; completing on the mirror store",
+                            primary_branch.key,
+                        )
+                        break
+                elif (
+                    not source_finished
+                    and primary_branch.producer_waiting
+                    and primary_branch.stalled_for >= PRIMARY_STALLED_GRACE_SECONDS
+                ):
+                    logger.info(
+                        "Primary store %s stopped consuming the upload stream; "
+                        "the mirror stores carry on without it",
+                        primary_branch.key,
+                    )
+                    break
+                else:
+                    deadline = None
+            await primary_branch.detach()
+            primary_task.cancel()
+
+        supervisor = (
+            asyncio.create_task(supervise())
+            if upload_primary is not None and self._tasks
+            else None
+        )
         in_flight: set[asyncio.Future[Any]] = {producer, consumers}
         try:
             done, _ = await asyncio.wait(in_flight, return_when=asyncio.FIRST_COMPLETED)
@@ -306,6 +409,8 @@ class TeeUpload:
                 total,
             )
         finally:
+            if supervisor is not None:
+                supervisor.cancel()
             producer.cancel()
             consumers.cancel()
             await asyncio.gather(producer, consumers, return_exceptions=True)

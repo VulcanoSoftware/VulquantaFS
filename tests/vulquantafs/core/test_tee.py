@@ -621,6 +621,65 @@ class TestWritePath:
         assert (await stack.version("a.bin")).store == dc.key
         assert await stack.read("a.bin") == DATA
 
+    async def test_a_silent_primary_does_not_hold_the_finished_stream_hostage(
+        self, mocker
+    ):
+        """A primary that consumed the stream and then went silent must not
+        keep the CLOSE answer waiting for its whole RPC bound: the mirror
+        already holds every byte, so the tee completes on it after a short
+        grace instead. Waiting the full bound is how an outage pushed an
+        SFTP CLOSE past FileZilla's 20 s inactivity timeout."""
+        mocker.patch("vulquantafs.core.tee.PRIMARY_DONE_GRACE_SECONDS", 0.5)
+        mocker.patch("vulquantafs.core.tee.PRIMARY_STALL_POLL_SECONDS", 0.05)
+        tg, dc = telegram_like(), discord_like()
+        stack = await Stack(tg, dc).init()
+        silent = asyncio.Event()
+        original = tg.upload
+
+        async def upload_and_go_silent(msg):
+            await original(msg)  # the stream is consumed, the confirm never comes
+            await silent.wait()
+
+        mocker.patch.object(tg, "upload", side_effect=upload_and_go_silent)
+
+        await asyncio.wait_for(stack.put("a.bin", DATA), 5)
+        assert stack.mirror_group.primary_dead()
+
+        silent.set()
+        version = await stack.version("a.bin")
+        assert version.store == dc.key
+        assert not version.has_copy_in("tg:1")
+        assert b"".join(dc.document_of(mid) for mid in version.message_ids) == DATA
+
+    async def test_a_primary_that_stops_consuming_starves_the_mirrors_no_longer(
+        self, mocker
+    ):
+        """A primary that goes silent mid-stream blocks the shared source
+        once its branch is full, so the mirrors starve with it and the
+        client's write acknowledgements freeze. Detaching it lets the
+        mirrors carry the rest of the stream live."""
+        mocker.patch("vulquantafs.core.tee.PRIMARY_STALLED_GRACE_SECONDS", 0.5)
+        mocker.patch("vulquantafs.core.tee.PRIMARY_STALL_POLL_SECONDS", 0.05)
+        tg, dc = telegram_like(), discord_like()
+        stack = await Stack(tg, dc).init()
+        silent = asyncio.Event()
+
+        async def consume_and_stall(msg):
+            await msg.open()
+            await msg.read(64)
+            await silent.wait()
+
+        mocker.patch.object(tg, "upload", side_effect=consume_and_stall)
+
+        await asyncio.wait_for(stack.put("a.bin", DATA), 5)
+        assert stack.mirror_group.primary_dead()
+
+        silent.set()
+        version = await stack.version("a.bin")
+        assert version.store == dc.key
+        assert not any("a.bin" in m.name for m in tg.messages.values())
+        assert b"".join(dc.document_of(mid) for mid in version.message_ids) == DATA
+
     async def test_all_failed_stores_stop_without_waiting_for_the_client(self):
         tg, dc = telegram_like(), discord_like()
         stack = await Stack(tg, dc).init()
