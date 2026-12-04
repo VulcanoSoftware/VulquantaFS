@@ -127,6 +127,15 @@ filesystems:
     #       # Shared per GitLab host, independent of blob-fetch concurrency.
     #       # requests_per_second: 4
 
+# Optional outbound proxy per platform; see the configuration reference.
+# network:
+#   kill_switch: true   # refuse to start when a proxy does not work
+#   backends:
+#     telegram: socks5://user:password@127.0.0.1:1080
+#     discord: socks5h://127.0.0.1:1080
+#     github: http://127.0.0.1:8080
+#     gitlab: http://127.0.0.1:8080
+
 vulquantafs:
   users:
   jwt:

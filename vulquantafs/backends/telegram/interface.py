@@ -5,7 +5,7 @@ from itertools import cycle
 from typing import Any, Awaitable, Optional, Sequence
 
 from vulquantafs.config import get_config
-from vulquantafs.errors import RpcTimeoutError
+from vulquantafs.errors import RpcSlotTimeoutError, RpcTimeoutError
 from vulquantafs.reqres import (
     DeleteMessagesReq,
     DownloadFileReq,
@@ -28,6 +28,9 @@ from vulquantafs.reqres import (
     SendMessageResp,
     SendTextReq,
 )
+from vulquantafs.utils.limits import rpc_slots
+from vulquantafs.utils.outage import gate
+from vulquantafs.utils.stall import stall_tolerant_wait
 
 
 def bounded_part(what: str, action: Awaitable):
@@ -47,13 +50,21 @@ def bounded_part(what: str, action: Awaitable):
 
     async def run() -> Any:
         try:
-            return await asyncio.wait_for(action, float(timeout))
+            return await stall_tolerant_wait(action, float(timeout))
         except asyncio.TimeoutError as ex:
             raise RpcTimeoutError(
                 f"Telegram did not answer {what} within {timeout}s"
             ) from ex
 
     return run()
+
+
+def _discard(action: Awaitable) -> None:
+    """Dispose of an awaitable that will never be awaited."""
+    if asyncio.iscoroutine(action):
+        action.close()
+    elif isinstance(action, asyncio.Future):
+        action.cancel()
 
 
 class ITDLibClient(metaclass=ABCMeta):
@@ -73,16 +84,49 @@ class ITDLibClient(metaclass=ABCMeta):
         other store failure, and which the retry loops give up on
         immediately: a silent store has nothing to negotiate.
         ``0`` switches the bound off.
+
+        Every bounded call also takes one of the ``MAX_INFLIGHT_RPCS``
+        slots; the time spent waiting for it is bounded separately, so a
+        queued call is never mistaken for one the network swallowed.
         """
-        timeout = get_config().vulquantafs.transfer.rpc_timeout_s
-        if timeout <= 0:
-            return await action
+        slots = rpc_slots.get()
         try:
-            return await asyncio.wait_for(action, float(timeout))
-        except asyncio.TimeoutError as ex:
-            raise RpcTimeoutError(
-                f"Telegram did not answer {what} within {timeout}s"
-            ) from ex
+            timeout = get_config().vulquantafs.transfer.rpc_timeout_s
+            if timeout > 0:
+                await asyncio.wait_for(slots.acquire(), float(timeout))
+            else:
+                await slots.acquire()
+        except BaseException as ex:
+            _discard(action)
+            if isinstance(ex, asyncio.TimeoutError):
+                raise RpcSlotTimeoutError(
+                    f"No free Telegram RPC slot for {what} within {timeout}s"
+                ) from ex
+            raise
+
+        async def call() -> Any:
+            # Inside the bound, so a simulated silence runs into it.
+            try:
+                await gate("telegram", what)
+            except BaseException:
+                _discard(action)
+                raise
+            return await action
+
+        try:
+            if timeout <= 0:
+                return await call()
+            try:
+                return await asyncio.wait_for(call(), float(timeout))
+            except asyncio.TimeoutError as ex:
+                raise RpcTimeoutError(
+                    f"Telegram did not answer {what} within {timeout}s"
+                ) from ex
+        finally:
+            slots.release()
+
+    async def close(self) -> None:
+        """Disconnect this session."""
 
     @abstractmethod
     async def get_messages(self, req: GetMessagesReq) -> GetMessagesResp:
@@ -176,3 +220,13 @@ class TDLibApi:
     @property
     def next_bot(self) -> ITDLibClient:
         return next(self.__bots_cycle)
+
+    async def close(self) -> None:
+        """Disconnect every logged-in session."""
+        apis = [*self.bots, *([self.account] if self.account else [])]
+        results = await asyncio.gather(
+            *(api.close() for api in apis), return_exceptions=True
+        )
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result

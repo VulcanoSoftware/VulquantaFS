@@ -64,6 +64,12 @@ filesystems:
       window_ms: 300        # how long a coalesced push groups pushes before it writes
       parallel_stores: true # write the metadata stores at the same time
 
+network:                      # optional, leave out to connect directly
+  kill_switch: true
+  backends:
+    telegram: "socks5://user:pass@proxy.example:1080"
+    github: "http://proxy.example:8080"
+
 vulquantafs:
   users:
     admin:
@@ -145,14 +151,34 @@ The `telegram` block can be left out for a Discord-only setup (no store may then
 
 ---
 
-### 2. `stores` Section
+### 2. `network` Section
+Optional outbound proxy per platform, plus a kill switch. Without this section every platform is reached directly.
+
+- **`backends.<platform>`** *(optional)*: `telegram`, `discord`, `github` or `gitlab`. The value is a proxy url, as a string or as `{url: ...}`:
+  - `socks5://user:pass@host:1080`, or `socks5h://host:1080` to resolve host names at the proxy
+  - `socks4://host:1080`
+  - `http://user:pass@host:8080`
+  - `https://host:8080` (not for `telegram`: its libraries cannot talk TLS to a proxy)
+- **`kill_switch`** *(bool, default `false`)*: at start-up, open a real tunnel (including the proxy login) through the proxy of every platform the deployment uses, and refuse to start when one fails. It is a start-up check; it does not watch the proxies afterwards. A proxy that fails later makes the calls fail, never go direct.
+
+A platform with a proxy has **no direct fallback**, and the `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` environment variables do not override the configured proxy. Unknown keys are rejected, so a typo cannot silently turn into a direct connection.
+
+Percent encode special characters in the user name and password (`@` as `%40`, `:` as `%3A`, `#` as `%23`, `/` as `%2F`, `?` as `%3F`).
+
+**Docker:** inside a container `127.0.0.1` is the container itself. For a proxy on the Docker host use `host.docker.internal`, start the container with `--add-host=host.docker.internal:host-gateway`, and make the proxy listen on an address the container can reach (not only on the host's loopback). The config generator does the first two for you.
+
+At start-up the log shows each platform's route and the public address seen through each proxy (looked up at `ifconfig.me`, only through the proxy).
+
+---
+
+### 3. `stores` Section
 Defines logical store names mapped to channels:
 - `backend` *(telegram | discord)*: Backend driver name.
 - `channel` *(string)*: Channel ID (e.g. `-1001234567890` for Telegram or `123456789012345678` for Discord).
 
 ---
 
-### 3. `filesystems` Section
+### 4. `filesystems` Section
 Defines top-level virtual directories exposed via WebDAV/SFTP:
 - `primary` *(string)*: Name of primary store defined in `stores`.
 - `mirrors` *(list of strings)*: Names of mirror stores.
@@ -180,11 +206,12 @@ Defines top-level virtual directories exposed via WebDAV/SFTP:
 
 ---
 
-### 4. `vulquantafs` Section
+### 5. `vulquantafs` Section
 Main application parameters:
 - **`users`** and **`server`** are required keys (like `jwt`); `users` may be an empty mapping.
 - **`users`**: User accounts for WebDAV and SFTP authentication.
   - `readonly: true`: Users can list and download, but upload/delete operations return permission denied.
+  - `admin: true` *(default `false`)*: the user may use the [outage simulation](./management-api.md#outage-simulation). A read-only admin can look but not switch anything.
   - When `users` is empty, every login is served as a read-only `anonymous` user. SFTP needs no credentials then; HTTP/WebDAV still requires an `Authorization` header, but accepts any credentials in it.
 - **`jwt`** *(required)*: Bearer-token settings used by the Manager API, the Telegram Mini App and WebDAV clients that log in via `POST /login` (see [Management API](./management-api.md)). This section has no default; the config loader refuses to start without it.
   - `secret` *(string)*: Secret used to sign the tokens. Use a long random string.

@@ -50,6 +50,10 @@ class RpcTimeoutError(TechnicalError):
     """
 
 
+class RpcSlotTimeoutError(RpcTimeoutError):
+    """A call never started: every RPC slot stayed busy past the deadline."""
+
+
 class BusinessError(TechnicalError):
     def __init__(
         self,

@@ -37,8 +37,10 @@ from vulquantafs.reqres import (
     SendTextReq,
 )
 from vulquantafs.utils.chunk_cache import chunk_cache
+from vulquantafs.utils.lifecycle import interruptible_prompt
 from vulquantafs.utils.message_cache import channel_cache
 from vulquantafs.utils.others import exclude_none
+from vulquantafs.utils.proxy import pyrogram_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -391,6 +393,9 @@ class PyrogramAPI(ITDLibClient):
                 return channel.channel_id
             raise TechnicalError(f"Invalid channel id {channel_id}")
 
+    async def close(self) -> None:
+        await self._client.stop()
+
     async def _get_me(self) -> GetMeResp:
         me = await self._client.get_me()
         return GetMeResp(
@@ -442,14 +447,24 @@ async def login_as_account(config: Config) -> Client:
     session = Session(config.telegram.account.session_file)
     if sess := session.get():
         client = Client(
-            name="account", session_string=sess, api_id=api_id, api_hash=api_hash
+            name="account",
+            session_string=sess,
+            api_id=api_id,
+            api_hash=api_hash,
+            proxy=pyrogram_proxy(config.network.telegram),
         )
         await client.start()
     else:
         client = Client(
-            name="account", api_id=api_id, api_hash=api_hash, in_memory=True
+            name="account",
+            api_id=api_id,
+            api_hash=api_hash,
+            in_memory=True,
+            proxy=pyrogram_proxy(config.network.telegram),
         )
-        await client.start()
+        # Pyrogram prompts for the phone number and code itself.
+        with interruptible_prompt():
+            await client.start()
         session.save(await client.export_session_string())
 
     if (me := await client.get_me()) and isinstance(me, t.User) and me.username:
@@ -475,7 +490,11 @@ async def login_as_bots(config: Config) -> List[Client]:
 
         if sess := session.get():
             client = Client(
-                name=bot_id, session_string=sess, api_id=api_id, api_hash=api_hash
+                name=bot_id,
+                session_string=sess,
+                api_id=api_id,
+                api_hash=api_hash,
+                proxy=pyrogram_proxy(config.network.telegram),
             )
             await client.start()
         else:
@@ -485,6 +504,7 @@ async def login_as_bots(config: Config) -> List[Client]:
                 api_id=api_id,
                 api_hash=api_hash,
                 in_memory=True,
+                proxy=pyrogram_proxy(config.network.telegram),
             )
             await client.start()
             session.save_multibot(await client.export_session_string())

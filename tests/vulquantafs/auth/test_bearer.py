@@ -31,6 +31,7 @@ class TestBearerAuth:
         mock_user = mocker.Mock()
         mock_user.password = "correctpass"
         mock_user.readonly = False
+        mock_user.admin = False
 
         mock_config = mocker.Mock()
         mock_config.vulquantafs.users = {"testuser": mock_user}
@@ -50,6 +51,7 @@ class TestBearerAuth:
         mock_user = mocker.Mock()
         mock_user.password = "correctpass"
         mock_user.readonly = False
+        mock_user.admin = False
 
         mock_config = mocker.Mock()
         mock_config.vulquantafs.users = {"testuser": mock_user}
@@ -73,6 +75,7 @@ class TestBearerAuth:
         mock_user = mocker.Mock()
         mock_user.password = "correctpass"
         mock_user.readonly = False
+        mock_user.admin = False
 
         mock_config = mocker.Mock()
         mock_config.vulquantafs.users = {"testuser": mock_user}
@@ -94,6 +97,7 @@ class TestBearerAuth:
         mock_user = mocker.Mock()
         mock_user.password = "correctpass"
         mock_user.readonly = False
+        mock_user.admin = False
 
         mock_config = mocker.Mock()
         mock_config.vulquantafs.users = {"testuser": mock_user}
@@ -115,6 +119,7 @@ class TestBearerAuth:
         mock_user = mocker.Mock()
         mock_user.password = "correctpass"
         mock_user.readonly = True
+        mock_user.admin = False
 
         mock_config = mocker.Mock()
         mock_config.vulquantafs.users = {"readonly_user": mock_user}

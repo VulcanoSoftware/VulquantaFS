@@ -65,6 +65,15 @@ If a message chunk or store becomes unreachable (e.g. FloodWait rate limit or ne
 
 ---
 
+## A primary that stalls during a `sync: tee` upload
+
+With `sync: tee` the primary and the mirrors receive the upload at the same time. The server stops waiting for a primary that makes no progress, but only when a mirror can take over:
+
+- every mirror copy is stored and the primary has not confirmed for 5 s (10 s while it still has data to take), or
+- the primary takes no data for 10 s while a mirror is waiting for it.
+
+The upload then completes on the mirror, as after a primary failure. A primary whose mirrors all failed is never cut off. Time during which the whole process was frozen does not count, neither here nor for the 15 s Telegram part bound and the 12 s Discord live-part bound.
+
 ## Disaster Recovery / Promotion Runbook
 
 If a primary store channel is banned, deleted, or permanently lost, follow this step-by-step promotion runbook to swap a mirror store into the primary role:

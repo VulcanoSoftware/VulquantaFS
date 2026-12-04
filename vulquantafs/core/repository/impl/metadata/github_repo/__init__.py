@@ -15,7 +15,7 @@ from github.GitCommit import GitCommit
 from github.Repository import Repository
 from urllib3.util import Retry
 
-from vulquantafs.config import GithubRepoConfig, expand_path
+from vulquantafs.config import GithubRepoConfig, ProxyConfig, expand_path
 from vulquantafs.core.model import FileStat, TGFSDirectory, TGFSFileRef, TGFSMetadata
 from vulquantafs.core.repository.impl.metadata.breaker import (
     FailFastRepository,
@@ -38,6 +38,8 @@ from vulquantafs.crypto.path_names import (
     is_encrypted_path_name,
 )
 from vulquantafs.errors import MetadataNotInitialized, NoStoredMetadata, TechnicalError
+from vulquantafs.utils.outage import gate_github
+from vulquantafs.utils.proxy import apply_github_proxy
 
 from .dir_timestamps import DirTimestampStore, cache_file_name
 from .gh_directory import (
@@ -112,6 +114,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         blob_key: Optional[bytes] = None,
         legacy_blob_key: Optional[bytes] = None,
         repo: Optional[Repository] = None,
+        proxy: Optional[ProxyConfig] = None,
     ):
         super().__init__()
         self._stats_loads: dict[int, asyncio.Future[bool]] = {}
@@ -128,6 +131,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             per_page=GITHUB_PAGE_SIZE,
             retry=Retry(total=1, status=0, respect_retry_after_header=False),
         )
+        gate_github(apply_github_proxy(gh, proxy))
         # Injectable for a store that speaks the PyGithub surface without
         # being GitHub (the GitLab tree mirror); the default client talks
         # to GitHub itself. The lazy flag keeps the resolution request out

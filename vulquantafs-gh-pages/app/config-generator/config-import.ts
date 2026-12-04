@@ -41,6 +41,7 @@ import {
   newFilesystem,
   newMetadataEntry,
 } from "./types";
+import { NETWORK_PLATFORMS, NetworkConfig, defaultNetwork, proxyError, proxyFromUrl } from "./network";
 
 export interface ImportedConfig {
   config: ConfigData;
@@ -430,16 +431,17 @@ const readLegacyStoresAndFilesystems = (
 const readUsers = (raw: unknown, notes: Notes): UserConfig[] => {
   const users = Object.entries(asMapping(raw)).map(([username, value]) => {
     const data = asMapping(value);
-    notes.unknownKeys(`vulquantafs.users.${username}`, data, ["password", "readonly"]);
+    notes.unknownKeys(`vulquantafs.users.${username}`, data, ["password", "readonly", "admin"]);
     return {
       username,
       password: asString(data.password),
       readonly: asBoolean(data.readonly, false),
+      admin: asBoolean(data.admin, false),
     };
   });
   return users.length > 0
     ? users
-    : [{ username: "", password: "", readonly: false }];
+    : [{ username: "", password: "", readonly: false, admin: false }];
 };
 
 const readTransfer = (
@@ -556,6 +558,30 @@ const readDiscord = (
   };
 };
 
+// The optional "network" block; a proxy is a url or a mapping with one.
+const readNetwork = (raw: unknown, notes: Notes): NetworkConfig => {
+  const network = defaultNetwork();
+  if (raw === undefined || raw === null) return network;
+  const data = asMapping(raw);
+  notes.unknownKeys("network", data, ["kill_switch", "backends"]);
+  network.kill_switch = asBoolean(data.kill_switch, false);
+  const backends = asMapping(data.backends);
+  notes.unknownKeys("network.backends", backends, [...NETWORK_PLATFORMS]);
+  NETWORK_PLATFORMS.forEach((platform) => {
+    const entry = backends[platform];
+    const path = `network.backends.${platform}`;
+    if (isMapping(entry)) notes.unknownKeys(path, entry, ["url"]);
+    const url = asString(isMapping(entry) ? entry.url : entry).trim();
+    if (url === "") return;
+    const field = proxyFromUrl(platform, url);
+    network.proxies[platform] = field;
+    if (field.address.includes("://") || proxyError(platform, field)) {
+      notes.add(`${path} is not a proxy url the server accepts; check it`);
+    }
+  });
+  return network;
+};
+
 export const importConfig = (text: string): ImportedConfig => {
   const doc = yaml.load(text, { schema: yaml.FAILSAFE_SCHEMA });
   if (!isMapping(doc)) {
@@ -593,7 +619,9 @@ export const importConfig = (text: string): ImportedConfig => {
     "tgdcfs",
     "tgfs",
     "telegram",
+    "network",
   ]);
+  config.network = readNetwork(doc.network, notes);
 
   // Backend credentials: ``backends.telegram``, or top-level ``telegram``
   // in the tgfs layout.

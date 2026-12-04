@@ -1,8 +1,10 @@
 class User:
     readonly = True
 
-    def __init__(self, username: str):
+    def __init__(self, username: str, admin: bool = False):
         self.username = username
+        # May use the administrative endpoints (the outage simulation).
+        self.admin = admin
 
 
 class ReadonlyUser(User):

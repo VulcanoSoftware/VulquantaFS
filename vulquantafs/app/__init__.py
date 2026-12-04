@@ -16,6 +16,7 @@ from vulquantafs.core.local_cache import LocalCache
 from vulquantafs.core.replication import ReplicationQueue
 
 from .manager import create_manager_app
+from .outage_page import OUTAGE_PAGE
 from .webdav import METHODS, create_webdav_app
 
 READONLY_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PROPFIND"})
@@ -67,7 +68,10 @@ def create_app(
 
     @app.middleware("http")
     async def auth_middleware(request: Request, call_next: Callable[[Any], Any]) -> Any:
-        if request.method == "OPTIONS" or request.url.path == "/login":
+        public = request.url.path == "/login" or (
+            request.url.path == "/outage" and request.method == "GET"
+        )
+        if request.method == "OPTIONS" or public:
             return await call_next(request)
 
         auth_header = request.headers.get("Authorization")
@@ -88,6 +92,7 @@ def create_app(
             if request.method not in READONLY_METHODS and user.readonly:
                 # reject readonly users for non-readonly methods
                 return FORBIDDEN("You do not have permission to perform this action")
+            request.state.user = user
             return await call_next(request)
 
         except Exception as e:
@@ -103,6 +108,10 @@ def create_app(
             return {"token": login_bearer(body.username, body.password)}
         except Exception as e:
             return UNAUTHORIZED(str(e))
+
+    @app.get(path="/outage", include_in_schema=False)
+    async def outage_page() -> Response:
+        return Response(content=OUTAGE_PAGE, media_type="text/html")
 
     manager_app = cors(
         create_manager_app(clients, config, replication=replication, cache=cache)

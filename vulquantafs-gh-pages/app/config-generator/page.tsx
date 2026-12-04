@@ -37,10 +37,12 @@ import {
 import { FieldRow } from "./components/FieldRow";
 import { FilesystemField } from "./components/FilesystemField";
 import { FormSection } from "./components/FormSection";
+import { NetworkSection } from "./components/NetworkSection";
 import { LoadConfigButton } from "./components/LoadConfigButton";
 import { StoreField } from "./components/StoreField";
 import { UserField } from "./components/UserField";
 import { importConfig } from "./config-import";
+import { NetworkConfig, needsHostGateway, networkYaml } from "./network";
 import { redactSecrets } from "./redact";
 import {
   CACHE_DEFAULTS,
@@ -77,6 +79,7 @@ type ConfigUpdatePaths = {
   discord: DiscordConfig;
   stores: StoreConfig[];
   filesystems: FilesystemConfig[];
+  network: NetworkConfig;
   "vulquantafs.users": UserConfig[];
   "vulquantafs.jwt.secret": string;
   "vulquantafs.jwt.algorithm": string;
@@ -245,6 +248,8 @@ export default function ConfigGenerator() {
         newConfig.stores = value as StoreConfig[];
       } else if (path === "filesystems") {
         newConfig.filesystems = value as FilesystemConfig[];
+      } else if (path === "network") {
+        newConfig.network = value as NetworkConfig;
       } else if (path === "vulquantafs.users") {
         newConfig.vulquantafs.users = value as UserConfig[];
       } else if (path === "vulquantafs.jwt.secret") {
@@ -760,7 +765,9 @@ export default function ConfigGenerator() {
       })
     );
 
+    const network = networkYaml(config.network);
     const configForYaml = {
+      ...(network ? { network } : {}),
       backends: {
         ...(config.telegram.enabled && telegramUsed
           ? {
@@ -809,10 +816,11 @@ export default function ConfigGenerator() {
             acc[user.username] = {
               password: user.password,
               ...(user.readonly ? { readonly: true } : {}),
+              ...(user.admin ? { admin: true } : {}),
             };
           }
           return acc;
-        }, {} as { [key: string]: { password: string; readonly?: boolean } }),
+        }, {} as { [key: string]: { password: string; readonly?: boolean; admin?: boolean } }),
         jwt: config.vulquantafs.jwt,
         server: config.vulquantafs.server,
         ...(() => {
@@ -941,7 +949,7 @@ export default function ConfigGenerator() {
   const addUser = () => {
     const newUsers = [
       ...config.vulquantafs.users,
-      { username: "", password: "", readonly: false },
+      { username: "", password: "", readonly: false, admin: false },
     ];
     updateConfig("vulquantafs.users", newUsers);
   };
@@ -1379,6 +1387,13 @@ export default function ConfigGenerator() {
               )}
             </FormSection>
 
+            <FormSection title="Network (Optional)">
+              <NetworkSection
+                network={config.network}
+                onChange={(value) => updateConfig("network", value)}
+              />
+            </FormSection>
+
             <FormSection title="VulquantaFS">
               <Box>
                 <Typography variant="h6" sx={{ mb: 2 }}>
@@ -1390,6 +1405,7 @@ export default function ConfigGenerator() {
                     username={user.username}
                     password={user.password}
                     readonly={user.readonly}
+                    admin={user.admin}
                     onUsernameChange={(username) =>
                       updateUser(index, "username", username)
                     }
@@ -1398,6 +1414,9 @@ export default function ConfigGenerator() {
                     }
                     onReadonlyChange={(readonly) =>
                       updateUser(index, "readonly", readonly)
+                    }
+                    onAdminChange={(admin) =>
+                      updateUser(index, "admin", admin)
                     }
                     onDelete={index > 0 ? () => removeUser(index) : undefined}
                     canDelete={index > 0}
@@ -1469,9 +1488,9 @@ export default function ConfigGenerator() {
                 <code>
                   http://{config.vulquantafs.server.host}:{config.vulquantafs.server.port}
                 </code>{" "}
-                {"("}Used in the{" "}
-                <a href={`${PAGES_URL}/telegram-mini-app/`}>
-                  <u>Telegram Mini App</u>
+                {"("}see{" "}
+                <a href={`${PAGES_URL}/docs/users/connecting-clients/`}>
+                  <u>connecting clients</u>
                 </a>
                 {")"}.
               </Typography>
@@ -2260,6 +2279,7 @@ export default function ConfigGenerator() {
                   ? [config.vulquantafs.encryption.passphrase_env.trim()]
                   : []
               }
+              needsHostGateway={needsHostGateway(config.network)}
             />
           </Paper>
         </Box>

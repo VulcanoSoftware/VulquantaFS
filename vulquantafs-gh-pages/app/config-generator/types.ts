@@ -1,6 +1,7 @@
 // Shared shapes of the config generator's form state.
 
 import { EncryptionConfig } from "./components/EncryptionField";
+import { NetworkConfig, defaultNetwork } from "./network";
 
 export type Backend = "telegram" | "discord";
 
@@ -149,6 +150,7 @@ export interface UserConfig {
   username: string;
   password: string;
   readonly: boolean;
+  admin: boolean;
 }
 
 export interface SftpConfig {
@@ -241,6 +243,7 @@ export interface ConfigData {
   discord: DiscordConfig;
   stores: StoreConfig[];
   filesystems: FilesystemConfig[];
+  network: NetworkConfig;
   vulquantafs: {
     users: UserConfig[];
     jwt: {
@@ -304,12 +307,14 @@ export const defaultConfig = (): ConfigData => ({
   },
   stores: [{ name: "tg-main", backend: "telegram", channel: "" }],
   filesystems: [newFilesystem("default", "tg-main")],
+  network: defaultNetwork(),
   vulquantafs: {
     users: [
       {
         username: "user",
         password: "password",
         readonly: false,
+        admin: false,
       },
     ],
     jwt: {

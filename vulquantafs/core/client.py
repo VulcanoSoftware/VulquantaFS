@@ -11,6 +11,7 @@ from vulquantafs.config import (
     MetadataConfig,
     MetadataLayout,
     MetadataType,
+    ProxyConfig,
     StoreConfig,
     expand_path,
 )
@@ -222,7 +223,11 @@ class Client:
             )
         else:
             metadata_repo = cls._build_repo_metadata_repo(
-                metadata_cfg, path_name_key, metadata_blob_key, legacy_metadata_blob_key
+                metadata_cfg,
+                path_name_key,
+                metadata_blob_key,
+                legacy_metadata_blob_key,
+                proxy=cls._metadata_proxy(config, metadata_cfg),
             )
 
         write_back = filesystem.write_ack == "cache" and cache is not None
@@ -344,11 +349,17 @@ class Client:
         )
 
     @staticmethod
+    def _metadata_proxy(config: Config, cfg: MetadataConfig) -> Optional[ProxyConfig]:
+        platform = "github" if cfg.type == MetadataType.GITHUB_REPO else "gitlab"
+        return config.network.proxy_for(platform)
+
+    @staticmethod
     def _build_repo_metadata_repo(
         cfg: MetadataConfig,
         path_name_key: Optional[bytes],
         metadata_blob_key: Optional[bytes],
         legacy_blob_key: Optional[bytes] = None,
+        proxy: Optional[ProxyConfig] = None,
     ) -> IMetaDataRepository:
         """A git repository metadata store in its configured layout.
 
@@ -372,6 +383,7 @@ class Client:
                     cfg.github_repo,
                     blob_key=metadata_blob_key,
                     legacy_blob_key=legacy_blob_key,
+                    proxy=proxy,
                 )
             from vulquantafs.core.repository.impl.metadata.github_repo import (
                 GithubRepoMetadataRepository,
@@ -382,6 +394,7 @@ class Client:
                 name_key=path_name_key,
                 blob_key=metadata_blob_key,
                 legacy_blob_key=legacy_blob_key,
+                proxy=proxy,
             )
         if cfg.gitlab_repo is None:
             raise ValueError(
@@ -396,6 +409,7 @@ class Client:
                 cfg.gitlab_repo,
                 blob_key=metadata_blob_key,
                 legacy_blob_key=legacy_blob_key,
+                proxy=proxy,
             )
         from vulquantafs.core.repository.impl.metadata.gitlab_tree import (
             GitlabTreeRepoMetadataRepository,
@@ -406,6 +420,7 @@ class Client:
             name_key=path_name_key,
             blob_key=metadata_blob_key,
             legacy_blob_key=legacy_blob_key,
+            proxy=proxy,
         )
 
     @staticmethod
@@ -443,7 +458,11 @@ class Client:
                 )
             else:
                 repo = Client._build_repo_metadata_repo(
-                    cfg, path_name_key, metadata_blob_key, legacy_blob_key
+                    cfg,
+                    path_name_key,
+                    metadata_blob_key,
+                    legacy_blob_key,
+                    proxy=Client._metadata_proxy(config, cfg),
                 )
             stores.append(MetadataStore(key=cfg.key, repo=repo, primary=i == 0))
         return ReplicatedMetadataRepository(

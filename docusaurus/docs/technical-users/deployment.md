@@ -178,6 +178,22 @@ sudo systemctl enable --now vulquantafs
 
 ---
 
+## Stopping the Server
+
+`Ctrl+C` or `SIGTERM` (`docker stop`, `systemctl stop`) shuts down in order: open requests get 10 s, then file systems flush their metadata and every connection is closed, with a log line per step. A second `Ctrl+C` drops open connections, a third exits at once.
+
+Docker kills a container after 10 s by default, which can cut this short. Give it more time with `docker run --stop-timeout 90 …`, or in compose:
+
+```yaml
+services:
+  vulquantafs:
+    stop_grace_period: 90s
+```
+
+The server also limits itself to 32 concurrent SFTP sessions (further connections are refused), 8 streaming SFTP uploads at a time and 128 Telegram requests in flight. The upload limit is soft: a transfer that waits more than 15 s for a slot proceeds anyway, so that it can never deadlock.
+
+---
+
 ## TLS
 
 The HTTP server (WebDAV, Manager API, `/login`) has no TLS settings. Terminate TLS in a reverse proxy in front of port `1900` if clients connect over untrusted networks. SFTP is encrypted by SSH itself.

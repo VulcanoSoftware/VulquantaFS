@@ -3,6 +3,7 @@ upload stream while the primary uploads it, without a read-back."""
 
 import asyncio
 import os
+import time
 from dataclasses import dataclass, field
 from typing import List, cast
 
@@ -885,3 +886,84 @@ class TestHealThroughput:
 
     def client_of_stack_only(self) -> object:
         return type("C", (), {"name": "fs", "metadata_api": None})()
+
+
+class TestStalledPrimary:
+    """A primary that stops making progress must not hold the upload hostage,
+    and must never be cut when no mirror could take over."""
+
+    @pytest.fixture(autouse=True)
+    def fast_supervisor(self, mocker):
+        mocker.patch("vulquantafs.core.tee.PRIMARY_STALL_POLL_SECONDS", 0.02)
+        mocker.patch("vulquantafs.core.tee.PRIMARY_DONE_GRACE_SECONDS", 0.2)
+        mocker.patch("vulquantafs.core.tee.PRIMARY_STALLED_GRACE_SECONDS", 0.3)
+
+    async def test_silent_after_the_stream_completes_on_the_mirror(self, mocker):
+        tg, dc = telegram_like(), discord_like()
+        stack = await Stack(tg, dc).init()
+        original = tg.upload
+
+        async def upload_and_go_silent(msg):
+            await original(msg)
+            await asyncio.Event().wait()
+
+        mocker.patch.object(tg, "upload", side_effect=upload_and_go_silent)
+
+        await asyncio.wait_for(stack.put("a.bin", DATA), 5)
+
+        assert stack.mirror_group.primary_dead()
+        assert (await stack.version("a.bin")).store == dc.key
+
+    async def test_stops_consuming_mid_stream(self, mocker):
+        tg, dc = telegram_like(), discord_like()
+        stack = await Stack(tg, dc).init()
+
+        async def consume_and_stall(msg):
+            await msg.open()
+            await msg.read(64)
+            await asyncio.Event().wait()
+
+        mocker.patch.object(tg, "upload", side_effect=consume_and_stall)
+
+        await asyncio.wait_for(stack.put("a.bin", DATA), 5)
+
+        assert stack.mirror_group.primary_dead()
+        version = await stack.version("a.bin")
+        assert version.store == dc.key
+        assert b"".join(dc.document_of(m) for m in version.message_ids) == DATA
+
+    async def test_slow_primary_is_kept_when_every_mirror_failed(self, mocker):
+        tg, dc = telegram_like(), discord_like()
+        stack = await Stack(tg, dc).init()
+        dc.fail.add("upload")
+        original = tg.upload
+
+        async def slow_confirmation(msg):
+            sent = await original(msg)
+            await asyncio.sleep(0.8)  # far beyond both graces
+            return sent
+
+        mocker.patch.object(tg, "upload", side_effect=slow_confirmation)
+
+        await asyncio.wait_for(stack.put("a.bin", DATA), 5)
+
+        assert not stack.mirror_group.primary_dead()
+        assert await stack.read("a.bin") == DATA
+
+    async def test_a_frozen_process_is_not_a_silent_primary(self, mocker):
+        tg, dc = telegram_like(), discord_like()
+        stack = await Stack(tg, dc).init()
+        original = tg.upload
+
+        async def confirm_after_freeze(msg):
+            sent = await original(msg)
+            await asyncio.sleep(0.05)
+            time.sleep(0.6)  # the whole loop stands still
+            await asyncio.sleep(0.05)
+            return sent
+
+        mocker.patch.object(tg, "upload", side_effect=confirm_after_freeze)
+
+        await asyncio.wait_for(stack.put("a.bin", DATA), 5)
+
+        assert not stack.mirror_group.primary_dead()

@@ -140,11 +140,24 @@ Returns a single task; `404` when unknown.
 #### `DELETE /api/tasks/{task_id}`
 Deletes a task record; `404` when unknown.
 
-#### `GET /api/message/{channel_id}/{message_id}`
-Looks up a Telegram message (used by the Mini App import flow); returns id, file size, caption and MIME type.
+## Outage Simulation
 
-#### `POST /api/import`
-Imports a pre-existing Telegram message document into the virtual file system. Body: `directory`, `name`, `channel_id`, `message_id`. The message must already be in the primary Telegram channel of the file system that owns `directory`; otherwise the call answers `400` (forward the message to that channel first).
+For testing how redundancy and failover behave, a platform can be made to fail inside the server process, without touching the network. These endpoints need a user with `admin: true`; everyone else gets `403`. The page at `/outage` offers the same as switches (log in with the admin account).
+
+| Endpoint | Effect |
+|---|---|
+| `GET /api/outage` | The active outage per platform (`null` when healthy) |
+| `POST /api/outage/{platform}` | Start or replace an outage. Body: `{"mode": "silent", "delay_s": 0}` |
+| `DELETE /api/outage/{platform}` | Lift one outage |
+| `DELETE /api/outage` | Lift all outages |
+
+`{platform}` is `telegram`, `discord`, `github` or `gitlab`. Modes:
+
+- `silent` (default): calls get no answer until the outage is lifted, so timeouts and failover act as for a real silent service. A GitHub or GitLab tree-store call gives up after 15 s, like its HTTP client would.
+- `down`: calls are refused immediately.
+- `slow`: calls are delayed by `delay_s` seconds (0 to 600).
+
+Outages live in memory only: a restart lifts them. Calls already on the wire, running transfers from the Discord CDN and gateway connections are not interrupted, and network-level failures (a broken proxy tunnel) are not reproduced. **This affects the real server**: do not use it while others depend on it.
 
 ---
 
@@ -160,4 +173,4 @@ When `vulquantafs.users` is empty, any Basic credentials are accepted (as the re
 
 ### Transport security and CORS
 
-The server speaks plain HTTP: there is no TLS option in `config.yaml`. Basic credentials and bearer tokens travel unencrypted unless you put a TLS-terminating reverse proxy in front. The HTTP server also answers CORS requests from any origin (with credentials allowed), which is what lets the hosted Mini App talk to your server.
+The server speaks plain HTTP: there is no TLS option in `config.yaml`. Basic credentials and bearer tokens travel unencrypted unless you put a TLS-terminating reverse proxy in front. The HTTP server also answers CORS requests from any origin (with credentials allowed), so browser-based tools can talk to the API.

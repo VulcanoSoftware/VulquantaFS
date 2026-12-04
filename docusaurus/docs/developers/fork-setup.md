@@ -158,6 +158,14 @@ it, coverage uploads are skipped on branches where they are not required
   coordinates from `github.repository`, so nothing in
   `docusaurus/docusaurus.config.ts` has to be edited.
 
+## Pages previews of pull requests and branches
+
+Every open pull request of the repository gets a preview of the web frontend and the documentation at `https://<owner>.github.io/<repo>/pr-preview/<pr number>/` (`…/docs/` for the documentation). A branch without a pull request is previewed at `pr-preview/branch-<name>/`. Previews are rebuilt on every commit and disappear when the pull request closes. A comment on the pull request reports success or failure; if a build fails, the previous commit's preview stays online. Pull requests from forks get no preview.
+
+`pages-preview.yml` only starts `gh-pages.yml` on the default branch, which assembles production and all previews into one deployment. This therefore works once both files are on the default branch. A branch that predates this feature needs the default branch merged into it before it can be previewed.
+
+Previews share the origin of the production site, so only give push access to people you trust with it.
+
 ## Guard against accidental upstream publication
 
 Workflows never reference a hard-coded upstream namespace, so a fork cannot

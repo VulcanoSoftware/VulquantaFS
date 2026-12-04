@@ -25,7 +25,7 @@ from typing import Any, Optional, cast
 from github import Github, GithubException, GithubRetry
 from github.ContentFile import ContentFile
 
-from vulquantafs.config import GithubRepoConfig
+from vulquantafs.config import GithubRepoConfig, ProxyConfig
 from vulquantafs.core.model import TGFSMetadata
 from vulquantafs.core.repository.impl.metadata.breaker import (
     FailFastRepository,
@@ -42,6 +42,8 @@ from vulquantafs.crypto.metadata_blob import (
     is_encrypted_metadata_blob,
 )
 from vulquantafs.errors import MetadataNotInitialized, NoStoredMetadata, TechnicalError
+from vulquantafs.utils.outage import gate_github
+from vulquantafs.utils.proxy import apply_github_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +64,7 @@ class GithubDocumentMetadataRepository(IMetaDataRepository):
         config: GithubRepoConfig,
         blob_key: Optional[bytes] = None,
         legacy_blob_key: Optional[bytes] = None,
+        proxy: Optional[ProxyConfig] = None,
     ):
         super().__init__()
         self._config = config
@@ -79,9 +82,9 @@ class GithubDocumentMetadataRepository(IMetaDataRepository):
         # wrapper refuses this store's calls while the service stays
         # unreachable instead of paying the connection timeout per call,
         # mirroring the tree store.
-        raw = Github(config.access_token, retry=GithubRetry(total=1)).get_repo(
-            config.repo, lazy=True
-        )
+        github = Github(config.access_token, retry=GithubRetry(total=1))
+        client = gate_github(apply_github_proxy(github, proxy))
+        raw = client.get_repo(config.repo, lazy=True)
         self._breaker = StoreCircuitBreaker(probe_github_branch(raw, config.commit))
         self._repo: Any = FailFastRepository(raw, self._breaker)
         # Whether the document exists in the repo; ``None`` until the first
