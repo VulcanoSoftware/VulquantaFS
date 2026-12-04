@@ -34,7 +34,7 @@ import logging
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, AsyncGenerator, Awaitable, Callable, Deque, Dict, List, Optional
+from typing import Any, AsyncGenerator, Awaitable, Callable, Deque, Dict, List
 
 from vulquantafs.errors import TechnicalError
 from vulquantafs.reqres import (
@@ -63,7 +63,10 @@ PRIMARY_STALL_POLL_SECONDS = 0.5
 # though the data is already safe on the mirror. This is the extra window a
 # silent-but-alive primary gets after the mirrors are done before the tee
 # completes without it (the acting-store path then records the mirror copy
-# and the breaker skips the primary for a while).
+# and the breaker skips the primary for a while). The window is measured
+# as branch silence, not a wall-clock deadline, so a whole-process freeze
+# cannot spend it: silence that already outlived the grace cuts at once
+# when the loop wakes instead of re-arming for another full grace.
 PRIMARY_DONE_GRACE_SECONDS = 5.0
 
 # While the stream is still open, a primary whose branch is full and that
@@ -347,7 +350,6 @@ class TeeUpload:
             without it -- detach it, cancel it, and let the acting-store
             path take over.
             """
-            deadline: Optional[float] = None
             while not primary_task.done():
                 await asyncio.sleep(PRIMARY_STALL_POLL_SECONDS)
                 if primary_task.done() or primary_branch.detached:
@@ -357,10 +359,13 @@ class TeeUpload:
                     # the store's own bounds apply.
                     return
                 if source_finished and all(t.done() for t in self._tasks.values()):
-                    now = time.monotonic()
-                    if deadline is None:
-                        deadline = now + PRIMARY_DONE_GRACE_SECONDS
-                    elif now >= deadline:
+                    # The branch stopped moving when the primary consumed
+                    # (or stalled on) its last chunk, so by now its
+                    # silence has aged through the grace -- including a
+                    # whole-process freeze just survived, which a
+                    # wall-clock deadline armed at the EOF would re-arm
+                    # for another full grace instead.
+                    if primary_branch.stalled_for >= PRIMARY_DONE_GRACE_SECONDS:
                         logger.info(
                             "Primary store %s stayed silent after the stream and "
                             "every mirror finished; completing on the mirror store",
@@ -378,8 +383,6 @@ class TeeUpload:
                         primary_branch.key,
                     )
                     break
-                else:
-                    deadline = None
             await primary_branch.detach()
             primary_task.cancel()
 

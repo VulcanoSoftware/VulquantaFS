@@ -28,6 +28,7 @@ from vulquantafs.reqres import (
     SendMessageResp,
     SendTextReq,
 )
+from vulquantafs.utils.stall import stall_tolerant_wait
 
 
 def bounded_part(what: str, action: Awaitable):
@@ -47,7 +48,7 @@ def bounded_part(what: str, action: Awaitable):
 
     async def run() -> Any:
         try:
-            return await asyncio.wait_for(action, float(timeout))
+            return await stall_tolerant_wait(action, float(timeout))
         except asyncio.TimeoutError as ex:
             raise RpcTimeoutError(
                 f"Telegram did not answer {what} within {timeout}s"
