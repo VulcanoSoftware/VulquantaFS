@@ -33,6 +33,7 @@ from vulquantafs.crypto.metadata_blob import (
     is_encrypted_metadata_blob,
 )
 from vulquantafs.errors import MetadataNotInitialized, NoStoredMetadata, TechnicalError
+from vulquantafs.utils.outage import gated
 from vulquantafs.utils.proxy import aiohttp_connector, aiohttp_request_proxy
 
 logger = logging.getLogger(__name__)
@@ -111,6 +112,7 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
     def write_in_cooldown(self) -> bool:
         return self._gate.in_cooldown()
 
+    @gated("gitlab")
     async def _request(
         self, method: str, url: str, *, json_body: Optional[dict] = None
     ) -> Optional[dict]:

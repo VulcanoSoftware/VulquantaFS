@@ -93,10 +93,15 @@ class ManagerConfig:
 class UserConfig:
     password: str
     readonly: bool
+    admin: bool = False
 
     @classmethod
     def from_dict(cls, data: dict) -> Self:
-        return cls(password=data["password"], readonly=data.get("readonly", False))
+        return cls(
+            password=data["password"],
+            readonly=data.get("readonly", False),
+            admin=data.get("admin", False),
+        )
 
 
 @dataclass

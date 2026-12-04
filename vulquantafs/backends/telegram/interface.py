@@ -28,6 +28,7 @@ from vulquantafs.reqres import (
     SendMessageResp,
     SendTextReq,
 )
+from vulquantafs.utils.outage import gated
 from vulquantafs.utils.stall import stall_tolerant_wait
 
 
@@ -61,6 +62,7 @@ class ITDLibClient(metaclass=ABCMeta):
     def __init__(self):
         self._me: Optional[GetMeResp] = None
 
+    @gated("telegram")
     async def _bounded(self, what: str, action: Awaitable):
         """Turn the endless silence of a down service into an error.
 

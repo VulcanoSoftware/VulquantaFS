@@ -2,7 +2,8 @@ import asyncio
 import logging
 from typing import List, Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from pydantic import BaseModel
 
 from vulquantafs.config import Config
 from vulquantafs.core import Clients
@@ -14,8 +15,14 @@ from vulquantafs.core.backfill import (
 from vulquantafs.core.local_cache import LocalCache
 from vulquantafs.core.replication import ReplicationQueue
 from vulquantafs.tasks import task_store
+from vulquantafs.utils.outage import DEFAULT_MODE, PLATFORMS, registry
 
 logger = logging.getLogger(__name__)
+
+
+class OutageStart(BaseModel):
+    mode: str = DEFAULT_MODE
+    delay_s: float = 0.0
 
 
 def create_manager_app(
@@ -212,5 +219,49 @@ def create_manager_app(
 
         asyncio.get_running_loop().create_task(run())
         return {"task_id": task_id}
+
+    def require_admin(request: Request) -> None:
+        user = getattr(request.state, "user", None)
+        if user is None or not getattr(user, "admin", False):
+            raise HTTPException(status_code=403, detail="Admin access required")
+
+    @app.get("/outage", dependencies=[Depends(require_admin)])
+    async def get_outage():
+        """The active simulated outage per platform (``null`` = healthy)."""
+        return registry.status()
+
+    @app.post("/outage/{platform}", dependencies=[Depends(require_admin)])
+    async def start_outage(platform: str, body: OutageStart):
+        """Simulate an outage for one platform (``silent``, ``down`` or
+        ``slow``); replaces any outage already active for it."""
+        if platform not in PLATFORMS:
+            raise HTTPException(
+                status_code=404, detail=f"Unknown platform '{platform}'"
+            )
+        try:
+            outage = registry.start(platform, body.mode, body.delay_s)
+        except ValueError as ex:
+            raise HTTPException(status_code=400, detail=str(ex))
+        return {"platform": platform, **outage.describe()}
+
+    @app.delete("/outage", dependencies=[Depends(require_admin)])
+    async def stop_all_outages():
+        """Lift every active simulated outage."""
+        registry.stop_all()
+        return {"message": "All outages lifted"}
+
+    @app.delete("/outage/{platform}", dependencies=[Depends(require_admin)])
+    async def stop_outage(platform: str):
+        """Lift one platform's simulated outage."""
+        if platform not in PLATFORMS:
+            raise HTTPException(
+                status_code=404, detail=f"Unknown platform '{platform}'"
+            )
+        if not registry.stop(platform):
+            raise HTTPException(
+                status_code=404,
+                detail=f"No active outage for '{platform}'",
+            )
+        return {"message": f"Outage for '{platform}' lifted"}
 
     return app

@@ -31,6 +31,7 @@ from discord.utils import snowflake_time
 from vulquantafs.config import ProxyConfig
 from vulquantafs.errors import MessageNotFound, TechnicalError
 from vulquantafs.reqres import Document, MessageResp
+from vulquantafs.utils.outage import gated
 from vulquantafs.utils.proxy import (
     aiohttp_connector,
     aiohttp_request_proxy,
@@ -112,6 +113,7 @@ class DiscordBotAPI:
             self._http = aiohttp.ClientSession(connector=aiohttp_connector(self._proxy))
         return self._http
 
+    @gated("discord")
     async def _channel(self, channel_id: int) -> Any:
         channel = self._bot.get_channel(channel_id)
         if channel is None:

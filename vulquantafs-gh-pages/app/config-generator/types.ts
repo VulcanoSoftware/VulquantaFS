@@ -149,6 +149,7 @@ export interface UserConfig {
   username: string;
   password: string;
   readonly: boolean;
+  admin: boolean;
 }
 
 export interface SftpConfig {
@@ -385,6 +386,7 @@ export const defaultConfig = (): ConfigData => ({
         username: "user",
         password: "password",
         readonly: false,
+        admin: false,
       },
     ],
     jwt: {

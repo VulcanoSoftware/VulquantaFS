@@ -436,16 +436,17 @@ const readLegacyStoresAndFilesystems = (
 const readUsers = (raw: unknown, notes: Notes): UserConfig[] => {
   const users = Object.entries(asMapping(raw)).map(([username, value]) => {
     const data = asMapping(value);
-    notes.unknownKeys(`vulquantafs.users.${username}`, data, ["password", "readonly"]);
+    notes.unknownKeys(`vulquantafs.users.${username}`, data, ["password", "readonly", "admin"]);
     return {
       username,
       password: asString(data.password),
       readonly: asBoolean(data.readonly, false),
+      admin: asBoolean(data.admin, false),
     };
   });
   return users.length > 0
     ? users
-    : [{ username: "", password: "", readonly: false }];
+    : [{ username: "", password: "", readonly: false, admin: false }];
 };
 
 const readTransfer = (

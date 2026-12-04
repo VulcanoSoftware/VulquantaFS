@@ -38,6 +38,7 @@ from vulquantafs.crypto.path_names import (
     is_encrypted_path_name,
 )
 from vulquantafs.errors import MetadataNotInitialized, NoStoredMetadata, TechnicalError
+from vulquantafs.utils.outage import gated
 from vulquantafs.utils.proxy import apply_github_proxy
 
 from .dir_timestamps import DirTimestampStore, cache_file_name
@@ -246,6 +247,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                 )
             )
 
+    @gated("github")
     async def push(self) -> None:
         if self.metadata is not None and not isinstance(
             self.metadata.dir, GithubDirectory
@@ -399,6 +401,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
     # alive; squashing it into one commit carrying the whole current
     # state is what makes the backend reclaim the old ones.
 
+    @gated("github")
     async def maintain(self) -> None:
         if self._ghc.squash_history_max_commits <= 0:
             return
@@ -454,6 +457,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
     # whole in-memory tree is diffed against the repo and reconciled in one
     # commit.
 
+    @gated("github")
     async def push_full(self) -> None:
         if not self.metadata:
             raise MetadataNotInitialized()
@@ -473,6 +477,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
     def _full_sync_writer(self) -> Callable[[Set[str]], None]:
         return self._sync_tree_commit
 
+    @gated("github")
     async def push_upload_refs(
         self, refs: Sequence[TGFSFileRef], *, full: bool = False
     ) -> None:
@@ -524,6 +529,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                 if len(refs) > 1:
                     _put_file_refs(repo, branch, refs[1:])
 
+    @gated("github")
     async def store_replication_backup(self, data: bytes) -> bool:
         """Commit one snapshot of the replication queue to the branch root.
 
@@ -560,6 +566,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             raise
         return True
 
+    @gated("github")
     async def load_replication_backup(self) -> Optional[bytes]:
         """The stored snapshot, or ``None`` when there is none.
 
@@ -834,6 +841,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
 
     push_writes_stats = False
 
+    @gated("github")
     async def load_stats(self, directory: TGFSDirectory) -> bool:
         if not isinstance(directory, GithubDirectory) or directory.stats_loaded:
             return True
@@ -880,6 +888,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             directory.stats_sha is not None
         )
 
+    @gated("github")
     async def save_stats(
         self, directories: Iterable[TGFSDirectory], keep: bool
     ) -> None:
@@ -975,6 +984,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                     f"({ex.status}), retrying"
                 )
 
+    @gated("github")
     async def get(self) -> TGFSMetadata:
         # Off the event loop: PyGithub and the facade are synchronous.
         head = await asyncio.to_thread(self._head_commit)
@@ -1035,6 +1045,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         head = self._head_commit()
         return None if head is None else head.epoch
 
+    @gated("github")
     async def head_revision(self) -> Optional[float]:
         """The branch head's commit date; an empty store is reported
         with ``NoStoredMetadata`` and a head that cannot be dated with

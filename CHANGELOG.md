@@ -134,6 +134,20 @@ disappears.
   ``blob_fetch_concurrency`` setting (default `8`, like the GitHub
   equivalent) turns a catch-up sync over thousands of blobs from a chain
   of round trips into a handful of parallel ones.
+- Simulated outages for the backends, for testing the redundancy
+  behaviour without touching the network: the manager API gained
+  authenticated admin-only endpoints (`GET /api/outage`,
+  `POST /api/outage/{platform}`, `DELETE /api/outage/{platform}` and
+  `DELETE /api/outage`) for telegram, discord, github and gitlab, with
+  the modes `silent` (calls are held until the outage is lifted, so the
+  store bounds fire as they would for a service that answers nothing),
+  `down` (calls are refused) and `slow` (calls are delayed). A simple
+  toggle page for admins lives at `/outage`, and users can be marked as
+  admins with the new `admin` flag in the `vulquantafs.users` entries
+  (settable through the checkbox in the config generator). The outage is
+  injected inside the process at each platform's RPC entries, so it
+  exercises the store bounds and failover directly; it does not
+  reproduce proxy-level network effects.
 
 ### Removed
 

@@ -33,6 +33,7 @@ class TestBasicAuth:
         mock_user_config = mocker.Mock()
         mock_user_config.password = "correct_password"
         mock_user_config.readonly = False
+        mock_user_config.admin = True
         mock_config.vulquantafs.users = {"admin": mock_user_config}
 
         user = authenticate("admin", "correct_password")
@@ -40,6 +41,7 @@ class TestBasicAuth:
         assert isinstance(user, AdminUser)
         assert user.username == "admin"
         assert user.readonly is False
+        assert user.admin is True
 
     def test_authenticate_valid_readonly_user(self, mocker):
         mock_config = mocker.patch("vulquantafs.auth.basic.config")
@@ -49,6 +51,7 @@ class TestBasicAuth:
         mock_user_config = mocker.Mock()
         mock_user_config.password = "correct_password"
         mock_user_config.readonly = True
+        mock_user_config.admin = False
         mock_config.vulquantafs.users = {"readonly": mock_user_config}
 
         user = authenticate("readonly", "correct_password")
@@ -56,6 +59,7 @@ class TestBasicAuth:
         assert isinstance(user, ReadonlyUser)
         assert user.username == "readonly"
         assert user.readonly is True
+        assert user.admin is False
 
     def test_authenticate_invalid_username(self, mocker):
         mock_config = mocker.patch("vulquantafs.auth.basic.config")
