@@ -7,6 +7,7 @@ thread's stack -- the evidence the log itself cannot record.
 import asyncio
 import time
 
+import pytest
 
 from vulquantafs.utils import watchdog
 from vulquantafs.utils.watchdog import EventLoopWatchdog
@@ -69,3 +70,86 @@ def test_a_delayed_sampler_does_not_blame_the_recovery_stack(caplog, mocker):
     assert "sampler itself ran 61.0 seconds late" in caplog.text
     assert "may not identify the blocker" in caplog.text
     assert "socket.recv_into" in caplog.text
+
+
+# -- stall accounting and stall-tolerant bounds ----------------------------
+#
+# A store bound is meant to measure the store's silence. A frozen loop
+# silences every store at once, and plain deadlines would all expire the
+# moment the loop resumed -- the outage scenario in which a healthy
+# mirror was marked dead and a write was left without any store to
+# fail over to. The watchdog records the frozen windows so
+# stall_tolerant_timeout can hand them back to the live bounds.
+
+
+async def test_a_stall_is_reported_as_stalled_time():
+    dog = EventLoopWatchdog(
+        interval=0.05, warn_after=60, dump_after=60, record_after=0.2
+    )
+    dog.start()
+    await asyncio.sleep(0.1)
+    start = time.monotonic()
+    time.sleep(0.35)
+    await asyncio.sleep(0.2)
+    end = time.monotonic()
+
+    stalled = dog.stalled_between(start - 1, end + 1)
+    assert 0.2 <= stalled <= 0.6
+    # A window that opens after the stall holds no frozen time.
+    assert dog.stalled_between(end, end + 60) == 0
+    await dog.stop()
+    # The bound registry is emptied with the watchdog.
+    assert not dog._bounded
+
+
+async def test_a_stall_does_not_burn_a_tolerant_bound():
+    dog = EventLoopWatchdog(
+        interval=0.05, warn_after=60, dump_after=60, record_after=0.2
+    )
+    dog.start()
+    try:
+        # 0.2 s of the 0.3 s budget is spent running; the 0.4 s freeze is
+        # handed back, so the remaining 0.15 s sleep fits.
+        async with watchdog.stall_tolerant_timeout(0.3):
+            await asyncio.sleep(0.1)
+            time.sleep(0.4)
+            await asyncio.sleep(0.15)
+    except TimeoutError:
+        raise AssertionError("the frozen seconds were counted against the bound")
+    finally:
+        await dog.stop()
+
+
+async def test_a_tolerant_bound_still_fires_on_real_silence():
+    dog = EventLoopWatchdog(
+        interval=0.05, warn_after=60, dump_after=60, record_after=0.2
+    )
+    dog.start()
+    try:
+        with pytest.raises(TimeoutError):
+            async with watchdog.stall_tolerant_timeout(0.2):
+                await asyncio.sleep(0.5)
+    finally:
+        await dog.stop()
+
+
+async def test_a_bound_kept_past_its_budget_is_dropped_from_the_registry():
+    dog = EventLoopWatchdog(
+        interval=0.05, warn_after=60, dump_after=60, record_after=0.2
+    )
+    dog.start()
+    try:
+        with pytest.raises(TimeoutError):
+            async with watchdog.stall_tolerant_timeout(0.15):
+                await asyncio.sleep(0.4)
+        await asyncio.sleep(0.1)
+        assert not dog._bounded
+    finally:
+        await dog.stop()
+
+
+async def test_without_a_watchdog_the_bound_is_a_plain_deadline():
+    assert watchdog._active is None
+    with pytest.raises(TimeoutError):
+        async with watchdog.stall_tolerant_timeout(0.1):
+            await asyncio.sleep(0.3)
