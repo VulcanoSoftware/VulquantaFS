@@ -16,10 +16,21 @@ from typing import (
 )
 
 from vulquantafs.utils.logger import setup_logging
+from vulquantafs.utils.memory import (
+    configure_allocator,
+    freeze_boot_objects,
+    maybe_start_tracemalloc,
+)
 from vulquantafs.utils.proxy import validate_platform_proxy, verify_proxy
 from vulquantafs.utils.watchdog import EventLoopWatchdog
 
 setup_logging()
+# Before any thread, executor or connection exists: the arena cap must
+# be in place while the heaps are still young to shape how they grow.
+configure_allocator()
+# When the operator is hunting a memory growth, tracing has to start
+# before the allocations it should attribute.
+maybe_start_tracemalloc()
 
 from uvicorn.config import Config as UvicornConfig
 from uvicorn.server import Server
@@ -437,6 +448,10 @@ async def main():
     replication = ReplicationQueue(config.replication_queue_file)
     cache = create_cache(config)
     clients, backends = await create_clients(config, replication, cache)
+    # The boot graph (the metadata tree above all) is here and permanent;
+    # take it out of every later gen-2 walk before the write traffic and
+    # its growing heap arrive.
+    freeze_boot_objects()
     workers = await start_replication_workers(clients, config, replication)
     heal_worker = start_metadata_heal_worker(clients)
 

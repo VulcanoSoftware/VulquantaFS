@@ -14,9 +14,17 @@ outage test every live deadline (Discord's 12 s part confirm, the 8 s
 descriptor window, Telegram's RPC bound) would otherwise expire at once
 on recovery, mark perfectly healthy stores as dead and leave a write
 without any store to fail over to.
+
+A stall over the warning threshold is sampled even when it is far below
+the dump threshold: a five-second blocker that recurs a hundred times a
+run is exactly the kind of stall whose stack the log must record, so
+every stall of that size gets a dump unless it repeats the stack of the
+previous one -- repeat stalls cost one line each, and the full dump
+returns at least every ten minutes or as soon as the blocker moves on.
 """
 
 import asyncio
+import gc
 import logging
 import os
 import sys
@@ -27,12 +35,27 @@ from collections import deque
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Optional
 
+from vulquantafs.utils import memory
+
 logger = logging.getLogger(__name__)
 
 CHECK_INTERVAL_SECONDS = 1.0
 WARN_LAG_SECONDS = 5.0
 DUMP_LAG_SECONDS = 10.0
 STACK_FRAME_LIMIT = 15
+
+# A stall whose sampled stack matches the previous dump adds one line to
+# the log instead of the full stack again; after this long (or when the
+# stack changes) the full dump returns. Long enough to keep a run of
+# hundreds of identical stalls readable, short enough that a stall that
+# moved somewhere else in the code is never missed for long.
+STACK_REDUMP_SECONDS = 600.0
+
+# A garbage collection that pauses the process longer than this lands in
+# the log as a warning. A gen-2 collection walks every tracked object,
+# so its pause grows with the heap; on a busy loop a one-second GC pause
+# is as real an outage for the clients as a blocked socket.
+GC_PAUSE_LOG_SECONDS = 0.25
 
 # How often the sampler reports the process's resident memory. The sampler
 # thread keeps running while the event loop is frozen, so the memory curve
@@ -115,9 +138,16 @@ class EventLoopWatchdog:
         # The live store bounds this watchdog keeps stall-free, oldest
         # first so an exit pops its entry cheaply.
         self._bounded: deque = deque()
+        # Stall-stack dedup: the signature of the last dumped stack, when
+        # another full dump may follow it, and how many identical stalls
+        # were reduced to one line since that dump.
+        self._last_stack: Optional[str] = None
+        self._next_stack_dump = 0.0
+        self._suppressed_dumps = 0
 
     def start(self) -> None:
         global _active
+        install_gc_pause_logger()
         self._task = asyncio.get_running_loop().create_task(self.run())
         _active = self
 
@@ -161,6 +191,23 @@ class EventLoopWatchdog:
         if frozen >= self._warn_after:
             logger.warning("The event loop did not run for %.1f seconds", frozen)
         self._handle = loop.call_at(now + self._interval, self._beat, loop)
+
+    def _dump_due(self, stack: str, now: float) -> bool:
+        """Whether a recurring stall's stack deserves the full dump again.
+
+        A stack that differs from the last dump is new evidence and is
+        dumped at once; a repeat is reduced to one line until
+        :data:`STACK_REDUMP_SECONDS` passed, so a run of hundreds of
+        stalls blocked in the same place keeps the log readable without
+        ever losing the blocker's stack for good.
+        """
+        if stack != self._last_stack or now >= self._next_stack_dump:
+            self._last_stack = stack
+            self._next_stack_dump = now + STACK_REDUMP_SECONDS
+            self._suppressed_dumps = 0
+            return True
+        self._suppressed_dumps += 1
+        return False
 
     # -- stall accounting --------------------------------------------------
 
@@ -215,27 +262,87 @@ class EventLoopWatchdog:
                 resident = _resident_mib()
                 if resident is not None:
                     logger.info("Process memory usage: %.1f MiB resident", resident)
+                    memory.log_tracemalloc_growth(resident)
+                released = memory.trim_if_enabled()
+                if released:
+                    logger.info(
+                        "malloc_trim returned %.1f MiB of free allocator "
+                        "memory to the OS",
+                        released,
+                    )
             if late_by >= self._dump_after:
                 logger.warning(
                     "The watchdog sampler itself ran %.1f seconds late; "
                     "a stack sampled at recovery may not identify the blocker",
                     late_by,
                 )
-            if stalled_for < self._dump_after:
+            if stalled_for < self._warn_after:
                 continue
             stack = _thread_stack(self._loop_thread)
-            if stack is not None:
+            if stack is None:
+                continue
+            if stalled_for >= self._dump_after or self._dump_due(stack, now):
                 logger.warning(
                     "The event-loop thread has not run for %.1f seconds; "
                     "sampled stack:\n%s",
                     stalled_for,
                     stack,
                 )
+            else:
+                logger.warning(
+                    "The event-loop thread has not run for %.1f seconds; the "
+                    "stack matches the previous dump (%d stalls with the "
+                    "same stack since)",
+                    stalled_for,
+                    self._suppressed_dumps,
+                )
             # One dump per stall: wait for the loop to tick again (or
             # the shutdown) before the sampler may look at it next.
             while time.monotonic() - self._last_tick >= self._interval:
                 if self._sampler_stop.wait(self._interval):
                     return
+
+
+_gc_pause_logger_installed = False
+_gc_pause_callback = None
+
+
+def install_gc_pause_logger() -> None:
+    """Log every garbage-collection pause that is long enough to matter.
+
+    A gen-2 collection walks every tracked object, so as the metadata
+    tree grows its pause grows with the heap -- and while it runs, the
+    event loop is as frozen as if a socket had blocked. The pause used
+    to be invisible: the stall it causes looks like any other stall in
+    the log. The callback costs one timestamp per collection; the log
+    line names the generation, the pause and what was collected, which
+    turns "the loop froze for five seconds again" into evidence.
+    """
+    global _gc_pause_logger_installed, _gc_pause_callback
+    if _gc_pause_logger_installed and _gc_pause_callback in gc.callbacks:
+        return
+    _gc_pause_logger_installed = True
+    started = [0.0]
+
+    def _on_gc(phase: str, info: dict) -> None:
+        if phase == "start":
+            started[0] = time.perf_counter()
+            return
+        paused = time.perf_counter() - started[0]
+        if paused < GC_PAUSE_LOG_SECONDS:
+            return
+        logger.warning(
+            "A garbage collection of generation %s paused the process for "
+            "%.2f seconds (collected %s objects, %s uncollectable); a long "
+            "collection freezes the event loop with it",
+            info.get("generation"),
+            paused,
+            info.get("collected", 0),
+            info.get("uncollectable", 0),
+        )
+
+    _gc_pause_callback = _on_gc
+    gc.callbacks.append(_on_gc)
 
 
 class Bound:

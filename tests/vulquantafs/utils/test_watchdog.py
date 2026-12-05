@@ -5,6 +5,7 @@ thread's stack -- the evidence the log itself cannot record.
 """
 
 import asyncio
+import gc
 import time
 
 import pytest
@@ -40,6 +41,98 @@ async def test_a_needed_look_reports_the_stalled_thread(caplog):
     ]
     assert dumps
     assert "test_watchdog.py" in dumps[0].getMessage()
+
+
+async def test_a_stall_below_the_dump_threshold_still_dumps_its_stack(caplog):
+    dog = EventLoopWatchdog(interval=0.05, warn_after=0.2, dump_after=60)
+    dog.start()
+    await asyncio.sleep(0.1)
+    time.sleep(0.4)
+    await asyncio.sleep(0.3)
+    await dog.stop()
+
+    dumps = [
+        record for record in caplog.records if "has not run for" in record.getMessage()
+    ]
+    assert dumps
+    assert "test_watchdog.py" in dumps[0].getMessage()
+
+
+async def test_repeated_stalls_in_the_same_place_dump_once(caplog):
+    dog = EventLoopWatchdog(interval=0.05, warn_after=0.2, dump_after=60)
+    dog.start()
+    await asyncio.sleep(0.1)
+    # Both stalls block on the same line, so the sampler sees the same
+    # stack twice and only the first one earns the full dump.
+    for _ in range(2):
+        time.sleep(0.4)
+        await asyncio.sleep(0.2)
+    await asyncio.sleep(0.1)
+    await dog.stop()
+
+    dumps = [
+        record for record in caplog.records if "sampled stack" in record.getMessage()
+    ]
+    repeats = [
+        record
+        for record in caplog.records
+        if "matches the previous dump" in record.getMessage()
+    ]
+    assert len(dumps) == 1
+    assert repeats
+
+
+def test_a_changed_stack_dumps_again_immediately():
+    dog = EventLoopWatchdog()
+    assert dog._dump_due("socket.send", 100.0)
+    assert not dog._dump_due("socket.send", 150.0)
+    assert dog._suppressed_dumps == 1
+    assert not dog._dump_due("socket.send", 699.0)
+    assert dog._suppressed_dumps == 2
+    # A different blocker is new evidence and is dumped at once, and the
+    # redump clock restarts with it.
+    assert dog._dump_due("socket.recv", 700.0)
+    assert dog._suppressed_dumps == 0
+    assert not dog._dump_due("socket.recv", 800.0)
+
+
+def test_the_gc_pause_logger_is_installed_once():
+    watchdog._gc_pause_logger_installed = False
+    if (
+        watchdog._gc_pause_callback is not None
+        and watchdog._gc_pause_callback in gc.callbacks
+    ):
+        gc.callbacks.remove(watchdog._gc_pause_callback)
+    before = len(gc.callbacks)
+    watchdog.install_gc_pause_logger()
+    watchdog.install_gc_pause_logger()
+    assert len(gc.callbacks) == before + 1
+
+
+def test_a_slow_gc_pause_is_logged(caplog, mocker):
+    watchdog.install_gc_pause_logger()
+    mocker.patch.object(watchdog, "GC_PAUSE_LOG_SECONDS", 0.0)
+    caplog.clear()
+    gc.collect()
+
+    pauses = [
+        record
+        for record in caplog.records
+        if "garbage collection" in record.getMessage()
+    ]
+    assert pauses
+
+
+def test_a_quick_gc_pause_stays_silent(caplog):
+    watchdog.install_gc_pause_logger()
+    caplog.clear()
+    gc.collect()
+
+    assert not [
+        record
+        for record in caplog.records
+        if "garbage collection" in record.getMessage()
+    ]
 
 
 async def test_a_quiet_loop_stays_silent(caplog):

@@ -1,0 +1,231 @@
+"""Keep the process's memory honest, and expose it when it is not.
+
+Two object-graph audits of a five-hour, ~16k-upload test run found no
+reference leak: every cache is bounded, every per-upload object is
+dropped, and the finished-task registries are pruned. Yet the resident
+memory still climbed from 0.7 GiB to 3.6 GiB, in a curve that
+decelerated and dipped -- the signature of the C allocator keeping
+freed memory instead of handing it back to the OS, not of live
+objects. CPython churns every upload's half-megabyte buffers through
+dozens of executor threads, and glibc serves each thread from its own
+arena that it rarely shrinks.
+
+Three levers keep that in check. The start-up caps the number of
+malloc arenas, so the executor threads share a few heaps instead of
+one each; the watchdog's sampler periodically calls ``malloc_trim`` to
+return the free ends of those heaps to the OS; and an opt-in
+tracemalloc mode makes the next run name the top allocation sites if
+memory still grows. The boot object graph is also frozen out of the
+cyclic GC (see :func:`freeze_boot_objects`), so the growing metadata
+tree never drags the whole start-up heap through a gen-2 collection.
+
+Every lever here is safe to call anywhere and cheap enough to leave
+on; each can be switched off through its environment variable for an
+A/B run.
+"""
+
+import ctypes
+import gc
+import logging
+import os
+import time
+import tracemalloc
+from typing import Any, Dict, Optional
+
+logger = logging.getLogger(__name__)
+
+# ``mallopt`` parameters from malloc.h; the names are not exposed by
+# ctypes, and the values are part of the glibc ABI.
+M_ARENA_MAX = -8
+
+# The allocator trims on this boundary only; below it the freed memory
+# stays in the arenas waiting for the next upload, which is exactly
+# where it is useful.
+TRIM_LOG_MIB = 8.0
+
+# The growth (in MiB of resident memory) and the minimum time between
+# two tracemalloc diff reports. Comparing snapshots costs a walk over
+# every live allocation, so the sampler thread does it rarely and only
+# while the operator asked for it.
+TRACEMALLOC_DIFF_MIB = 128.0
+TRACEMALLOC_DIFF_INTERVAL_SECONDS = 1800.0
+TRACEMALLOC_TOP_SITES = 10
+TRACEMALLOC_FRAME_DEPTH = 25
+
+_libc: Optional[ctypes.CDLL] = None
+_arena_cap_logged = False
+_gc_frozen = False
+
+
+def _glibc() -> Optional[ctypes.CDLL]:
+    """The C library when its malloc exposes the tuning calls, else
+    ``None`` (macOS, musl, or a stripped libc): every helper here
+    degrades to a no-op there."""
+    global _libc
+    if _libc is None:
+        if os.uname().sysname != "Linux":
+            return None
+        try:
+            libc = ctypes.CDLL("libc.so.6")
+            libc.malloc_trim.argtypes = [ctypes.c_size_t]
+            libc.malloc_trim.restype = ctypes.c_int
+            libc.mallopt.argtypes = [ctypes.c_int, ctypes.c_int]
+            libc.mallopt.restype = ctypes.c_int
+        except (OSError, AttributeError):
+            return None
+        _libc = libc
+    return _libc
+
+
+def _env_flag(name: str, default: str = "1") -> bool:
+    return os.environ.get(name, default).strip().lower() not in ("0", "false", "no")
+
+
+def configure_allocator() -> None:
+    """Cap glibc's malloc arenas before the executor threads exist.
+
+    Every arena is a heap glibc grows but rarely shrinks; with dozens
+    of worker threads each churning half-megabyte upload buffers, the
+    per-thread arenas fragment the resident memory exactly like the
+    test runs showed. A small cap makes the threads share a few heaps,
+    and ``malloc_trim`` (see the watchdog sampler) can then hand the
+    freed ends of those back to the OS. ``VULQUANTAFS_MALLOC_ARENA_MAX``
+    overrides the cap.
+    """
+    global _arena_cap_logged
+    libc = _glibc()
+    if libc is None or _arena_cap_logged:
+        return
+    try:
+        arenas = int(os.environ.get("VULQUANTAFS_MALLOC_ARENA_MAX", "2").strip())
+    except ValueError:
+        arenas = 2
+    arenas = max(1, arenas)
+    try:
+        libc.mallopt(M_ARENA_MAX, arenas)
+    except Exception:
+        return
+    _arena_cap_logged = True
+    logger.info("Capped glibc malloc arenas at %d (M_ARENA_MAX)", arenas)
+
+
+def trim_malloc() -> bool:
+    """One ``malloc_trim(0)``: consolidate the fastbins and return every
+    arena's free top of heap to the OS. ``False`` where unsupported."""
+    libc = _glibc()
+    if libc is None:
+        return False
+    try:
+        return libc.malloc_trim(0) == 1
+    except Exception:
+        return False
+
+
+def trim_if_enabled() -> Optional[float]:
+    """Trim when ``VULQUANTAFS_MALLOC_TRIM`` allows it, and answer how
+    much resident memory the trim gave back (``None`` when the trim was
+    skipped, unsupported, or released too little to report)."""
+    if not _env_flag("VULQUANTAFS_MALLOC_TRIM"):
+        return None
+    before = _resident_mib()
+    if before is None or not trim_malloc():
+        return None
+    released = before - (_resident_mib() or before)
+    return released if released >= TRIM_LOG_MIB else 0.0
+
+
+def _resident_mib() -> Optional[float]:
+    """The process's resident memory in MiB, or ``None`` where unavailable."""
+    try:
+        with open("/proc/self/statm", "rb") as statm:
+            fields = statm.read().split()
+        return int(fields[1]) * os.sysconf("SC_PAGE_SIZE") / (1024 * 1024)
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def freeze_boot_objects() -> None:
+    """Move the start-up object graph out of every later GC scan.
+
+    Boot reads the whole metadata tree, and that graph stays alive for
+    the process's whole life -- but unless it is frozen, every gen-2
+    collection walks it again and again, and the pause grows with the
+    heap around it. ``gc.freeze`` moves the objects that are alive now
+    into the permanent generation: reference counting still frees them
+    when they die, only the cyclic collector stops visiting them. The
+    one price is a cycle created during start-up that dies afterwards
+    is never collected; on this workload the boot graph is permanent by
+    design, so the trade is squarely in the freeze's favor.
+    ``VULQUANTAFS_GC_FREEZE=0`` disables it for an A/B run.
+    """
+    global _gc_frozen
+    if _gc_frozen or not _env_flag("VULQUANTAFS_GC_FREEZE"):
+        return
+    _gc_frozen = True
+    gc.freeze()
+    logger.info("Froze the start-up object graph; the cyclic GC will not walk it again")
+
+
+def maybe_start_tracemalloc() -> bool:
+    """Start tracemalloc when ``VULQUANTAFS_TRACEMALLOC`` asks for it.
+
+    The diffs land in the log through :func:`log_tracemalloc_growth`,
+    which the watchdog's sampler calls. Tracing costs time and memory
+    on every allocation, so it stays off unless the operator is
+    hunting a growth like the one that motivated this module; unlike
+    the trim and the freeze it must be asked for explicitly.
+    """
+    if os.environ.get("VULQUANTAFS_TRACEMALLOC", "").strip().lower() not in (
+        "1",
+        "true",
+        "yes",
+    ):
+        return False
+    if not tracemalloc.is_tracing():
+        tracemalloc.start(TRACEMALLOC_FRAME_DEPTH)
+        logger.info(
+            "tracemalloc started (VULQUANTAFS_TRACEMALLOC); allocation "
+            "diffs will be logged when resident memory grows"
+        )
+    return True
+
+
+_tracemalloc_state: Dict[str, Any] = {"snapshot": None, "rss": None, "next": 0.0}
+
+
+def log_tracemalloc_growth(resident_mib: Optional[float]) -> None:
+    """Log the top allocation sites behind a large memory growth.
+
+    Called from the watchdog's sampler with the resident memory it just
+    read. The first call takes the baseline; when the resident memory
+    has grown by :data:`TRACEMALLOC_DIFF_MIB` since a snapshot and the
+    interval since the last report passed, the next snapshot's biggest
+    new allocations are logged. The comparison walks every live
+    allocation and can take seconds -- it runs on the sampler thread
+    precisely so the event loop does not pay for it.
+    """
+    if resident_mib is None or not tracemalloc.is_tracing():
+        return
+    state = _tracemalloc_state
+    if state["snapshot"] is None or state["rss"] is None:
+        state["snapshot"] = tracemalloc.take_snapshot()
+        state["rss"] = resident_mib
+        state["next"] = time.monotonic() + TRACEMALLOC_DIFF_INTERVAL_SECONDS
+        return
+    growth = resident_mib - state["rss"]
+    if growth < TRACEMALLOC_DIFF_MIB or time.monotonic() < state["next"]:
+        return
+    state["next"] = time.monotonic() + TRACEMALLOC_DIFF_INTERVAL_SECONDS
+    previous, state["snapshot"], state["rss"] = (
+        state["snapshot"],
+        tracemalloc.take_snapshot(),
+        resident_mib,
+    )
+    top = state["snapshot"].compare_to(previous, "lineno")[:TRACEMALLOC_TOP_SITES]
+    sites = "\n".join(f"  {site}" for site in top)
+    logger.warning(
+        "Resident memory grew by %.0f MiB since the previous snapshot; "
+        "the top allocation sites of that growth:\n%s",
+        growth,
+        sites,
+    )
