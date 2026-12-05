@@ -680,6 +680,35 @@ class TestWritePath:
         assert not any("a.bin" in m.name for m in tg.messages.values())
         assert b"".join(dc.document_of(mid) for mid in version.message_ids) == DATA
 
+    async def test_a_cut_primary_with_a_failed_mirror_reports_the_mirror_error(
+        self, mocker
+    ):
+        """When the supervisor cuts the stalled primary and the mirror
+        failed too, the mirror's own failure is what actually lost the
+        upload: the client must see that error instead of the cut's
+        'Primary upload cancelled', which hid the cause from the client
+        and the log alike."""
+        mocker.patch("vulquantafs.core.tee.PRIMARY_DONE_GRACE_SECONDS", 0.5)
+        mocker.patch("vulquantafs.core.tee.PRIMARY_STALL_POLL_SECONDS", 0.05)
+        tg, dc = telegram_like(), discord_like()
+        stack = await Stack(tg, dc).init()
+        dc.fail.add("upload")
+        silent = asyncio.Event()
+        original = tg.upload
+
+        async def upload_and_go_silent(msg):
+            await original(msg)  # the stream is consumed, the confirm never comes
+            await silent.wait()
+
+        mocker.patch.object(tg, "upload", side_effect=upload_and_go_silent)
+
+        with pytest.raises(TechnicalError) as exc:
+            await asyncio.wait_for(stack.put("a.bin", DATA), 5)
+        assert "dc:9" in str(exc.value)
+        assert "Primary upload cancelled" not in str(exc.value)
+
+        silent.set()
+
     async def test_all_failed_stores_stop_without_waiting_for_the_client(self):
         tg, dc = telegram_like(), discord_like()
         stack = await Stack(tg, dc).init()

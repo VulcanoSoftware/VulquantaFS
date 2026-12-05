@@ -463,10 +463,14 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             raise MetadataNotInitialized()
         # Under the write lock, like the incremental writes: a deferred file
         # reference create that is still retrying must not race the sync.
-        # The tree is read on the event loop (it is mutated there); only the
-        # GitHub round trips run on the writer thread.
+        # The tree walk runs on a worker thread: diffing a large tree holds
+        # the CPU for many seconds, and on the event loop it froze every
+        # SFTP session for that long -- the watchdog repeatedly reported
+        # ~19 s stalls while a store was down and the heal retried this
+        # sync over and over. The walk only reads; a file reference attached
+        # while it runs is simply covered by the next incremental write.
         async with self._ghc.lock:
-            desired_blobs = self._desired_blobs()
+            desired_blobs = await asyncio.to_thread(self._desired_blobs)
             await self._ghc.write(self._full_sync_writer(), desired_blobs)
             # The sync reconciled the whole tree; every pending blob delete
             # it covered is durable now -- and a tree a file reference was

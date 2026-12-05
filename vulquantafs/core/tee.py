@@ -398,17 +398,28 @@ class TeeUpload:
             # waiting for the client to send more data.
             total = await producer if producer in done or source_finished else None
             await consumers
+            outcomes = self._outcomes()
             if primary_task.cancelled():
-                outcome: BaseException | None = TechnicalError(
-                    "Primary upload cancelled"
-                )
+                mirror_errors = [
+                    error for error in outcomes.values() if isinstance(error, Exception)
+                ]
+                if mirror_errors and not any(
+                    isinstance(outcome, Replica) for outcome in outcomes.values()
+                ):
+                    # The supervisor deliberately cut the primary, but no
+                    # mirror finished either: the mirror failure is what
+                    # actually lost the upload, so that error -- not the
+                    # cut -- is what the client should see.
+                    outcome: BaseException | None = mirror_errors[0]
+                else:
+                    outcome = TechnicalError("Primary upload cancelled")
             else:
                 outcome = primary_task.exception()
             if outcome is not None and not isinstance(outcome, Exception):
                 raise outcome
             return TeeResult(
                 outcome if outcome is not None else primary_task.result(),
-                self._outcomes(),
+                outcomes,
                 total,
             )
         finally:

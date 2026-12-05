@@ -161,6 +161,26 @@ disappears.
 
 ### Fixed
 
+- A full metadata-tree sync (`push_full`) no longer freezes the event
+  loop for the length of the walk. The diff of the in-memory tree
+  against the repository ran synchronously on the loop and held the CPU
+  for many seconds on a large tree; with a store down, the heal worker
+  retried the sync over and over and every retry froze every SFTP
+  session again (the watchdog repeatedly reported ~19 s stalls, and
+  during an outage test the loop starved long enough for FileZilla to
+  time transfers out en masse). The walk now runs on a worker thread;
+  a file reference attached while it runs is simply covered by the next
+  incremental write. The per-name path encryption that dominates the
+  walk is memoized as well: the scheme is deterministic, so the
+  repeated full-tree diffs turn into lookups instead of an AES-SIV
+  construction per call.
+- When the tee supervisor cuts a stalled primary and every mirror
+  failed too, the client now sees the mirror's own failure instead of
+  the cut's misleading "Primary upload cancelled", and the mirror
+  errors are logged where they were silently discarded before -- the
+  outage test showed four transfers failing with neither the real
+  Discord/Telegram cause in the client error nor any trace of it in the
+  log.
 - A backend outage no longer takes the whole server down with it. A
   simulated five-minute Telegram downtime with a client streaming
   hundreds of files (one fresh SFTP connection per file, FileZilla
