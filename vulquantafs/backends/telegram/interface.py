@@ -81,7 +81,7 @@ class ITDLibClient(metaclass=ABCMeta):
         if timeout <= 0:
             return await action
         try:
-            return await asyncio.wait_for(action, float(timeout))
+            return await stall_tolerant_wait(action, float(timeout))
         except asyncio.TimeoutError as ex:
             raise RpcTimeoutError(
                 f"Telegram did not answer {what} within {timeout}s"

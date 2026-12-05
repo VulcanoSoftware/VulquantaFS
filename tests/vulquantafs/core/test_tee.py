@@ -3,6 +3,7 @@ upload stream while the primary uploads it, without a read-back."""
 
 import asyncio
 import os
+import time
 from dataclasses import dataclass, field
 from typing import List, cast
 
@@ -29,6 +30,7 @@ from vulquantafs.core.repository.impl import (
 from vulquantafs.core.tee import TeeBranch, TeeFileMessage
 from vulquantafs.errors import TechnicalError
 from vulquantafs.reqres import FileMessageFromBuffer, FileMessageFromStream, Replica
+from vulquantafs.utils.watchdog import EventLoopWatchdog
 
 pytestmark = pytest.mark.asyncio
 
@@ -61,6 +63,16 @@ class TestTeeBranch:
         assert await anext(stream) == b"ef"
         with pytest.raises(StopAsyncIteration):
             await anext(stream)
+
+    async def test_a_freeze_does_not_age_the_branch_silence(self, mocker):
+        branch = TeeBranch("dc", capacity=1024)
+        now = time.monotonic()
+        branch._last_movement = now - 30
+        dog = EventLoopWatchdog(interval=1)
+        dog._last_tick = now - 20
+        mocker.patch("vulquantafs.core.tee.active_watchdog", return_value=dog)
+
+        assert branch.stalled_for == pytest.approx(10, abs=0.5)
 
     async def test_a_chunk_larger_than_the_capacity_passes_an_empty_branch(self):
         branch = TeeBranch("dc", capacity=2)

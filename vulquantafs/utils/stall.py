@@ -59,6 +59,13 @@ async def stall_tolerant_wait(awaitable: Awaitable[T], timeout: float) -> T:
                         await fut
                 raise
     except BaseException:
+        # A caller's cancellation must leave the same state a plain
+        # ``wait_for`` leaves: the inner awaitable cancelled and fully
+        # unwound before the error propagates. Cancelling without
+        # waiting leaves an async generator mid-frame, and a cleanup
+        # that then closes it sees "already running".
         if not fut.done():
             fut.cancel()
+            with suppress(asyncio.CancelledError):
+                await fut
         raise

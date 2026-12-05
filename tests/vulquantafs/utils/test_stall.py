@@ -49,3 +49,24 @@ async def test_a_result_landing_after_an_expired_bound_is_kept():
 
     with pytest.raises(asyncio.TimeoutError):
         await stall_tolerant_wait(late(), 0.1)
+
+
+async def test_a_caller_cancellation_fully_unwinds_the_inner_awaitable():
+    started = asyncio.Event()
+    unwound = asyncio.Event()
+
+    async def inner():
+        started.set()
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            unwound.set()
+            raise
+
+    bounded = asyncio.create_task(stall_tolerant_wait(inner(), 5))
+    await started.wait()
+    bounded.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await bounded
+
+    assert unwound.is_set()

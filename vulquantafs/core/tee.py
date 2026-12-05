@@ -43,6 +43,7 @@ from vulquantafs.reqres import (
     SentFileMessage,
     UploadableFileMessage,
 )
+from vulquantafs.utils.watchdog import active_watchdog
 
 logger = logging.getLogger(__name__)
 
@@ -64,9 +65,10 @@ PRIMARY_STALL_POLL_SECONDS = 0.5
 # silent-but-alive primary gets after the mirrors are done before the tee
 # completes without it (the acting-store path then records the mirror copy
 # and the breaker skips the primary for a while). The window is measured
-# as branch silence, not a wall-clock deadline, so a whole-process freeze
-# cannot spend it: silence that already outlived the grace cuts at once
-# when the loop wakes instead of re-arming for another full grace.
+# as branch silence, not a wall-clock deadline, and the silence is
+# measured without frozen time: a whole-process freeze does not age it,
+# so a healthy primary gets a fresh grace on recovery instead of being
+# cut the instant the loop resumes.
 PRIMARY_DONE_GRACE_SECONDS = 5.0
 
 # While the stream is still open, a primary whose branch is full and that
@@ -108,7 +110,18 @@ class TeeBranch:
 
     @property
     def stalled_for(self) -> float:
-        return time.monotonic() - self._last_movement
+        """The runnable seconds this branch has not moved.
+
+        A whole-process freeze holds every branch still at once, so
+        freeze time is subtracted: silence caused by the loop being
+        frozen is not a store that stopped consuming, and cutting a
+        healthy primary on recovery costs the transfer its primary
+        copy and triggers a replication restore afterwards.
+        """
+        now = time.monotonic()
+        dog = active_watchdog()
+        frozen = dog.frozen_within(self._last_movement, now) if dog else 0.0
+        return max(0.0, now - self._last_movement - frozen)
 
     @property
     def producer_waiting(self) -> bool:
@@ -360,11 +373,10 @@ class TeeUpload:
                     return
                 if source_finished and all(t.done() for t in self._tasks.values()):
                     # The branch stopped moving when the primary consumed
-                    # (or stalled on) its last chunk, so by now its
-                    # silence has aged through the grace -- including a
-                    # whole-process freeze just survived, which a
-                    # wall-clock deadline armed at the EOF would re-arm
-                    # for another full grace instead.
+                    # (or stalled on) its last chunk. The grace measures
+                    # runnable silence, so a freeze just survived does
+                    # not spend it: the primary gets a fresh window to
+                    # confirm once the loop is back.
                     if primary_branch.stalled_for >= PRIMARY_DONE_GRACE_SECONDS:
                         logger.info(
                             "Primary store %s stayed silent after the stream and "

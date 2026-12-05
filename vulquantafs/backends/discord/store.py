@@ -401,8 +401,10 @@ class DiscordStore(IStore):
                 if size >= 0:
                     limit = min(limit, remaining)
                 try:
-                    async with asyncio.timeout(LIVE_PART_TIMEOUT_S if live else None):
-                        await self._upload_slots.acquire()
+                    await stall_tolerant_wait(
+                        self._upload_slots.acquire(),
+                        LIVE_PART_TIMEOUT_S if live else 0.0,
+                    )
                 except TimeoutError as ex:
                     raise RpcTimeoutError(
                         f"Discord store {self.key} has no free upload slot "

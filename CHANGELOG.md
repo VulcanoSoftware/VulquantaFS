@@ -161,6 +161,23 @@ disappears.
 
 ### Fixed
 
+- A whole-process stall no longer turns into a wave of spurious
+  timeouts on recovery. The stall-tolerant bounds from the earlier fix
+  covered only some call sites; the remaining plain wall-clock bounds
+  -- the general Telegram RPC bound, the mirror descriptor confirm,
+  the file-descriptor read bound and the live upload-slot wait on
+  Discord -- all charged a frozen loop against their budget and fired
+  at once the moment the loop woke. Worse, the watchdog recorded the
+  freeze window only on its first tick back, so a bound expiring
+  exactly at the recovery saw zero frozen time and failed even where
+  it was stall-tolerant; the watchdog now counts an in-progress freeze
+  too, and every bound above measures only the time the process
+  actually had to run on. The tee supervisor's grace windows measure
+  runnable branch silence for the same reason: a primary that was
+  merely frozen with the rest of the process is no longer cut the
+  instant the loop resumes, which had completed uploads on the mirror
+  store and sent the replication worker off on a restore storm right
+  when the system was busiest.
 - A full metadata-tree sync (`push_full`) no longer freezes the event
   loop for the length of the walk. The diff of the in-memory tree
   against the repository ran synchronously on the loop and held the CPU

@@ -77,10 +77,18 @@ class EventLoopWatchdog:
         is not slow work: bounds subtract this from their elapsed time
         instead of failing healthy operations on recovery.
         """
-        return sum(
+        frozen = sum(
             max(0.0, min(end, freeze_end) - max(start, freeze_start))
             for freeze_start, freeze_end in self._freezes
         )
+        # A freeze the watchdog task has not recorded yet still counts.
+        # The task appends the window only on its first tick back, and the
+        # resumed loop may run an expiring bound before that tick: without
+        # the in-progress window the bound would see zero frozen time and
+        # fail at exactly the recovery it exists to survive.
+        if end - self._last_tick >= 2 * self._interval:
+            frozen += max(0.0, end - max(start, self._last_tick))
+        return frozen
 
     def start(self) -> None:
         global _active
