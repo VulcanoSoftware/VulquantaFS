@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 import traceback
-from typing import Optional
+from typing import Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,32 @@ def _thread_stack(ident: Optional[int]) -> Optional[str]:
     if frame is None:
         return None
     return "".join(traceback.format_stack(frame, limit=STACK_FRAME_LIMIT)).strip()
+
+
+def _usage() -> Tuple[float, Optional[int], Optional[int]]:
+    """CPU seconds, major page faults and peak resident MiB of the process.
+
+    The last two are ``None`` where the platform does not report them.
+    """
+    cpu = time.process_time()
+    if sys.platform == "win32":
+        return cpu, None, None
+    import resource
+
+    usage = resource.getrusage(resource.RUSAGE_SELF)
+    # ru_maxrss is in KiB on Linux and in bytes on macOS.
+    unit = 1024 * 1024 if sys.platform == "darwin" else 1024
+    return cpu, usage.ru_majflt, usage.ru_maxrss // unit
+
+
+def _usage_since(before: Tuple[float, Optional[int], Optional[int]]) -> str:
+    """What the process did over a stall: little CPU means it was not running
+    (or waited for the disk), many page faults that its memory was swapped."""
+    cpu, faults, peak = _usage()
+    text = f"{cpu - before[0]:.1f} s of CPU"
+    if faults is not None and before[1] is not None:
+        text += f", {faults - before[1]} major page faults, peak memory {peak} MiB"
+    return text
 
 
 class EventLoopWatchdog:
@@ -88,6 +114,7 @@ class EventLoopWatchdog:
     def _sample(self) -> None:
         while True:
             deadline = time.monotonic() + self._interval
+            before = _usage()
             if self._sampler_stop.wait(self._interval):
                 return
             now = time.monotonic()
@@ -96,8 +123,10 @@ class EventLoopWatchdog:
             if late_by >= self._dump_after:
                 logger.warning(
                     "The watchdog sampler itself ran %.1f seconds late; "
-                    "a stack sampled at recovery may not identify the blocker",
+                    "a stack sampled at recovery may not identify the blocker. "
+                    "Meanwhile the process used %s",
                     late_by,
+                    _usage_since(before),
                 )
             if stalled_for < self._dump_after:
                 continue

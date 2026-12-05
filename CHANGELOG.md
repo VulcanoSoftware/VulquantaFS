@@ -18,6 +18,9 @@ the fact on the commits that shipped them.
 
 ### Added
 
+- The warning for a late watchdog sampler (the whole process stood still)
+  now reports the CPU time and major page faults over the stall and the
+  process's peak memory, to tell a suspended or swapping host from busy code.
 - Optional outbound proxy per platform (`network.backends.telegram`,
   `discord`, `github`, `gitlab`; SOCKS4, SOCKS5, HTTP, and HTTPS except
   for Telegram) with no direct fallback, and `network.kill_switch`, which
