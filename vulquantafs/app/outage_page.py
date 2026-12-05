@@ -1,8 +1,8 @@
 """The ``/outage`` page: switches for the simulated platform outages.
 
-The page itself is a static shell without any data. It logs in through
-``/login`` and does everything else through ``/api/outage``, so the usual
-authentication and the admin check apply. All urls are relative, which keeps it
+The page is served to admins only, behind the same authentication as the rest
+of VulquantaFS. A browser logs in with HTTP Basic and sends that login along
+with the page's calls to ``/api/outage``. Its urls are relative, which keeps it
 working behind a reverse proxy that serves VulquantaFS under a sub path.
 """
 
@@ -22,18 +22,11 @@ OUTAGE_PAGE = """<!DOCTYPE html>
          gap: 1rem; padding: .6rem 0; border-top: 1px solid #8884; }
   .on { background: #c92a2a; color: #fff; border: 0; border-radius: 4px; }
   .error { color: #e03131; min-height: 1.5rem; }
-  [hidden] { display: none; }
 </style>
 </head>
 <body>
 <h1>Outage simulation</h1>
-<form id="login">
-  <label>Username <input id="username" autocomplete="username"></label>
-  <label>Password
-    <input id="password" type="password" autocomplete="current-password"></label>
-  <button type="submit">Log in as admin</button>
-</form>
-<main id="panel" hidden>
+<main>
   <label>Mode
     <select id="mode">
       <option value="silent">silent (calls get no answer)</option>
@@ -43,40 +36,25 @@ OUTAGE_PAGE = """<!DOCTYPE html>
   <label>Delay in seconds (slow only)
     <input id="delay" type="number" min="0" max="600" step="0.5" value="5"></label>
   <div id="rows"></div>
-  <button id="logout" type="button">Log out</button>
 </main>
 <p class="error" id="error" role="alert"></p>
 <script>
 const PLATFORMS = ["telegram", "discord", "github", "gitlab"];
 const $ = (id) => document.getElementById(id);
-const KEY = "vulquantafs-outage-token";
-
-function show(loggedIn) {
-  $("panel").hidden = !loggedIn;
-  $("login").hidden = loggedIn;
-}
-
-function logout(message) {
-  sessionStorage.removeItem(KEY);
-  show(false);
-  $("error").textContent = message || "";
-}
 
 async function api(method, path, body) {
-  const headers = { Authorization: "Bearer " + sessionStorage.getItem(KEY) };
+  const headers = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const response = await fetch(path, {
     method, headers, body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (response.status === 401) {
-    logout("Please log in again.");
-    throw new Error("Please log in again.");
+  if (response.status === 401) throw new Error("Not logged in: reload the page.");
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(response.status === 403
+      ? "Refused: this needs an admin who is not read-only. " + text
+      : text);
   }
-  if (response.status === 403) {
-    logout("This user is not an admin (or is read-only).");
-    throw new Error("This user is not an admin (or is read-only).");
-  }
-  if (!response.ok) throw new Error(await response.text());
   return response.json();
 }
 
@@ -113,30 +91,11 @@ function render(status) {
 async function refresh() {
   try {
     render(await api("GET", "api/outage"));
-    show(true);
   } catch (error) { $("error").textContent = error.message; }
 }
 
-$("login").onsubmit = async (event) => {
-  event.preventDefault();
-  $("error").textContent = "";
-  try {
-    const response = await fetch("login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        username: $("username").value, password: $("password").value,
-      }),
-    });
-    if (!response.ok) throw new Error("Login failed");
-    sessionStorage.setItem(KEY, (await response.json()).token);
-    $("password").value = "";
-    await refresh();
-  } catch (error) { $("error").textContent = error.message; }
-};
-$("logout").onclick = () => logout();
-if (sessionStorage.getItem(KEY)) refresh();
-setInterval(() => { if (!$("panel").hidden) refresh(); }, 3000);
+refresh();
+setInterval(refresh, 3000);
 </script>
 </body>
 </html>

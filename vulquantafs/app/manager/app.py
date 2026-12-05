@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from typing import List, Optional
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -29,6 +30,33 @@ def require_admin(request: Request) -> None:
     user = getattr(request.state, "user", None)
     if user is None or not user.admin:
         raise HTTPException(status_code=403, detail="Admin access required")
+
+
+def require_same_origin(request: Request) -> None:
+    """Refuse changes that another web site makes in an admin's browser.
+
+    The browser remembers the Basic login of the ``/outage`` page and would
+    attach it to such a request, and the API answers any origin (CORS).
+    A Bearer token is never attached by itself, and clients that are not
+    browsers send neither of the headers looked at here.
+    """
+    if request.headers.get("authorization", "").startswith("Bearer "):
+        return
+    site = request.headers.get("sec-fetch-site")
+    if site is not None:
+        # Set by the browser itself, and unaffected by reverse proxies.
+        allowed = site in ("same-origin", "none")
+    elif origin := request.headers.get("origin"):
+        # Plain http has no Sec-Fetch-Site.
+        hosts = (
+            request.headers.get("host"),
+            request.headers.get("x-forwarded-host"),
+        )
+        allowed = urlsplit(origin).netloc in hosts
+    else:
+        allowed = True
+    if not allowed:
+        raise HTTPException(status_code=403, detail="Cross-site request refused")
 
 
 def require_platform(platform: str) -> str:
@@ -233,13 +261,14 @@ def create_manager_app(
         return {"task_id": task_id}
 
     admin = [Depends(require_admin)]
+    change = [*admin, Depends(require_same_origin)]
 
     @app.get("/outage", dependencies=admin)
     async def get_outages():
         """The simulated outage per platform (``null`` means none)."""
         return registry.status()
 
-    @app.post("/outage/{platform}", dependencies=admin)
+    @app.post("/outage/{platform}", dependencies=change)
     async def start_outage(body: OutageStart, platform=Depends(require_platform)):
         """Start or replace one platform's simulated outage."""
         try:
@@ -248,12 +277,12 @@ def create_manager_app(
             raise HTTPException(status_code=400, detail=str(ex))
         return {"platform": platform, **outage.describe()}
 
-    @app.delete("/outage", dependencies=admin)
+    @app.delete("/outage", dependencies=change)
     async def stop_all_outages():
         registry.stop_all()
         return {"message": "All outages lifted"}
 
-    @app.delete("/outage/{platform}", dependencies=admin)
+    @app.delete("/outage/{platform}", dependencies=change)
     async def stop_outage(platform=Depends(require_platform)):
         if not registry.stop(platform):
             raise HTTPException(

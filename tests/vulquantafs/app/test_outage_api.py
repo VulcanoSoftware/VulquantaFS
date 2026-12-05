@@ -38,11 +38,44 @@ def bearer(client, user):
     return {"Authorization": f"Bearer {token}"}
 
 
-def test_the_page_is_public_but_only_for_get(client):
-    page = client.get("/outage")
-    assert page.status_code == 200
-    assert "Outage simulation" in page.text
-    assert client.delete("/outage").status_code == 401
+def test_the_page_needs_the_same_login_as_the_api(client):
+    anonymous = client.get("/outage")
+    assert anonymous.status_code == 401
+    # What makes a browser ask for the user name and password.
+    assert anonymous.headers["www-authenticate"].startswith("Basic ")
+    assert "Outage simulation" not in anonymous.text
+    assert client.get("/outage", auth=("boss", "wrong")).status_code == 401
+    assert client.get("/outage", auth=PLAIN).status_code == 403
+    for kwargs in ({"auth": ADMIN}, {"headers": bearer(client, ADMIN)}):
+        page = client.get("/outage", **kwargs)
+        assert page.status_code == 200
+        assert "Outage simulation" in page.text
+    # A read-only admin may look.
+    assert client.get("/outage", auth=READONLY_ADMIN).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "headers, status",
+    [
+        ({}, 200),
+        ({"Sec-Fetch-Site": "same-origin"}, 200),
+        ({"Sec-Fetch-Site": "cross-site"}, 403),
+        ({"Sec-Fetch-Site": "same-site"}, 403),
+        ({"Origin": "http://testserver"}, 200),
+        ({"Origin": "http://evil.example"}, 403),
+        ({"Origin": "null"}, 403),
+        (
+            {"Origin": "https://nas.example", "X-Forwarded-Host": "nas.example"},
+            200,
+        ),
+    ],
+)
+def test_another_site_cannot_use_the_browsers_login(client, headers, status):
+    response = client.post(
+        "/api/outage/github", json={"mode": "down"}, auth=ADMIN, headers=headers
+    )
+    assert response.status_code == status
+    assert (registry.get("github") is not None) == (status == 200)
 
 
 @pytest.mark.parametrize("auth", ["bearer", "basic"])

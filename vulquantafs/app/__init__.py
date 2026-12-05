@@ -68,10 +68,7 @@ def create_app(
 
     @app.middleware("http")
     async def auth_middleware(request: Request, call_next: Callable[[Any], Any]) -> Any:
-        public = request.url.path == "/login" or (
-            request.url.path == "/outage" and request.method == "GET"
-        )
-        if request.method == "OPTIONS" or public:
+        if request.method == "OPTIONS" or request.url.path == "/login":
             return await call_next(request)
 
         auth_header = request.headers.get("Authorization")
@@ -110,8 +107,20 @@ def create_app(
             return UNAUTHORIZED(str(e))
 
     @app.get(path="/outage", include_in_schema=False)
-    async def outage_page() -> Response:
-        return Response(content=OUTAGE_PAGE, media_type="text/html")
+    async def outage_page(request: Request) -> Response:
+        # Authenticated by the middleware above; a browser asks for the
+        # user name and password itself (HTTP Basic).
+        if not request.state.user.admin:
+            return FORBIDDEN("Admin access required")
+        return Response(
+            content=OUTAGE_PAGE,
+            media_type="text/html",
+            # The page must not be framed by another site (clickjacking).
+            headers={
+                "Content-Security-Policy": "frame-ancestors 'none'",
+                "Cache-Control": "no-store",
+            },
+        )
 
     manager_app = cors(
         create_manager_app(clients, config, replication=replication, cache=cache)

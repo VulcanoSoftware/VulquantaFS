@@ -142,7 +142,7 @@ Deletes a task record; `404` when unknown.
 
 ## Outage Simulation
 
-For testing how redundancy and failover behave, a platform can be made to fail inside the server process, without touching the network. These endpoints need a user with `admin: true`; everyone else gets `403`. The page at `/outage` offers the same as switches (log in with the admin account).
+For testing how redundancy and failover behave, a platform can be made to fail inside the server process, without touching the network. These endpoints need a user with `admin: true`; everyone else gets `403`. The page at `/outage` offers the same as switches. It needs the same login: the browser asks for the admin's user name and password (HTTP Basic), and anyone else gets `401` or `403`. To log out, close the browser. Changes made from another web site with that remembered login are refused; behind a reverse proxy on plain HTTP, pass the original `Host` (or `X-Forwarded-Host`) so the page's own requests are recognised.
 
 | Endpoint | Effect |
 |---|---|
