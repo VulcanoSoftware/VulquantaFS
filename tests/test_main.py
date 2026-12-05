@@ -50,7 +50,7 @@ def test_run_selects_the_event_loop_and_closes_it(selection, monkeypatch, mocker
 
     loops = []
 
-    async def capture_loop():
+    async def capture_loop(*_):
         loops.append(asyncio.get_running_loop())
 
     mocker.patch("main.main", side_effect=capture_loop)
@@ -209,7 +209,7 @@ class TestMain:
         # Setup mocks
         mock_get_logger = mocker.patch("main.logging.getLogger")
         mock_uvicorn_config = mocker.patch("main.UvicornConfig")
-        mock_server_class = mocker.patch("main.Server")
+        mock_server_class = mocker.patch("main.ManagedServer")
         mock_app = mocker.Mock()
         mock_logger = mocker.Mock()
         mock_config = mocker.Mock()
@@ -233,53 +233,49 @@ class TestMain:
             port=8080,
             loop="none",
             log_level="info",
+            timeout_graceful_shutdown=10,
         )
         mock_server_class.assert_called_once_with(config=mock_config)
         mock_server.serve.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_main(self, mocker):
-        # Setup mocks
-        mock_get_config = mocker.patch("main.get_config")
-        mock_create_clients = mocker.patch("main.create_clients")
+        config = Config.from_dict(CONFIG)
+        mocker.patch("main.get_config", return_value=config)
+        report = mocker.patch("main.log_startup_report")
+        mocker.patch("main.create_store_factory", mocker.AsyncMock())
+        order = []
+
+        def closing(name):
+            return mocker.AsyncMock(side_effect=lambda: order.append(name))
+
+        async def fake_client_create(filesystem, *args, **kwargs):
+            client = mocker.Mock()
+            client.file_api.stats.close = closing(f"stats {filesystem.name}")
+            client.metadata_api.close = closing(f"metadata {filesystem.name}")
+            return client
+
+        mocker.patch("main.Client.create", side_effect=fake_client_create)
         mock_create_app = mocker.patch("main.create_app")
         mock_run_server = mocker.patch("main.run_server")
+        mocker.patch("main.start_sftp_server", mocker.AsyncMock(return_value=None))
         mocker.patch(
             "main.start_replication_workers",
             new=mocker.AsyncMock(return_value=[]),
         )
-        mock_config = mocker.Mock()
-        mock_config.vulquantafs.server.host = "0.0.0.0"
-        mock_config.vulquantafs.server.port = 9000
-        mock_config.vulquantafs.cache.enabled = False
-        mock_config.vulquantafs.listing.message_cache_size = 1024
-        mock_config.replication_queue_file = None
 
-        mock_clients = mocker.Mock()
-        stats = mocker.Mock()
-        stats.close = mocker.AsyncMock()
-        metadata_api = mocker.Mock()
-        metadata_api.close = mocker.AsyncMock()
-        mock_clients.values.return_value = [
-            mocker.Mock(file_api=mocker.Mock(stats=stats), metadata_api=metadata_api)
-        ]
-        mock_app = mocker.Mock()
-
-        mock_get_config.return_value = mock_config
-        mock_create_clients.return_value = mock_clients
-        mock_create_app.return_value = mock_app
-        mock_run_server.return_value = None
-
-        # Call function
         await main()
 
-        # Assertions
-        mock_get_config.assert_called_once()
-        mock_create_clients.assert_called_once()
-        assert mock_create_clients.call_args.args[0] is mock_config
-        mock_create_app.assert_called_once()
-        assert mock_create_app.call_args.args[:2] == (mock_clients, mock_config)
+        report.assert_called_once_with(config)
+        clients, passed_config = mock_create_app.call_args.args[:2]
+        assert set(clients) == {"media", "notes"} and passed_config is config
         mock_run_server.assert_called_once_with(
-            mock_app, "0.0.0.0", 9000, "VulquantaFS"
+            mock_create_app.return_value, "0.0.0.0", 8080, "VulquantaFS", mocker.ANY
         )
-        stats.close.assert_awaited_once()
+        # Per file system the stats are written before the metadata closes.
+        assert order == [
+            "stats notes",
+            "metadata notes",
+            "stats media",
+            "metadata media",
+        ]

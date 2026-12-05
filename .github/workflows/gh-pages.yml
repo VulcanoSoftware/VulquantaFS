@@ -2,8 +2,17 @@ name: Deploy site to GitHub Pages
 
 # One Pages site per repository: the Next.js web frontend at the site root and
 # the Docusaurus documentation under /docs/, both served beneath the
-# repository's own name (e.g. /VulquantaFS/ and /VulquantaFS/docs/) and
-# assembled into a single artifact below.
+# repository's own name (e.g. /VulquantaFS/ and /VulquantaFS/docs/).
+#
+# The same site carries the previews of open pull requests and branches under
+# /pr-preview/<pr number or branch id>/. A Pages deployment replaces the whole
+# site, so every run assembles production plus all previews that should exist
+# now (see .github/scripts/pages_preview.py). pages-preview.yml starts a run
+# when a branch or pull request changes.
+#
+# A run on a preview/** branch deploys too (the github-pages environment has to
+# allow those branches), which makes previews work before the default branch
+# has this workflow. Production is always built from the default branch.
 
 on:
   push:
@@ -12,42 +21,52 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
+# Each run builds the complete current state, so a pending run that GitHub
+# replaces with a newer one loses nothing.
 concurrency:
   group: "pages"
   cancel-in-progress: false
 
 jobs:
-  build:
+  plan:
+    # Only the default branch and preview/** branches may publish the site.
+    if: >-
+      github.ref_name == github.event.repository.default_branch ||
+      startsWith(github.ref_name, 'preview/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      previews: ${{ steps.plan.outputs.previews }}
+      builds: ${{ steps.plan.outputs.builds }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: plan
+        run: python3 .github/scripts/pages_preview.py plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+
+  production:
+    needs: plan
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          # Whatever branch the run is on, production is the default branch.
+          ref: ${{ github.event.repository.default_branch }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
         with:
           node-version: '24'
-          cache: 'npm'
-          cache-dependency-path: |
-            ./vulquantafs-gh-pages/package-lock.json
-            ./docusaurus/package-lock.json
-
-      - name: Setup Pages
-        uses: actions/configure-pages@v6
-        with:
-          static_site_generator: next
-
-      - name: Restore cache
-        uses: actions/cache@v5
-        with:
-          path: |
-            ./vulquantafs-gh-pages/.next/cache
-          key: ${{ runner.os }}-nextjs-${{ hashFiles('./vulquantafs-gh-pages/package-lock.json') }}-${{ hashFiles('./vulquantafs-gh-pages/**/*.js', './vulquantafs-gh-pages/**/*.jsx', './vulquantafs-gh-pages/**/*.ts', './vulquantafs-gh-pages/**/*.tsx') }}
-          restore-keys: |
-            ${{ runner.os }}-nextjs-${{ hashFiles('./vulquantafs-gh-pages/package-lock.json') }}-
+          # No dependency cache: preview builds run branch code in this
+          # workflow and must not be able to poison what production uses.
+          package-manager-cache: false
 
       - name: Install dependencies
         run: npm ci
@@ -73,24 +92,147 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
 
-      - name: Assemble the Pages artifact
+      - name: Assemble the production site
         run: |
-          mkdir -p site
+          mkdir -p site/docs
           cp -r vulquantafs-gh-pages/out/. site/
           cp -r docusaurus/build/. site/docs/
 
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
+          name: pages-production
           path: ./site
+          include-hidden-files: true
+          retention-days: 1
+          overwrite: true
+
+  preview:
+    needs: plan
+    if: needs.plan.outputs.builds != '[]'
+    runs-on: ubuntu-latest
+    # Runs code from the branch: read access only, no stored credentials.
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        preview: ${{ fromJSON(needs.plan.outputs.builds) }}
+    name: preview ${{ matrix.preview.id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.preview.sha }}
+          persist-credentials: false
+
+      - name: Check that the branch can be built under a sub directory
+        run: |
+          if ! grep -q NEXT_BASE_PATH vulquantafs-gh-pages/next.config.ts; then
+            echo "::error::This branch predates the Pages previews; merge the default branch into it."
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Resolve the base path
+        id: base
+        run: echo "path=/${GITHUB_REPOSITORY#*/}/pr-preview/${PREVIEW_ID}" >> "$GITHUB_OUTPUT"
+        env:
+          PREVIEW_ID: ${{ matrix.preview.id }}
+
+      - name: Build the web frontend
+        run: npm ci && npm run build
+        working-directory: ./vulquantafs-gh-pages
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          NEXT_BASE_PATH: ${{ steps.base.outputs.path }}
+
+      - name: Build the documentation
+        run: npm ci && npm run build
+        working-directory: ./docusaurus
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          DOCS_BASE_URL: ${{ steps.base.outputs.path }}/docs/
+
+      - name: Assemble the preview
+        run: |
+          mkdir -p site/docs
+          cp -r vulquantafs-gh-pages/out/. site/
+          cp -r docusaurus/build/. site/docs/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pages-preview-${{ matrix.preview.id }}-${{ matrix.preview.sha }}
+          path: ./site
+          include-hidden-files: true
+          retention-days: 90
+          overwrite: true
 
   deploy:
+    needs: [ plan, production, preview ]
+    # A failed preview build must not stop the deployment; a failed
+    # production build must.
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      needs.production.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
+      pull-requests: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    needs: build
     steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v5
+        with:
+          name: pages-production
+          path: ./site
+
+      - name: Add the previews
+        id: assemble
+        run: python3 .github/scripts/pages_preview.py assemble site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PREVIEWS: ${{ needs.plan.outputs.previews }}
+
+      # Branches that still carry the older preview workflow overlay their
+      # preview on this copy of the site; without it they would drop ours.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pages-site-state
+          path: ./site
+          include-hidden-files: true
+          retention-days: 90
+          overwrite: true
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: ./site
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
+
+      - name: Report on the pull requests
+        if: ${{ !cancelled() && steps.assemble.outcome == 'success' }}
+        run: python3 .github/scripts/pages_preview.py comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT: ${{ steps.assemble.outputs.report }}
+          DEPLOYED: ${{ steps.deployment.outcome == 'success' }}
+          # GitHub serves the site under the repository's exact name.
+          SITE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

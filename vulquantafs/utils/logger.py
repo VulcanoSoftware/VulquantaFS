@@ -1,13 +1,16 @@
+import atexit
 import logging
 import logging.handlers
 import queue
 import threading
+from typing import Optional
 
 _FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 _DATEFMT = "%Y-%m-%d %H:%M:%S"
 
 _lock = threading.Lock()
 _installed = False
+_listener: Optional[logging.handlers.QueueListener] = None
 
 
 def setup_logging(
@@ -25,7 +28,7 @@ def setup_logging(
     The queue put never blocks; the listener thread pays the write, and
     a stalled stream costs it buffer instead of the event loop.
     """
-    global _installed
+    global _installed, _listener
     with _lock:
         if _installed:
             return
@@ -39,6 +42,10 @@ def setup_logging(
             records, handler, respect_handler_level=False
         )
         listener.start()
+        _listener = listener
+        # The writer is a daemon thread: without this, the last lines of a
+        # shutdown are lost when the interpreter exits.
+        atexit.register(stop_logging)
         root = logging.getLogger()
         # ``basicConfig`` would silently do nothing once any library has
         # configured the root logger; the queue handler has to be there.
@@ -49,6 +56,20 @@ def setup_logging(
         for noisy in ("telethon.client.downloads", "telethon.client.uploads"):
             logging.getLogger(noisy).setLevel(max(level, logging.WARNING))
         _installed = True
+
+
+def stop_logging(timeout: float = 5.0) -> None:
+    """Write out the queued records and stop the writer thread.
+
+    Bounded, because a blocked stdout must not keep the process alive.
+    """
+    global _listener
+    listener, _listener = _listener, None
+    if listener is None:
+        return
+    writer = threading.Thread(target=listener.stop, daemon=True)
+    writer.start()
+    writer.join(timeout)
 
 
 setup_logging()

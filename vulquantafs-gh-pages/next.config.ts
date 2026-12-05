@@ -14,6 +14,10 @@ const dockerHubNamespace = (
   process.env.DOCKERHUB_NAMESPACE || owner
 ).toLowerCase();
 
+// The Pages preview build serves the site from a sub directory and says so
+// with NEXT_BASE_PATH.
+const basePath = process.env.NEXT_BASE_PATH || `/${repo}`;
+
 const nextConfig: NextConfig = {
   output: "export",
   trailingSlash: true,
@@ -22,8 +26,8 @@ const nextConfig: NextConfig = {
   // /VulquantaFS/, and the all-lowercase spelling is a plain 404. The
   // base path therefore follows the repository name as written in
   // GITHUB_REPOSITORY, like the Pages URL below.
-  basePath: `/${repo}`,
-  assetPrefix: `/${repo}`,
+  basePath,
+  assetPrefix: basePath,
   images: {
     loader: "custom",
     loaderFile: "image-loader.js",

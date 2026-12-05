@@ -26,7 +26,12 @@ from telethon.tl.types import InputDocumentFileLocation, PeerChannel
 
 from vulquantafs.backends.telegram.interface import ITDLibClient
 from vulquantafs.config import Config, get_config
-from vulquantafs.errors import RpcTimeoutError, TechnicalError, UnDownloadableMessage
+from vulquantafs.errors import (
+    RpcSlotTimeoutError,
+    RpcTimeoutError,
+    TechnicalError,
+    UnDownloadableMessage,
+)
 from vulquantafs.reqres import (
     DeleteMessagesReq,
     Document,
@@ -53,8 +58,10 @@ from vulquantafs.reqres import (
     aclose_content,
 )
 from vulquantafs.utils.chunk_cache import chunk_cache
+from vulquantafs.utils.lifecycle import interruptible_prompt
 from vulquantafs.utils.message_cache import channel_cache
 from vulquantafs.utils.others import exclude_none
+from vulquantafs.utils.proxy import telethon_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -115,6 +122,15 @@ class TelethonAPI(ITDLibClient):
     def _transfer_client(self) -> TelegramClient:
         return next(self.__transfer_cycle)
 
+    async def close(self) -> None:
+        results = await asyncio.gather(
+            *(client.disconnect() for client in self._transfer_clients),
+            return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+
     def _drop_silent_sender(self, client: TelegramClient) -> None:
         """Discard a sender whose request went unanswered.
 
@@ -145,7 +161,11 @@ class TelethonAPI(ITDLibClient):
     async def _connected_rpc(
         self, what: str, client: TelegramClient, action: Callable[[], Awaitable[T]]
     ) -> T:
+        started = False
+
         async def run() -> T:
+            nonlocal started
+            started = True
             # Telethon stops auto-reconnecting after its retry budget.
             # A later queue attempt must be able to use the same session
             # after the network returns, without restarting the server.
@@ -157,7 +177,12 @@ class TelethonAPI(ITDLibClient):
 
         try:
             return await self._bounded(what, run())
+        except RpcSlotTimeoutError:
+            # Never sent: nothing says this sender is broken.
+            raise
         except asyncio.CancelledError as ex:
+            if not started:
+                raise
             # The request died mid-flight -- to a caller's bound or at
             # shutdown. Whatever the state the sender is in now, a call
             # that comes later must start from a connection that is
@@ -649,6 +674,7 @@ async def open_extra_connections(
                     config.telegram.api_id,
                     config.telegram.api_hash,
                     receive_updates=False,
+                    proxy=telethon_proxy(config.network.telegram),  # type: ignore[arg-type]
                 )
                 await pending.connect()
                 connections.append(pending)
@@ -682,26 +708,40 @@ async def login_as_account(config: Config) -> TelegramClient:
     api_id = config.telegram.api_id
     api_hash = config.telegram.api_hash
 
+    proxy = telethon_proxy(config.network.telegram)
     session = Session(config.telegram.account.session_file)
     if sess := session.get():
-        client = _RPCOnlyTelegramClient(sess, api_id, api_hash, receive_updates=False)
+        client = _RPCOnlyTelegramClient(
+            sess,
+            api_id,
+            api_hash,
+            receive_updates=False,
+            proxy=proxy,  # type: ignore[arg-type]
+        )
         await client.connect()
     else:
         client = _RPCOnlyTelegramClient(
-            StringSession(), api_id, api_hash, receive_updates=False
+            StringSession(),
+            api_id,
+            api_hash,
+            receive_updates=False,
+            proxy=proxy,  # type: ignore[arg-type]
         )
         await client.connect()
 
-        phone_number = input("Phone number (with country code): ")
+        with interruptible_prompt():
+            phone_number = input("Phone number (with country code): ")
         sms_req = await client.send_code_request(phone_number, force_sms=False)
-        code = input("Enter the code you received: ")
+        with interruptible_prompt():
+            code = input("Enter the code you received: ")
 
         try:
             await client.sign_in(
                 phone=phone_number, code=code, phone_code_hash=sms_req.phone_code_hash
             )
         except SessionPasswordNeededError:
-            password = input("Enter the 2FA password: ")
+            with interruptible_prompt():
+                password = input("Enter the 2FA password: ")
             await client.sign_in(password=password)
         except Exception as e:
             logger.error(f"Failed to sign in: {e}")
@@ -752,6 +792,7 @@ async def login_as_bots(config: Config) -> List[TelegramClient]:
                 api_id,
                 api_hash,
                 receive_updates=False,
+                proxy=telethon_proxy(config.network.telegram),  # type: ignore[arg-type]
             )
             if sess is None:
                 dc_id, dc_ip, dc_port = dc_order[attempts % len(dc_order)]

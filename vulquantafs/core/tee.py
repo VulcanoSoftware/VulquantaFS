@@ -31,11 +31,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, AsyncGenerator, Awaitable, Callable, Deque, Dict, List
 
-from vulquantafs.errors import TechnicalError
+from vulquantafs.errors import RpcTimeoutError, TechnicalError
 from vulquantafs.reqres import (
     FileMessageFromStream,
     Replica,
@@ -50,6 +51,18 @@ logger = logging.getLogger(__name__)
 # those extra buffers small on live streams as well as bounding the branch.
 LIVE_FEED_CHUNK_BYTES = 64 * 1024
 
+# The supervisor of a tee'd upload cuts a primary that stopped making progress
+# when a mirror can carry the upload without it. Otherwise the client waits for
+# the primary's whole RPC bound, which outlasts FileZilla's 20 s inactivity
+# timeout.
+PRIMARY_STALL_POLL_SECONDS = 0.5
+# Every mirror copy is stored and the primary has read everything: how long its
+# confirmation may still take.
+PRIMARY_DONE_GRACE_SECONDS = 5.0
+# The primary takes no bytes although some are waiting for it: how long until a
+# starving (or finished) mirror goes on without it.
+PRIMARY_STALLED_GRACE_SECONDS = 10.0
+
 
 class TeeBranch:
     """A bounded byte queue between the source and one store."""
@@ -63,6 +76,10 @@ class TeeBranch:
         self._detached = False
         self._changed = asyncio.Condition()
         self.has_alternative = False
+        # Counts the chunks the consumer took, as a sign of life.
+        self.consumed_chunks = 0
+        # The producer is waiting for room in this branch.
+        self.producer_waiting = False
 
     @property
     def buffered(self) -> int:
@@ -81,12 +98,16 @@ class TeeBranch:
         if not data or self._detached:
             return
         async with self._changed:
-            while (
-                self._buffered
-                and self._buffered + len(data) > self._capacity
-                and not self._detached
-            ):
-                await self._changed.wait()
+            try:
+                while (
+                    self._buffered
+                    and self._buffered + len(data) > self._capacity
+                    and not self._detached
+                ):
+                    self.producer_waiting = True
+                    await self._changed.wait()
+            finally:
+                self.producer_waiting = False
             if self._detached:
                 return
             self._chunks.append(data)
@@ -120,6 +141,7 @@ class TeeBranch:
                     return
                 data = self._chunks.popleft()
                 self._buffered -= len(data)
+                self.consumed_chunks += 1
                 self._changed.notify_all()
             yield data
 
@@ -285,6 +307,17 @@ class TeeUpload:
         consumers = asyncio.gather(
             primary_task, *self._tasks.values(), return_exceptions=True
         )
+        # Why the supervisor cut the primary, when it did.
+        cut: List[str] = []
+        supervisor = (
+            asyncio.create_task(
+                self._supervise(
+                    primary_branch, primary_task, lambda: source_finished, cut
+                )
+            )
+            if upload_primary is not None and self._tasks
+            else None
+        )
         in_flight: set[asyncio.Future[Any]] = {producer, consumers}
         try:
             done, _ = await asyncio.wait(in_flight, return_when=asyncio.FIRST_COMPLETED)
@@ -293,8 +326,10 @@ class TeeUpload:
             total = await producer if producer in done or source_finished else None
             await consumers
             if primary_task.cancelled():
-                outcome: BaseException | None = TechnicalError(
-                    "Primary upload cancelled"
+                outcome: BaseException | None = (
+                    RpcTimeoutError(cut[0])
+                    if cut
+                    else TechnicalError("Primary upload cancelled")
                 )
             else:
                 outcome = primary_task.exception()
@@ -306,10 +341,72 @@ class TeeUpload:
                 total,
             )
         finally:
+            if supervisor is not None:
+                supervisor.cancel()
             producer.cancel()
             consumers.cancel()
             await asyncio.gather(producer, consumers, return_exceptions=True)
             await self.abort()
+
+    async def _supervise(
+        self,
+        primary: TeeBranch,
+        primary_task: asyncio.Task[Any],
+        source_finished: Callable[[], bool],
+        cut: List[str],
+    ) -> None:
+        """Cancel a stalled primary, but only if a mirror can take over.
+
+        A primary whose mirrors all failed is never cut: it is then the only
+        store that can still complete the upload.
+        """
+        quiet = 0.0
+        consumed = primary.consumed_chunks
+        last = time.monotonic()
+        while not primary_task.done():
+            await asyncio.sleep(PRIMARY_STALL_POLL_SECONDS)
+            now = time.monotonic()
+            # A frozen process is not a silent primary: one late wake-up
+            # counts for two polls at most.
+            elapsed = min(now - last, 2 * PRIMARY_STALL_POLL_SECONDS)
+            last = now
+            if primary_task.done() or primary.detached:
+                return
+
+            grace = None
+            if source_finished() and all(t.done() for t in self._tasks.values()):
+                if any(
+                    not t.cancelled() and t.exception() is None
+                    for t in self._tasks.values()
+                ):
+                    grace = (
+                        PRIMARY_STALLED_GRACE_SECONDS
+                        if primary.buffered
+                        else PRIMARY_DONE_GRACE_SECONDS
+                    )
+            elif primary.producer_waiting and any(
+                # A live mirror with nothing left to read: the primary is
+                # what holds the shared source back.
+                not task.done() and not self._branches[key].buffered
+                for key, task in self._tasks.items()
+            ):
+                grace = PRIMARY_STALLED_GRACE_SECONDS
+
+            if grace is None or primary.consumed_chunks != consumed:
+                consumed = primary.consumed_chunks
+                quiet = 0.0
+                continue
+            quiet += elapsed
+            if quiet >= grace:
+                reason = (
+                    f"Primary store {primary.key} made no progress for {grace:g}s; "
+                    "the upload goes on with the mirror stores"
+                )
+                logger.warning(reason)
+                cut.append(reason)
+                primary_task.cancel()
+                await primary.detach()
+                return
 
     async def collect(self) -> Dict[str, Replica | Exception]:
         """Wait for every mirror; a failed one is returned as its error."""

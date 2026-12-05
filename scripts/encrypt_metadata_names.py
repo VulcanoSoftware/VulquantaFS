@@ -32,6 +32,7 @@ from vulquantafs.crypto.path_names import (
     encrypt_path_name,
     is_encrypted_path_name,
 )
+from vulquantafs.utils.proxy import apply_github_proxy
 
 
 def _encrypt_component(key: bytes, name: str) -> str:
@@ -79,7 +80,8 @@ def main() -> int:
         print("no github_repo metadata backend configured.")
         return 1
 
-    repo = Github(gh_repo_cfg.access_token).get_repo(gh_repo_cfg.repo)
+    github = apply_github_proxy(Github(gh_repo_cfg.access_token), cfg.network.github)
+    repo = github.get_repo(gh_repo_cfg.repo)
     branch = gh_repo_cfg.commit
 
     ref = repo.get_git_ref(f"heads/{branch}")

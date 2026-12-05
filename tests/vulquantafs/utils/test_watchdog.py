@@ -61,6 +61,9 @@ def test_a_delayed_sampler_does_not_blame_the_recovery_stack(caplog, mocker):
     clock = mocker.Mock()
     clock.monotonic.side_effect = [0, 62, 62]
     mocker.patch.object(watchdog, "time", clock)
+    mocker.patch.object(
+        watchdog, "_usage", side_effect=[(1.0, 5, 300), (1.2, 905, 1500)]
+    )
     mocker.patch.object(dog._sampler_stop, "wait", side_effect=[False, True])
     mocker.patch.object(watchdog, "_thread_stack", return_value="socket.recv_into")
 
@@ -68,4 +71,5 @@ def test_a_delayed_sampler_does_not_blame_the_recovery_stack(caplog, mocker):
 
     assert "sampler itself ran 61.0 seconds late" in caplog.text
     assert "may not identify the blocker" in caplog.text
+    assert "0.2 s of CPU, 900 major page faults, peak memory 1500 MiB" in caplog.text
     assert "socket.recv_into" in caplog.text

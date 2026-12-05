@@ -9,6 +9,7 @@ from typing import AsyncIterator, Awaitable, Callable, List, Optional
 
 from vulquantafs.core import Ops
 from vulquantafs.errors import TechnicalError
+from vulquantafs.utils.limits import UPLOAD_SLOT_WAIT_SECONDS, upload_slots
 
 logger = logging.getLogger(__name__)
 
@@ -492,10 +493,30 @@ class WriteHandle(Handle):
         sent = 0
         saw_eof = False
         started = time.monotonic()
+        slots = upload_slots.get()
+        holding = False
+
+        # A slot covers the time the stores work on bytes already received.
+        # It is given back while waiting for the client, which therefore can
+        # never keep another upload out.
+        def give_back() -> None:
+            nonlocal holding
+            if holding:
+                holding = False
+                slots.release()
+
+        async def take_turn() -> None:
+            nonlocal holding
+            try:
+                await asyncio.wait_for(slots.acquire(), UPLOAD_SLOT_WAIT_SECONDS)
+                holding = True
+            except asyncio.TimeoutError:
+                logger.debug("No upload slot for %s; carrying on", self._path)
 
         async def stream() -> AsyncIterator[bytes]:
             nonlocal sent, saw_eof
             while True:
+                give_back()
                 chunk = await queue.get()
                 if chunk is None:
                     saw_eof = True
@@ -505,11 +526,14 @@ class WriteHandle(Handle):
                         self._path,
                         sent,
                     )
+                    # Held until the stores have confirmed the file.
+                    await take_turn()
                     return
                 sent += len(chunk)
                 self._queued_bytes -= len(chunk)
                 async with cond:
                     cond.notify_all()
+                await take_turn()
                 yield chunk
 
         logger.info("Streaming upload of %s started", self._path)
@@ -544,6 +568,7 @@ class WriteHandle(Handle):
                 rate,
             )
         finally:
+            give_back()
             async with cond:
                 cond.notify_all()
 

@@ -1,0 +1,63 @@
+# Keeps the Pages previews (see gh-pages.yml) up to date: whenever a branch or
+# a pull request changes, it starts a site deployment. A preview/** branch
+# deploys from itself; every other change deploys from the default branch,
+# which the github-pages environment always allows.
+
+name: pages-preview
+
+on:
+  push:
+    branches-ignore: [ master ]
+  pull_request:
+    types: [ opened, reopened, closed ]
+  delete:
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    # Forks get no previews: their code would be served from this site.
+    if: >-
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (github.event_name != 'delete' || github.event.ref_type == 'branch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: write
+    steps:
+      - name: Remove the comment of a closed pull request
+        if: github.event_name == 'pull_request' && github.event.action == 'closed'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${NUMBER}/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- vulquantafs-pages-preview -->"))) | .id' |
+          while read -r id; do
+            gh api --method DELETE "repos/${GITHUB_REPOSITORY}/issues/comments/${id}"
+          done
+
+      - name: Redeploy the site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          BRANCH: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          deploy() {
+            gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$1"
+          }
+          if [[ "$EVENT" != "delete" && "$BRANCH" == preview/* ]]; then
+            # A closed pull request's branch may be gone already.
+            deploy "$BRANCH" && exit 0
+          fi
+          # A default branch without preview support would deploy the site
+          # without any preview: leave the live site alone then.
+          if gh api "repos/${GITHUB_REPOSITORY}/contents/.github/scripts/pages_preview.py?ref=${DEFAULT_BRANCH}" --silent; then
+            deploy "$DEFAULT_BRANCH"
+          else
+            echo "::notice::${DEFAULT_BRANCH} has no preview support yet; only preview/** branches are previewed."
+          fi

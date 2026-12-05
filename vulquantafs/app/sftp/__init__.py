@@ -10,6 +10,7 @@ from vulquantafs.core import Clients
 
 from .host_key import load_or_create_host_key
 from .server import (
+    SessionRegistry,
     TGFSSFTPServer,
     TGFSSSHServer,
     make_server_factory,
@@ -19,10 +20,13 @@ from .server import (
 logger = logging.getLogger(__name__)
 
 MIB = 1024 * 1024
+LOGIN_TIMEOUT_SECONDS = 30
 
 
 async def start_sftp_server(
-    clients: Clients, config: Config
+    clients: Clients,
+    config: Config,
+    sessions: Optional[SessionRegistry] = None,
 ) -> Optional[asyncssh.SSHAcceptor]:
     """Start the SFTP listener, or return ``None`` when it is switched off.
 
@@ -41,10 +45,12 @@ async def start_sftp_server(
     acceptor = await asyncssh.listen(
         host=sftp_cfg.host,
         port=sftp_cfg.port,
-        server_factory=make_server_factory(config),
+        server_factory=make_server_factory(config, sessions),
         server_host_keys=[host_key],
         sftp_factory=make_sftp_factory(clients, config),
         allow_scp=True,
+        # Unauthenticated connections count towards the session cap too.
+        login_timeout=LOGIN_TIMEOUT_SECONDS,
     )
 
     logger.info("Starting SFTP server on %s:%s", sftp_cfg.host, sftp_cfg.port)
@@ -72,5 +78,6 @@ def _warn_when_buffer_disk_is_small(sftp_cfg: SFTPConfig) -> None:
 __all__ = [
     "TGFSSFTPServer",
     "TGFSSSHServer",
+    "SessionRegistry",
     "start_sftp_server",
 ]

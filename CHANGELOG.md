@@ -18,10 +18,26 @@ the fact on the commits that shipped them.
 
 ### Added
 
+- The warning for a late watchdog sampler (the whole process stood still)
+  now reports the CPU time and major page faults over the stall and the
+  process's peak memory, to tell a suspended or swapping host from busy code.
+- Optional outbound proxy per platform (`network.backends.telegram`,
+  `discord`, `github`, `gitlab`; SOCKS4, SOCKS5, HTTP, and HTTPS except
+  for Telegram) with no direct fallback, and `network.kill_switch`, which
+  refuses to start when a needed proxy does not carry a connection. The
+  config generator has a matching Network section.
+- A start-up report: host and version details, the outbound route of every
+  platform and the configuration with all secrets redacted.
+- A narrated, ordered shutdown on `Ctrl+C` and `SIGTERM`.
+- Limits of 32 SFTP sessions, 8 streaming SFTP uploads (soft, see the
+  deployment guide) and 128 Telegram requests in flight.
+- Admin-only simulated platform outages (`/api/outage` and the `/outage`
+  page) and the user flag `admin`.
+- GitHub Pages previews of pull requests and branches.
+- The Docker images record the commit they were built from.
 - A project logo, now visible across the project: in the README, as the
   favicon, navbar logo, docs hero image and social card of the
-  documentation site, and on the web frontend's landing page and the
-  Telegram Mini App login screen.
+  documentation site, and on the web frontend's landing page.
 - Git-backed metadata stores (GitHub and GitLab, tree layout) take a new
   `squash_history_max_commits` setting (default `0`, off). Once the
   branch's commit history grows past it, the periodic heal rewrites the
@@ -56,7 +72,18 @@ the fact on the commits that shipped them.
   equivalent) turns a catch-up sync over thousands of blobs from a chain
   of round trips into a handful of parallel ones.
 
+### Removed
+
+- The Telegram Mini App, and the manager API endpoints only it used
+  (`GET /api/message/{channel_id}/{message_id}` and `POST /api/import`).
+  **Breaking** for anything that called them.
+
 ### Fixed
+
+- With `sync: tee`, a primary store that stalls no longer holds up an upload
+  that a mirror can complete.
+- A frozen process no longer makes the Telegram part bound and the Discord
+  live-part bound fail healthy uploads when it recovers.
 
 - A Telegram hiccup at startup (the 12 simultaneous fresh bot sign-ins of
   the fix-build preview all hit `RPC_CALL_FAIL` and the container exited)

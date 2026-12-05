@@ -36,7 +36,12 @@ COPY --from=builder /usr/local/bin /usr/local/bin
 # Copy application code
 COPY vulquantafs/ ./vulquantafs/
 COPY asgidav/ ./asgidav/
-COPY main.py ./
+COPY main.py pyproject.toml ./
+
+# Shown in the startup report. The CI workflows pass the commit; a plain
+# `docker build` leaves it empty.
+ARG VULQUANTAFS_COMMIT=
+ENV VULQUANTAFS_COMMIT=${VULQUANTAFS_COMMIT}
 
 # Create non-root user
 RUN useradd --create-home --shell /bin/bash vulquantafs

@@ -1,5 +1,6 @@
 from .base import (
     PendingCommitError,
+    RpcSlotTimeoutError,
     RpcTimeoutError,
     TechnicalError,
     is_store_outage,
@@ -30,6 +31,7 @@ __all__ = [
     "PendingCommitError",
     "is_store_outage",
     "RpcTimeoutError",
+    "RpcSlotTimeoutError",
     "DirectoryIsNotEmpty",
     "FileOrDirectoryAlreadyExists",
     "FileOrDirectoryDoesNotExist",

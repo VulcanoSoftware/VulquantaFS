@@ -10,6 +10,7 @@ from typing import (
     Callable,
     List,
     Optional,
+    Set,
     TypeVar,
     Union,
     cast,
@@ -104,6 +105,37 @@ def translate_errors(
     return wrapper
 
 
+# Every session costs a handshake and per-packet crypto; clients such as
+# FileZilla open one per parallel transfer and can pile up hundreds while a
+# backend is slow.
+MAX_SESSIONS = 32
+
+
+class SessionRegistry:
+    """The open SSH connections: refuses those beyond the cap and closes
+    the rest at shutdown. Only used from the event loop."""
+
+    def __init__(self, limit: int = MAX_SESSIONS):
+        self.limit = limit
+        self._open: Set[asyncssh.SSHServerConnection] = set()
+
+    def __len__(self) -> int:
+        return len(self._open)
+
+    def admit(self, conn: asyncssh.SSHServerConnection) -> bool:
+        if len(self._open) >= self.limit:
+            return False
+        self._open.add(conn)
+        return True
+
+    def forget(self, conn: asyncssh.SSHServerConnection) -> None:
+        self._open.discard(conn)
+
+    def close_all(self) -> None:
+        for conn in list(self._open):
+            conn.close()
+
+
 class TGFSSSHServer(asyncssh.SSHServer):
     """Authenticates SSH connections against the very same users as WebDAV.
 
@@ -114,14 +146,23 @@ class TGFSSSHServer(asyncssh.SSHServer):
     listed in ``vulquantafs.users`` so the readonly flag keeps applying.
     """
 
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, sessions: Optional[SessionRegistry] = None):
         self._config = config
+        self._sessions = sessions
         self._conn: Optional[asyncssh.SSHServerConnection] = None
 
     def connection_made(self, conn: asyncssh.SSHServerConnection) -> None:
         self._conn = conn
+        if self._sessions is not None and not self._sessions.admit(conn):
+            logger.warning(
+                "Refusing an SFTP session: %d are already open", self._sessions.limit
+            )
+            # Not from inside this callback: asyncssh is still setting up.
+            asyncio.get_running_loop().call_soon(conn.abort)
 
     def connection_lost(self, exc: Optional[Exception]) -> None:
+        if self._sessions is not None and self._conn is not None:
+            self._sessions.forget(self._conn)
         if exc:
             logger.debug("SFTP connection lost: %s", exc)
 
@@ -759,9 +800,13 @@ def make_sftp_factory(
     return factory
 
 
-def make_server_factory(config: Config) -> Callable[[], TGFSSSHServer]:
+def make_server_factory(
+    config: Config, sessions: Optional[SessionRegistry] = None
+) -> Callable[[], TGFSSSHServer]:
+    registry = sessions if sessions is not None else SessionRegistry()
+
     def factory() -> TGFSSSHServer:
-        return TGFSSSHServer(config)
+        return TGFSSSHServer(config, registry)
 
     return factory
 
@@ -769,6 +814,7 @@ def make_server_factory(config: Config) -> Callable[[], TGFSSSHServer]:
 __all__ = [
     "TGFSSFTPServer",
     "TGFSSSHServer",
+    "SessionRegistry",
     "make_server_factory",
     "make_sftp_factory",
 ]
