@@ -48,6 +48,8 @@ from vulquantafs.reqres import (
     aclose_content,
 )
 from vulquantafs.utils.message_cache import channel_cache
+from vulquantafs.utils.outage import check_outage
+from vulquantafs.utils.watchdog import stall_tolerant_timeout
 
 from .client import DiscordBotAPI, SentMessage, is_transient
 
@@ -149,6 +151,9 @@ class DiscordStore(IStore):
 
     async def _retry(self, what: str, action):
         """Run ``action()`` again on transient failures, with backoff."""
+        # Every store operation enters here, so a simulated outage
+        # refuses them all before the first attempt is made.
+        check_outage("discord")
         last: Optional[Exception] = None
         for attempt in range(1, self._max_retries + 1):
             try:
@@ -363,7 +368,10 @@ class DiscordStore(IStore):
             if not live:
                 return await self._send_part(data, name)
             try:
-                async with asyncio.timeout(LIVE_PART_TIMEOUT_S):
+                # Tolerant of loop stalls: a frozen loop delays the HTTP
+                # answer without Discord being slow, and the timeout's
+                # whole job is to bound Discord's own silence.
+                async with stall_tolerant_timeout(LIVE_PART_TIMEOUT_S):
                     return await self._send_part(data, name)
             except TimeoutError as ex:
                 raise RpcTimeoutError(
@@ -399,7 +407,9 @@ class DiscordStore(IStore):
                 if size >= 0:
                     limit = min(limit, remaining)
                 try:
-                    async with asyncio.timeout(LIVE_PART_TIMEOUT_S if live else None):
+                    async with stall_tolerant_timeout(
+                        LIVE_PART_TIMEOUT_S if live else None
+                    ):
                         await self._upload_slots.acquire()
                 except TimeoutError as ex:
                     raise RpcTimeoutError(

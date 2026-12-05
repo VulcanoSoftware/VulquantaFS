@@ -4,6 +4,7 @@ import time
 from dataclasses import dataclass
 from typing import Awaitable, List, Optional
 
+from telethon.errors import RpcCallFailError, ServerError
 from telethon.helpers import generate_random_long
 
 from vulquantafs.config import get_config
@@ -196,16 +197,30 @@ class FileUploader:
 
             except Exception as e:
                 retrying_timeout |= isinstance(e, RpcTimeoutError)
-                if retrying_timeout and not self._store_alive():
-                    # The store stayed silent for the whole part bound and
-                    # nothing came back to say otherwise: it is
+                if (
+                    not self._store_alive()
+                    and flood_wait_seconds(e) is None
+                    and isinstance(
+                        e,
+                        # Telegram saying so itself: a 5xx "internal
+                        # issues" / "no workers running" (ServerError),
+                        # the same as an RpcCallFailError, or a fetch
+                        # that timed out. A one-off dropped response on
+                        # an otherwise healthy store is none of these
+                        # and keeps the retry budget below.
+                        (ServerError, RpcCallFailError, TimeoutError),
+                    )
+                ):
+                    # The store has answered nothing within the part
+                    # bound and reports being broken on top: it is
                     # unresponsive, not flaky. Retrying against the same
                     # dead connection burns the SFTP client's patience --
                     # its write acknowledgements are frozen while every
-                    # worker is stuck -- before the write can fail over to a
-                    # mirror store, so let the failure travel now. A store
-                    # that is still answering other parts is covered by the
-                    # retry budget below instead.
+                    # worker is stuck -- before the write can fail over
+                    # to a mirror store, so let the failure travel now.
+                    # A store that is still answering other parts keeps
+                    # the retry budget, and a FLOOD_WAIT is the store
+                    # speaking, so both of those keep retrying.
                     raise
 
                 if attempt == MAX_PART_ATTEMPTS:

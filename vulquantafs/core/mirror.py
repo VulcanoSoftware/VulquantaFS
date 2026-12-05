@@ -53,7 +53,6 @@ which is which.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
@@ -63,6 +62,7 @@ from vulquantafs.backends.base import IStore
 from vulquantafs.core.tee import TeeBranch, TeeFileMessage, TeeUpload
 from vulquantafs.errors import MessageNotFound, TechnicalError
 from vulquantafs.reqres import FileMessageFromStream, Replica, UploadableFileMessage
+from vulquantafs.utils.watchdog import stall_tolerant_timeout
 
 if TYPE_CHECKING:
     from vulquantafs.core.local_cache import VersionBytes, VersionCache
@@ -608,7 +608,11 @@ class MirrorGroup:
                 # A failed optional mirror may not block the authoritative
                 # descriptor commit. A successful data repair clears the
                 # cooldown so backfill can refresh the descriptor at once.
-                async with asyncio.timeout(
+                # Tolerant of loop stalls: the window bounds the mirror
+                # store's own silence, not a frozen local loop, which
+                # would otherwise expire the deadline the moment the
+                # loop resumed and cool the store down for nothing.
+                async with stall_tolerant_timeout(
                     TEE_DESCRIPTOR_TIMEOUT_S if self._bound_mirror_descriptors else None
                 ):
                     if mid := res.get(ch.key):

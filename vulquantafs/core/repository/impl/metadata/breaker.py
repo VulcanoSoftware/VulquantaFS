@@ -38,6 +38,7 @@ from typing import Any, Callable, Optional, TypeVar
 import requests
 
 from vulquantafs.errors import TechnicalError
+from vulquantafs.utils.outage import outage_switch
 
 logger = logging.getLogger(__name__)
 
@@ -105,9 +106,13 @@ class StoreCircuitBreaker:
         self,
         probe: Callable[[], None],
         cooldown: Optional[float] = _COOLDOWN_DEFAULT,
+        service: Optional[str] = None,
     ):
         self._probe = probe
         self._cooldown = PROBE_COOLDOWN_SECONDS if cooldown is None else cooldown
+        # The service this breaker sits in front of, so a simulated
+        # outage (the manager's /outage switches) can refuse its calls.
+        self._service = service
         self._lock = threading.Lock()
         self._open = False
         self._reopen_at = 0.0
@@ -127,6 +132,8 @@ class StoreCircuitBreaker:
 
     def call(self, fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
         """Run ``fn``; refuse it immediately while the breaker is open."""
+        if self._service is not None and outage_switch().is_down(self._service):
+            raise StoreUnreachable(f"{self._service} is unreachable (simulated outage)")
         with self._lock:
             if self._open:
                 self._start_prober_locked()

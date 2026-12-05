@@ -16,6 +16,7 @@ from vulquantafs.core.local_cache import LocalCache
 from vulquantafs.core.replication import ReplicationQueue
 
 from .manager import create_manager_app
+from .manager.outage import create_outage_app
 from .webdav import METHODS, create_webdav_app
 
 READONLY_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PROPFIND"})
@@ -111,5 +112,9 @@ def create_app(
 
     webdav_app = cors(create_webdav_app(clients, "/webdav"))
     app.mount("/webdav", webdav_app)
+
+    # The outage page and its endpoints are admin-only; the same app is
+    # also mounted inside the manager under /api/outage.
+    app.mount("/outage", create_outage_app())
 
     return app

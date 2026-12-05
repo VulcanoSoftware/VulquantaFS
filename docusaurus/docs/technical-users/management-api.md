@@ -140,13 +140,23 @@ Returns a single task; `404` when unknown.
 #### `DELETE /api/tasks/{task_id}`
 Deletes a task record; `404` when unknown.
 
-#### `GET /api/message/{channel_id}/{message_id}`
-Looks up a Telegram message (used by the Mini App import flow); returns id, file size, caption and MIME type.
-
-#### `POST /api/import`
-Imports a pre-existing Telegram message document into the virtual file system. Body: `directory`, `name`, `channel_id`, `message_id`. The message must already be in the primary Telegram channel of the file system that owns `directory`; otherwise the call answers `400` (forward the message to that channel first).
-
 ---
+
+### 4. Outage Simulation (`/outage`)
+
+Admin-only endpoints that simulate a downtime of one of the backing services (`telegram`, `discord`, `github`, `gitlab`). While a service is switched off, its calls are refused with the errors a real outage produces, so the existing failover, replication and heal logic takes over; everything catches up once the outage is lifted. The switches are process-wide and start cleared on every restart. Every route answers `403 Forbidden` for users without the `admin` flag (see [Configuration](./configuration.md)) and `401` without credentials.
+
+#### `GET /outage/status`
+Returns the switch states, e.g. `{"telegram": false, "discord": true, "github": false, "gitlab": false}`.
+
+#### `POST /outage/{service}`
+Takes the service down (`404` for an unknown service).
+
+#### `DELETE /outage/{service}`
+Lifts the simulated outage again.
+
+#### `GET /outage`
+A small HTML page, authenticated the same way, with one toggle button per service.
 
 ## Health Monitoring
 
@@ -160,4 +170,4 @@ When `vulquantafs.users` is empty, any Basic credentials are accepted (as the re
 
 ### Transport security and CORS
 
-The server speaks plain HTTP: there is no TLS option in `config.yaml`. Basic credentials and bearer tokens travel unencrypted unless you put a TLS-terminating reverse proxy in front. The HTTP server also answers CORS requests from any origin (with credentials allowed), which is what lets the hosted Mini App talk to your server.
+The server speaks plain HTTP: there is no TLS option in `config.yaml`. Basic credentials and bearer tokens travel unencrypted unless you put a TLS-terminating reverse proxy in front. The HTTP server also answers CORS requests from any origin (with credentials allowed), so browser-based tools can talk to the API.

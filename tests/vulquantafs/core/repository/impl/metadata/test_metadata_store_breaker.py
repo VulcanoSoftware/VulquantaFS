@@ -249,6 +249,55 @@ class TestFailFastRepository:
         assert sink.calls == 1
 
 
+class TestSimulatedOutage:
+    """The manager's /outage switches refuse a labelled breaker's calls
+    before anything runs -- and before the breaker itself trips."""
+
+    @pytest.fixture(autouse=True)
+    def clean_switch(self):
+        from vulquantafs.utils.outage import outage_switch
+
+        outage_switch().set_down("github", False)
+        yield
+        outage_switch().set_down("github", False)
+
+    def test_a_labelled_breaker_refuses_while_the_service_is_flipped(
+        self, make_breaker
+    ):
+        from vulquantafs.utils.outage import outage_switch
+
+        breaker = make_breaker(probe=Probe(), cooldown=30.0, service="github")
+        sink = Sunk(GithubException(500, {"message": "x"}, None))
+        outage_switch().set_down("github", True)
+
+        with pytest.raises(StoreUnreachable, match="simulated outage"):
+            breaker.call(sink)
+
+        assert sink.calls == 0
+        # The refusal is not a trip: the breaker stays closed.
+        assert not breaker._open
+
+    def test_lifting_the_outage_lets_calls_through_again(self, make_breaker):
+        from vulquantafs.utils.outage import outage_switch
+
+        breaker = make_breaker(probe=Probe(), cooldown=30.0, service="github")
+        outage_switch().set_down("github", True)
+        with pytest.raises(StoreUnreachable):
+            breaker.call(lambda: None)
+
+        outage_switch().set_down("github", False)
+
+        assert breaker.call(lambda: "answer") == "answer"
+
+    def test_an_unlabelled_breaker_ignores_the_switches(self, make_breaker):
+        from vulquantafs.utils.outage import outage_switch
+
+        breaker = make_breaker(probe=Probe(), cooldown=30.0)
+        outage_switch().set_down("github", True)
+
+        assert breaker.call(lambda: "answer") == "answer"
+
+
 class TestErrorClassification:
     def test_transport_failures_and_refusals_count_as_unreachable(self):
         assert is_unreachable_error(CONNECT_TIMEOUT)

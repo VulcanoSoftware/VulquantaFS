@@ -16,6 +16,7 @@ class JWTPayload(TypedDict):
     username: str
     exp: int
     readonly: bool
+    admin: bool
 
 
 def login(username: str, password: str) -> str:
@@ -26,6 +27,7 @@ def login(username: str, password: str) -> str:
                     username="anonymous",
                     exp=int(time.time()) + jwt_config.life,
                     readonly=True,
+                    admin=False,
                 )
             ),
             key=jwt_config.secret,
@@ -40,6 +42,7 @@ def login(username: str, password: str) -> str:
                     username=username,
                     exp=int(time.time()) + jwt_config.life,
                     readonly=user.readonly,
+                    admin=user.admin,
                 )
             ),
             key=jwt_config.secret,
@@ -54,4 +57,9 @@ def authenticate(token: str) -> User:
     )
 
     username = payload["username"]
-    return AdminUser(username) if not payload["readonly"] else ReadonlyUser(username)
+    # Tokens issued before the admin flag existed carry no claim: they
+    # keep their old rights, which did not include admin.
+    admin = payload.get("admin", False)
+    if not payload["readonly"]:
+        return AdminUser(username, admin=admin)
+    return ReadonlyUser(username, admin=admin)

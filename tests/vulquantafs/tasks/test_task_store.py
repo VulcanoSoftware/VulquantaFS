@@ -1,8 +1,10 @@
-import pytest
 import asyncio
 import datetime
-from vulquantafs.tasks.task_store import TaskStore, utcnow
+
+import pytest
+
 from vulquantafs.tasks.models import TaskStatus, TaskType
+from vulquantafs.tasks.task_store import TaskStore, utcnow
 
 
 class TestUtcNow:
@@ -320,28 +322,24 @@ class TestTaskStore:
     async def test_cleanup_completed_tasks(self, task_store_instance):
         # Use current time for this test - we'll create tasks with specific timestamps
         current_time = datetime.datetime.now(datetime.UTC)
+        old_time = current_time - datetime.timedelta(hours=25)
+        recent_time = current_time - datetime.timedelta(hours=1)
 
         # Create old completed task (more than 24 hours ago)
-        old_time = current_time - datetime.timedelta(hours=25)
         task_id1 = await task_store_instance.add_task(
             TaskType.UPLOAD, "/test/old.txt", "old.txt"
         )
         await task_store_instance.update_task_progress(
             task_id1, status=TaskStatus.COMPLETED
         )
-        task1 = await task_store_instance.get_task(task_id1)
-        task1.updated_at = old_time.isoformat()
 
         # Create recent completed task (less than 24 hours ago)
-        recent_time = current_time - datetime.timedelta(hours=1)
         task_id2 = await task_store_instance.add_task(
             TaskType.UPLOAD, "/test/recent.txt", "recent.txt"
         )
         await task_store_instance.update_task_progress(
             task_id2, status=TaskStatus.COMPLETED
         )
-        task2 = await task_store_instance.get_task(task_id2)
-        task2.updated_at = recent_time.isoformat()
 
         # Create old failed task (more than 24 hours ago)
         task_id3 = await task_store_instance.add_task(
@@ -350,8 +348,6 @@ class TestTaskStore:
         await task_store_instance.update_task_progress(
             task_id3, status=TaskStatus.FAILED
         )
-        task3 = await task_store_instance.get_task(task_id3)
-        task3.updated_at = old_time.isoformat()
 
         # Create in-progress task (should not be cleaned up regardless of age)
         task_id4 = await task_store_instance.add_task(
@@ -360,6 +356,16 @@ class TestTaskStore:
         await task_store_instance.update_task_progress(
             task_id4, status=TaskStatus.IN_PROGRESS
         )
+
+        # Backdate before the manual cleanup: the automatic pruning that
+        # runs on every finish would otherwise already have removed the
+        # tasks that this API is being asked to forget.
+        for task_id in (task_id1, task_id3):
+            task = await task_store_instance.get_task(task_id)
+            task.updated_at = old_time.isoformat()
+        for task_id in (task_id2,):
+            task = await task_store_instance.get_task(task_id)
+            task.updated_at = recent_time.isoformat()
 
         # Cleanup with 24 hour threshold - should remove old completed and failed tasks
         removed_count = await task_store_instance.cleanup_completed_tasks(
@@ -438,3 +444,72 @@ class TestGlobalTaskStore:
         from vulquantafs.tasks.task_store import task_store
 
         assert isinstance(task_store, TaskStore)
+
+
+class TestFinishedTaskPruning:
+    @pytest.fixture
+    def task_store_instance(self):
+        return TaskStore()
+
+    async def _add_and_complete(self, store, name):
+        task_id = await store.add_task(
+            TaskType.UPLOAD, f"/test/{name}", name, size_total=10
+        )
+        await store.update_task_progress(task_id, size_delta=10)
+        await store.update_task_progress(task_id, status=TaskStatus.COMPLETED)
+        return task_id
+
+    async def test_a_finished_task_past_the_ttl_is_dropped(self, task_store_instance):
+
+        old_id = await self._add_and_complete(task_store_instance, "old.txt")
+        task = await task_store_instance.get_task(old_id)
+        task.updated_at = (
+            datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=2)
+        ).isoformat()
+
+        fresh_id = await self._add_and_complete(task_store_instance, "fresh.txt")
+
+        assert await task_store_instance.get_task(old_id) is None
+        assert await task_store_instance.get_task(fresh_id) is not None
+
+    async def test_finished_tasks_never_exceed_the_cap(
+        self, task_store_instance, monkeypatch
+    ):
+        import sys
+
+        task_store_module = sys.modules["vulquantafs.tasks.task_store"]
+        monkeypatch.setattr(task_store_module, "MAX_FINISHED_TASKS", 3)
+        ids = [
+            await self._add_and_complete(task_store_instance, f"f{i}.txt")
+            for i in range(5)
+        ]
+
+        all_tasks = await task_store_instance.get_all_tasks()
+        assert len(all_tasks) == 3
+        remaining = {task.id for task in all_tasks}
+        assert remaining == set(ids[2:])
+
+    async def test_an_unfinished_task_survives_the_cap(
+        self, task_store_instance, monkeypatch
+    ):
+        import sys
+
+        task_store_module = sys.modules["vulquantafs.tasks.task_store"]
+        monkeypatch.setattr(task_store_module, "MAX_FINISHED_TASKS", 2)
+        for i in range(4):
+            await self._add_and_complete(task_store_instance, f"f{i}.txt")
+
+        running_id = await task_store_instance.add_task(
+            TaskType.UPLOAD, "/test/running.txt", "running.txt"
+        )
+        await task_store_instance.update_task_progress(
+            running_id, status=TaskStatus.IN_PROGRESS
+        )
+        # Finishing one more task prunes the finished ones again, but the
+        # in-progress task is never touched however old or numerous.
+        await self._add_and_complete(task_store_instance, "last.txt")
+
+        all_tasks = await task_store_instance.get_all_tasks()
+        remaining_ids = {task.id for task in all_tasks}
+        assert running_id in remaining_ids
+        assert len(all_tasks) == 3

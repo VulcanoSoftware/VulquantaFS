@@ -286,8 +286,9 @@ data; the commit point makes duplicates the *worst* outcome.
 - **Premium 4 GB parts**: forwarding is size-agnostic — works.
 - **Multiple bots**: forwarding uses `next_bot`; every bot must be admin
   in primary *and* mirror channels (document this).
-- **Import via Mini App**: imported messages live in the primary; the
-  backfill job mirrors them like any other file.
+- **Imported messages**: messages imported through the manager API
+  live in the primary; the backfill job mirrors them like any other
+  file.
 
 ## Config generator (vulquantafs-gh-pages)
 

@@ -28,7 +28,10 @@ from vulquantafs.config import Config, EncryptionConfig, TransferConfig
 from vulquantafs.core.client import Client
 from vulquantafs.core.replication import ReplicationQueue, ReplicationWorker
 from vulquantafs.crypto.header import MAGIC
-from vulquantafs.errors import FileOrDirectoryDoesNotExist, TechnicalError
+from vulquantafs.errors import (
+    FileOrDirectoryDoesNotExist,
+    TechnicalError,
+)
 from vulquantafs.reqres import (
     Document,
     DownloadFileResp,

@@ -397,6 +397,32 @@ class TestErrorHandling:
         assert mock_client.save_file_part.call_count == MAX_PART_ATTEMPTS
 
     @pytest.mark.asyncio
+    async def test_a_broken_telegram_does_not_get_retried_when_it_never_answers(
+        self, mock_client, mocker, no_backoff
+    ):
+        """A 5xx from a store that answered nothing ends the upload at once.
+
+        An outage reports itself (``RPCError -500: No workers running``);
+        retrying against it freezes the SFTP client's write
+        acknowledgements for the whole retry budget while a healthy
+        mirror could have taken the write. A one-off dropped response on
+        a store that did answer keeps the budget (see the budget test).
+        """
+        from telethon.errors import ServerError
+
+        mock_client.save_file_part = mocker.AsyncMock(
+            side_effect=ServerError(request=None, message="No workers running")
+        )
+
+        file_msg = FileMessageFromBuffer.new(buffer=b"test data", name="outage.txt")
+        uploader = FileUploader(client=mock_client, file_msg=file_msg)
+
+        with pytest.raises(ServerError):
+            await uploader.upload()
+
+        assert mock_client.save_file_part.call_count == 1
+
+    @pytest.mark.asyncio
     async def test_upload_waits_as_long_as_telegram_asks(self, mock_client, mocker):
         """A flood error is retried after the delay Telegram named."""
 

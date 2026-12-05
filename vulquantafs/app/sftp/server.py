@@ -63,6 +63,16 @@ T = TypeVar("T")
 
 _LOGGED_ATTR = "_vulquantafs_sftp_logged"
 
+# How long a connection may sit between TCP accept and its first
+# authentication attempt. A connection counts against the session gate from
+# the moment it is accepted, so a client that connects and then never
+# finishes its SSH handshake holds a slot forever: during a memory-hungry
+# stall every reconnect attempt piles up exactly like that, and the gate is
+# left full of dead handshakes that refuse every real client even after the
+# loop has recovered. A connection that has not even reached authentication
+# after this long is closed.
+SESSION_GRACE_SECONDS = 60.0
+
 
 def _to_sftp_error(ex: Exception) -> asyncssh.SFTPError:
     if isinstance(ex, FileOrDirectoryDoesNotExist):
@@ -104,6 +114,40 @@ def translate_errors(
     return wrapper
 
 
+# How many SSH sessions may exist at the same time. Every session costs
+# a handshake plus per-packet crypto, and a client that opens a fresh
+# connection per file (FileZilla does) can pile up hundreds while a
+# backend is slow -- on a small host that escalation starves the event
+# loop and takes the whole server down with it. A session beyond the cap
+# is refused immediately; the ones already up keep working.
+MAX_SESSIONS = 32
+
+
+class SessionGate:
+    """Counts the live SSH sessions and refuses the ones beyond the cap.
+
+    The count lives on the event loop's thread (``connection_made`` and
+    ``connection_lost`` both run there), so a plain int is enough."""
+
+    def __init__(self, limit: int = MAX_SESSIONS):
+        self._limit = limit
+        self._active = 0
+
+    @property
+    def limit(self) -> int:
+        return self._limit
+
+    def try_enter(self) -> bool:
+        """Take a slot, or report ``False`` when the server is at its cap."""
+        if self._active >= self._limit:
+            return False
+        self._active += 1
+        return True
+
+    def leave(self) -> None:
+        self._active = max(0, self._active - 1)
+
+
 class TGFSSSHServer(asyncssh.SSHServer):
     """Authenticates SSH connections against the very same users as WebDAV.
 
@@ -114,18 +158,46 @@ class TGFSSSHServer(asyncssh.SSHServer):
     listed in ``vulquantafs.users`` so the readonly flag keeps applying.
     """
 
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, gate: Optional[SessionGate] = None):
         self._config = config
         self._conn: Optional[asyncssh.SSHServerConnection] = None
+        self._gate = gate
+        self._admitted = False
+        self._auth_attempted = False
+        self._grace: Optional[asyncio.TimerHandle] = None
 
     def connection_made(self, conn: asyncssh.SSHServerConnection) -> None:
         self._conn = conn
+        if self._gate is not None:
+            # The refusal must not raise: asyncssh calls the server factory
+            # outside its own error handling, so an exception here would
+            # leave the transport open and the client hanging until its own
+            # timeout. Closing at once answers it with a clean disconnect.
+            if not self._gate.try_enter():
+                logger.warning(
+                    "Refusing an SFTP connection: the server is at its cap "
+                    "of %d sessions",
+                    self._gate.limit,
+                )
+                with contextlib.suppress(Exception):
+                    conn.close()
+                return
+            self._admitted = True
+        self._arm_session_grace()
 
     def connection_lost(self, exc: Optional[Exception]) -> None:
+        self._cancel_session_grace()
+        if self._gate is not None and self._admitted:
+            self._gate.leave()
+        self._admitted = False
         if exc:
             logger.debug("SFTP connection lost: %s", exc)
 
     def begin_auth(self, username: str) -> bool:
+        # The client made it through the SSH handshake and asked to
+        # authenticate: it is alive, so the handshake grace no longer
+        # applies to it.
+        self._cancel_session_grace()
         if not self._config.vulquantafs.users:
             # No users configured means anonymous read-only access, the same
             # deal the HTTP side offers.
@@ -164,6 +236,32 @@ class TGFSSSHServer(asyncssh.SSHServer):
 
         self._remember(user)
         return True
+
+    def _arm_session_grace(self) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:  # pragma: no cover - a test without a loop
+            return
+        self._grace = loop.call_later(
+            SESSION_GRACE_SECONDS, self._reap_stalled_handshake
+        )
+
+    def _cancel_session_grace(self) -> None:
+        if self._grace is not None:
+            self._grace.cancel()
+            self._grace = None
+
+    def _reap_stalled_handshake(self) -> None:
+        self._grace = None
+        if self._auth_attempted or self._conn is None:
+            return
+        logger.info(
+            "Closing an SFTP connection whose handshake never reached "
+            "authentication within %d seconds",
+            SESSION_GRACE_SECONDS,
+        )
+        with contextlib.suppress(Exception):
+            self._conn.close()
 
     def _remember(self, user: User) -> None:
         if self._conn is not None:
@@ -760,8 +858,14 @@ def make_sftp_factory(
 
 
 def make_server_factory(config: Config) -> Callable[[], TGFSSSHServer]:
+    gate = SessionGate()
+
     def factory() -> TGFSSSHServer:
-        return TGFSSSHServer(config)
+        # The gate is taken in ``connection_made``, not here: a connection
+        # refused by the factory raises inside asyncssh's ``connection_made``
+        # before it can ever close the transport, and the refused client
+        # then hangs instead of being told to go away.
+        return TGFSSSHServer(config, gate)
 
     return factory
 

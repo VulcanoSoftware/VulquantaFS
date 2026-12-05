@@ -52,7 +52,7 @@ from gitlab.exceptions import (
     GitlabHttpError,
 )
 
-from vulquantafs.config import GithubRepoConfig, GitlabRepoConfig
+from vulquantafs.config import GithubRepoConfig, GitlabRepoConfig, ProxyConfig
 from vulquantafs.core.model import TGFSMetadata
 from vulquantafs.core.repository.impl.metadata.breaker import (
     FailFastRepository,
@@ -78,6 +78,7 @@ from vulquantafs.core.repository.impl.metadata.gitlab_throttle import (
 )
 from vulquantafs.crypto.metadata_blob import decrypt_metadata_blob
 from vulquantafs.errors import NoStoredMetadata, TechnicalError
+from vulquantafs.utils.proxy import requests_session
 
 logger = logging.getLogger(__name__)
 
@@ -312,13 +313,20 @@ class GitlabRepository:
     """The subset of PyGithub's ``Repository`` the tree-mirror metadata
     store uses, served from the GitLab REST API."""
 
-    def __init__(self, config: GitlabRepoConfig, *, wait_on_rate_limit: bool = True):
+    def __init__(
+        self,
+        config: GitlabRepoConfig,
+        *,
+        wait_on_rate_limit: bool = True,
+        proxy: Optional[ProxyConfig] = None,
+    ):
         self._base_url = config.base_url.rstrip("/")
         self._project = quote(config.repo, safe="")
         self._branch = config.branch
         self._token = config.access_token
         self._blob_fetch_concurrency = config.blob_fetch_concurrency
         self._wait_on_rate_limit = wait_on_rate_limit
+        self._proxy = proxy
         self._local = threading.local()
         self.gate = gate_for(self._base_url, config.requests_per_second)
         # Tree object ids seen in listings, mapped to their path: GitLab's
@@ -433,6 +441,14 @@ class GitlabRepository:
                 self._base_url,
                 private_token=self._token or None,
                 timeout=REQUEST_TIMEOUT_SECONDS,
+                **(
+                    # python-gitlab takes the requests session its backend
+                    # uses as ``session``; one with the proxy set routes
+                    # every call of this thread through it.
+                    {"session": requests_session(self._proxy)}
+                    if self._proxy is not None
+                    else {}
+                ),
             )
             self._local.api = api
         return api
@@ -1397,8 +1413,9 @@ class GitlabTreeRepoMetadataRepository(GithubRepoMetadataRepository):
         name_key: Optional[bytes] = None,
         blob_key: Optional[bytes] = None,
         legacy_blob_key: Optional[bytes] = None,
+        proxy: Optional[ProxyConfig] = None,
     ):
-        raw = GitlabRepository(config, wait_on_rate_limit=False)
+        raw = GitlabRepository(config, wait_on_rate_limit=False, proxy=proxy)
         self._raw = raw
         self._gate = raw.gate
         self._shared_tree = False
@@ -1410,7 +1427,7 @@ class GitlabTreeRepoMetadataRepository(GithubRepoMetadataRepository):
         # GitLab was unwell. A deadline answer or a dead connection trips
         # the breaker; a background probe alone waits until GitLab answers
         # again, and the heal worker catches this store up afterwards.
-        self._gitlab_breaker = StoreCircuitBreaker(raw.probe)
+        self._gitlab_breaker = StoreCircuitBreaker(raw.probe, service="gitlab")
         self._gitlab = cast(Any, FailFastRepository(raw, self._gitlab_breaker))
         self._document_path = config.file_path
         # Set once the document is confirmed gone (or never existed), so
