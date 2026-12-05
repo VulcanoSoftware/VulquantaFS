@@ -16,7 +16,11 @@ from unittest.mock import Mock
 
 import pytest
 
-from vulquantafs.backends.telegram.impl.telethon import TelethonAPI
+from vulquantafs.backends.telegram import impl
+from vulquantafs.backends.telegram.impl.telethon import (
+    MAX_INFLIGHT_RPCS,
+    TelethonAPI,
+)
 from vulquantafs.errors import RpcTimeoutError
 
 
@@ -96,3 +100,74 @@ class TestWedgedSenderRecovery:
         await asyncio.sleep(0.1)
         assert client.disconnect_calls == 0
         assert client.is_connected() is True
+
+
+class TestInflightRpcCap:
+    """Telegram RPCs beyond the global cap wait for a free slot.
+
+    During an outage every caller keeps queueing requests on its sender;
+    bounding the number in flight keeps Telethon's queues (and the event
+    loop) from drowning a small host. The wait is covered by the caller's
+    bound, so a stuck slot surfaces as a timeout and failover proceeds.
+    """
+
+    @pytest.mark.asyncio
+    async def test_an_rpc_beyond_the_cap_waits_for_a_free_slot(self, mocker):
+        client = WedgedClient()
+        api = TelethonAPI(client)  # type: ignore[arg-type]
+        slot_held = asyncio.Event()
+        release_slot = asyncio.Event()
+
+        async def holder() -> None:
+            async with impl.telethon._rpc_slots:
+                slot_held.set()
+                await release_slot.wait()
+
+        mocker.patch.object(impl.telethon, "_rpc_slots", asyncio.Semaphore(1))
+        holding = asyncio.create_task(holder())
+        await asyncio.wait_for(slot_held.wait(), 5)
+
+        answered = asyncio.create_task(
+            api._connected_rpc("the probe", client, lambda: _answer(7))  # type: ignore[arg-type]
+        )
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(answered, 0.2)
+        answered.cancel()
+        await asyncio.gather(answered, return_exceptions=True)
+
+        release_slot.set()
+        await holding
+        retried = asyncio.create_task(
+            api._connected_rpc("the probe", client, lambda: _answer(7))  # type: ignore[arg-type]
+        )
+        assert await asyncio.wait_for(retried, 5) == 7
+
+    @pytest.mark.asyncio
+    async def test_a_finished_rpc_frees_its_slot_for_the_next_one(self, mocker):
+        client = WedgedClient()
+        api = TelethonAPI(client)  # type: ignore[arg-type]
+        mocker.patch.object(impl.telethon, "_rpc_slots", asyncio.Semaphore(1))
+
+        for _ in range(3):
+            assert await api._connected_rpc("the probe", client, lambda: _answer(7)) == 7  # type: ignore[arg-type]
+
+    def test_the_default_cap_is_the_module_constant(self):
+        # The live semaphore is shared with every other test, so its
+        # remaining value says nothing; a fresh interpreter reads the
+        # wiring as shipped.
+        import subprocess
+        import sys
+
+        probe = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from vulquantafs.backends.telegram.impl import telethon\n"
+                "print(telethon._rpc_slots._value, telethon.MAX_INFLIGHT_RPCS)\n",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+        assert probe.stdout.split() == ["128", "128"]

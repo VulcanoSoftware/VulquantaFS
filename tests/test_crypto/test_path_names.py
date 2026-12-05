@@ -76,6 +76,14 @@ def test_is_deterministic() -> None:
     assert encrypt_path_name(key, "Serien") == encrypt_path_name(key, "Serien")
 
 
+def test_repeated_encryptions_are_memoized() -> None:
+    """The full-tree sync re-encrypts every name of the tree on each run;
+    the deterministic scheme lets the repeats be pure lookups."""
+    key = _key()
+    first = encrypt_path_name(key, "Serien")
+    assert encrypt_path_name(key, "Serien") is first
+
+
 def test_output_is_prefixed_and_filename_safe() -> None:
     key = _key()
     enc = encrypt_path_name(key, "Van Damme - Born to Kill (2024).mp4")

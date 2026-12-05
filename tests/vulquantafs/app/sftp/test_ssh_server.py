@@ -1,5 +1,10 @@
 import pytest
-from vulquantafs.app.sftp.server import USER_INFO_KEY, TGFSSSHServer
+from vulquantafs.app.sftp.server import (
+    MAX_SESSIONS,
+    USER_INFO_KEY,
+    SessionGate,
+    TGFSSSHServer,
+)
 from vulquantafs.auth.user import AdminUser, ReadonlyUser
 from vulquantafs.errors.vulquantafs import LoginFailed
 
@@ -17,6 +22,70 @@ def build_server(mocker, config):
     conn.get_extra_info = mocker.Mock(return_value=("10.0.0.1", 1234))
     server.connection_made(conn)
     return server, conn
+
+
+class TestSessionGate:
+    def test_counts_sessions_up_to_the_cap(self):
+        gate = SessionGate(limit=2)
+
+        gate.enter()
+        gate.enter()
+
+        with pytest.raises(ConnectionRefusedError, match="At most 2"):
+            gate.enter()
+
+    def test_a_departed_session_frees_its_slot(self):
+        gate = SessionGate(limit=1)
+
+        gate.enter()
+        with pytest.raises(ConnectionRefusedError):
+            gate.enter()
+
+        gate.leave()
+        gate.enter()
+
+    def test_leaving_more_than_entered_stays_at_zero(self):
+        gate = SessionGate(limit=1)
+
+        gate.leave()
+        gate.enter()
+        gate.leave()
+        gate.leave()
+
+        gate.enter()
+
+    def test_the_default_cap_is_the_module_constant(self):
+        gate = SessionGate()
+
+        for _ in range(MAX_SESSIONS):
+            gate.enter()
+
+        with pytest.raises(ConnectionRefusedError):
+            gate.enter()
+
+    def test_the_factory_refuses_a_connection_at_the_cap(self, mocker):
+        from vulquantafs.app.sftp import server as server_module
+
+        gate = mocker.Mock(spec=SessionGate)
+        gate.enter.side_effect = ConnectionRefusedError("at the cap")
+        mocker.patch.object(server_module, "SessionGate", return_value=gate)
+        factory = server_module.make_server_factory(mocker.Mock())
+
+        with pytest.raises(ConnectionRefusedError):
+            factory()
+        gate.leave.assert_not_called()
+
+    def test_a_lost_connection_frees_its_slot_again(self, mocker):
+        from vulquantafs.app.sftp import server as server_module
+
+        gate = mocker.Mock(spec=SessionGate)
+        mocker.patch.object(server_module, "SessionGate", return_value=gate)
+        factory = server_module.make_server_factory(mocker.Mock())
+
+        server = factory()
+        server.connection_lost(None)
+
+        gate.leave.assert_called_once_with()
 
 
 def remembered_user(conn):

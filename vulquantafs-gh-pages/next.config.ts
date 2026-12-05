@@ -21,9 +21,11 @@ const nextConfig: NextConfig = {
   // capitals included: the site for vecstack-prog/VulquantaFS answers at
   // /VulquantaFS/, and the all-lowercase spelling is a plain 404. The
   // base path therefore follows the repository name as written in
-  // GITHUB_REPOSITORY, like the Pages URL below.
-  basePath: `/${repo}`,
-  assetPrefix: `/${repo}`,
+  // GITHUB_REPOSITORY, like the Pages URL below. The Pages preview
+  // workflow overrides it with NEXT_BASE_PATH so a pull request's site
+  // builds under /<repo>/pr-preview/<id>/.
+  basePath: process.env.NEXT_BASE_PATH || `/${repo}`,
+  assetPrefix: process.env.NEXT_BASE_PATH || `/${repo}`,
   images: {
     loader: "custom",
     loaderFile: "image-loader.js",

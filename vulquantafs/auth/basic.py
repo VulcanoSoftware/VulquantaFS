@@ -12,5 +12,6 @@ def authenticate(username: str, password: str) -> User:
     if not username:
         raise LoginFailed("Anonymous login is disabled.")
     if (user := config.vulquantafs.users.get(username)) and user.password == password:
-        return AdminUser(username) if not user.readonly else ReadonlyUser(username)
+        cls = AdminUser if not user.readonly else ReadonlyUser
+        return cls(username, admin=user.admin)
     raise LoginFailed(f"No such user ({username}) or password is incorrect.")

@@ -282,6 +282,15 @@ class StoreFileContentRepository(IFileContentRepository):
             if sent:
                 sent[0].replicas.update(complete)
             return sent
+
+        for key, outcome in mirrors.items():
+            if isinstance(outcome, Exception):
+                logger.warning(
+                    "Mirror store %s failed during upload of %s: %s",
+                    key,
+                    name,
+                    outcome,
+                )
         if isinstance(sent, Exception):
             raise sent
         if sent is None and (error := next(iter(mirrors.values()), None)) is not None:

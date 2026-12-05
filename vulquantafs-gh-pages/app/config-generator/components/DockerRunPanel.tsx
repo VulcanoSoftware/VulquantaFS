@@ -30,6 +30,10 @@ interface DockerRunPanelProps {
   ports: number[];
   // Environment variables passed through from the shell (-e NAME).
   envVars: string[];
+  // True when a config proxy points at a loopback address or is marked as
+  // running on the host: the container then needs host.docker.internal
+  // mapped to the host to reach it.
+  needsHostGateway?: boolean;
 }
 
 const defaultHostPath = (style: PathStyle, dirName: string): string =>
@@ -60,6 +64,7 @@ export function DockerRunPanel({
   hostDirName,
   ports,
   envVars,
+  needsHostGateway = false,
 }: DockerRunPanelProps) {
   const [variant, setVariant] = useState<Variant>("run");
   const [registry, setRegistry] = useState<Registry>("dockerhub");
@@ -100,6 +105,9 @@ export function DockerRunPanel({
     "--pull=always",
     `--name ${containerName}`,
     ...(asRoot ? ["--user root"] : []),
+    ...(needsHostGateway
+      ? ["--add-host=host.docker.internal:host-gateway"]
+      : []),
     ...uniquePorts.map((p) => `-p ${p}:${p}`),
     ...envVars.map((name) => `-e ${name}`),
     `-v "${hostPath}:${dataDir}"`,
@@ -124,6 +132,12 @@ export function DockerRunPanel({
       ? [
           "    environment:",
           ...envVars.map((name) => `      ${name}: \${${name}}`),
+        ]
+      : []),
+    ...(needsHostGateway
+      ? [
+          "    extra_hosts:",
+          '      - "host.docker.internal:host-gateway"',
         ]
       : []),
     "    volumes:",
@@ -152,6 +166,19 @@ export function DockerRunPanel({
         Put the downloaded config.yaml into the directory below; the
         sessions, the salt and the cache are written next to it.
       </Typography>
+      {needsHostGateway && (
+        <Typography variant="body2" color="warning.main" sx={{ mb: 2 }}>
+          A proxy in the config runs on the host, which the container
+          cannot reach through a loopback address (127.0.0.1 or localhost
+          is the container itself). The commands below map
+          <code>host.docker.internal</code>{" "}
+          to the host — fill in{" "}
+          <code>host.docker.internal:port</code>{" "}
+          for such proxies in the Network section (or a bridge address like
+          172.17.0.1) instead of a loopback address or an unresolvable
+          hostname.
+        </Typography>
+      )}
       <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 2, mb: 2 }}>
         <ToggleButtonGroup
           value={variant}

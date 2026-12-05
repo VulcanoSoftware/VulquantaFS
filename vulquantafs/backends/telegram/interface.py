@@ -28,6 +28,8 @@ from vulquantafs.reqres import (
     SendMessageResp,
     SendTextReq,
 )
+from vulquantafs.utils.outage import gated
+from vulquantafs.utils.stall import stall_tolerant_wait
 
 
 def bounded_part(what: str, action: Awaitable):
@@ -47,7 +49,7 @@ def bounded_part(what: str, action: Awaitable):
 
     async def run() -> Any:
         try:
-            return await asyncio.wait_for(action, float(timeout))
+            return await stall_tolerant_wait(action, float(timeout))
         except asyncio.TimeoutError as ex:
             raise RpcTimeoutError(
                 f"Telegram did not answer {what} within {timeout}s"
@@ -60,6 +62,7 @@ class ITDLibClient(metaclass=ABCMeta):
     def __init__(self):
         self._me: Optional[GetMeResp] = None
 
+    @gated("telegram")
     async def _bounded(self, what: str, action: Awaitable):
         """Turn the endless silence of a down service into an error.
 
@@ -78,7 +81,7 @@ class ITDLibClient(metaclass=ABCMeta):
         if timeout <= 0:
             return await action
         try:
-            return await asyncio.wait_for(action, float(timeout))
+            return await stall_tolerant_wait(action, float(timeout))
         except asyncio.TimeoutError as ex:
             raise RpcTimeoutError(
                 f"Telegram did not answer {what} within {timeout}s"
@@ -176,3 +179,14 @@ class TDLibApi:
     @property
     def next_bot(self) -> ITDLibClient:
         return next(self.__bots_cycle)
+
+    async def close(self) -> None:
+        """Disconnect every logged-in Telegram session."""
+        for api in self.bots:
+            close = getattr(api, "close", None)
+            if close is not None:
+                await close()
+        if self.account is not None:
+            close = getattr(self.account, "close", None)
+            if close is not None:
+                await close()

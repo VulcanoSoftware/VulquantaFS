@@ -64,6 +64,12 @@ filesystems:
       window_ms: 300        # how long a coalesced push groups pushes before it writes
       parallel_stores: true # write the metadata stores at the same time
 
+network:
+  kill_switch: true
+  backends:
+    telegram: "socks5://user:pass@proxy.example:1080"
+    github: "http://proxy.example:8080"
+
 vulquantafs:
   users:
     admin:
@@ -145,14 +151,22 @@ The `telegram` block can be left out for a Discord-only setup (no store may then
 
 ---
 
-### 2. `stores` Section
+### 2. `network` Section
+Optional per-platform outbound proxies plus the kill switch. The whole section can be left out; every platform then connects directly.
+
+- **`backends.<platform>`** *(optional)*: `telegram`, `discord`, `github` or `gitlab`, each with its own proxy url — `socks5://user:pass@host:1080`, `socks5h://host:1080` (socks5 with the hostname resolved at the proxy), `socks4://host:1080`, `http://user:pass@host:8080` or `https://host:8080`, written as a plain url string or a `{url: ...}` mapping. Every connection the server makes to that platform (the Telegram and Discord channels, the GitHub and GitLab metadata repositories) runs through the configured proxy; there is no direct fallback.
+- **`kill_switch`** *(bool, default `false`)*: when `true`, the server checks the configured proxy of every platform it actually uses at startup and refuses to start when one is unreachable, so a broken tunnel cannot silently send backend traffic around it.
+
+---
+
+### 3. `stores` Section
 Defines logical store names mapped to channels:
 - `backend` *(telegram | discord)*: Backend driver name.
 - `channel` *(string)*: Channel ID (e.g. `-1001234567890` for Telegram or `123456789012345678` for Discord).
 
 ---
 
-### 3. `filesystems` Section
+### 4. `filesystems` Section
 Defines top-level virtual directories exposed via WebDAV/SFTP:
 - `primary` *(string)*: Name of primary store defined in `stores`.
 - `mirrors` *(list of strings)*: Names of mirror stores.
@@ -180,13 +194,13 @@ Defines top-level virtual directories exposed via WebDAV/SFTP:
 
 ---
 
-### 4. `vulquantafs` Section
+### 5. `vulquantafs` Section
 Main application parameters:
 - **`users`** and **`server`** are required keys (like `jwt`); `users` may be an empty mapping.
 - **`users`**: User accounts for WebDAV and SFTP authentication.
   - `readonly: true`: Users can list and download, but upload/delete operations return permission denied.
   - When `users` is empty, every login is served as a read-only `anonymous` user. SFTP needs no credentials then; HTTP/WebDAV still requires an `Authorization` header, but accepts any credentials in it.
-- **`jwt`** *(required)*: Bearer-token settings used by the Manager API, the Telegram Mini App and WebDAV clients that log in via `POST /login` (see [Management API](./management-api.md)). This section has no default; the config loader refuses to start without it.
+- **`jwt`** *(required)*: Bearer-token settings used by the Manager API and WebDAV clients that log in via `POST /login` (see [Management API](./management-api.md)). This section has no default; the config loader refuses to start without it.
   - `secret` *(string)*: Secret used to sign the tokens. Use a long random string.
   - `algorithm` *(string)*: JWT signing algorithm (e.g. `HS256`).
   - `life` *(int)*: Token lifetime in seconds (`604800` = 7 days in `demo-config.yaml`).

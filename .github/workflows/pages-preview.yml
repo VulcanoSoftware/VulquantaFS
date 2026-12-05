@@ -1,0 +1,381 @@
+# Preview deployments of the web frontend and the documentation on GitHub
+# Pages for feature branches, the site counterpart of docker-preview.
+#
+# The Pages source stays on "GitHub Actions", exactly as gh-pages.yml leaves
+# it: a Pages deployment always replaces the whole site, so every deploy of
+# the site -- the production one in gh-pages.yml and each preview here --
+# deploys the complete site. Each deploy therefore uploads the site it
+# deployed as the pages-site-state artifact (kept 90 days), and the next
+# deploy downloads that state and overlays its own content on it; a preview
+# deploy that finds a state without the production content rebuilds it from
+# master first, so the production site never disappears. A preview
+# lives at /pr-preview/<id>/, where <id> is the pull request number (or the
+# branch name when the branch has no open pull request), is rebuilt on every
+# commit and is removed again when the pull request closes. Every deploy
+# leaves a status comment on the pull request (success or failure, with the
+# commit it was built from and the preview url); the comment is deleted when
+# the pull request closes. Both workflows queue on the shared "pages"
+# concurrency group, so two deployments can never race.
+
+name: pages-preview
+
+on:
+  push:
+    branches-ignore: [ master ]
+  workflow_dispatch:
+    inputs:
+      remove-pr:
+        description: 'Pull request number whose preview is removed from the live site'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  actions: write
+  pull-requests: write
+
+concurrency:
+  # Production (gh-pages.yml) and preview deployments both replace the whole
+  # Pages site, so every deployment of the site queues on the same group.
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  preview:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.remove-pr == '')
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Resolve the preview identifier
+        id: preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pr=""
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            id="${{ github.event.pull_request.number }}"
+            pr="$id"
+          else
+            # A push may belong to an open pull request; keying the preview
+            # by PR number keeps one stable URL per PR while it lives.
+            pr=$(gh pr list --repo "$GITHUB_REPOSITORY" \
+              --head "${GITHUB_REF_NAME}" --state open --json number \
+              --jq '.[0].number' 2>/dev/null || true)
+            if [ -n "$pr" ]; then
+              id="$pr"
+            else
+              id=$(printf '%s' "${GITHUB_REF_NAME}" \
+                | tr '[:upper:]' '[:lower:]' | sed 's#[^a-z0-9._-]#-#g')
+            fi
+          fi
+          # The Pages site is served under the repository's exact name,
+          # capitals included (see next.config.ts); only the host is
+          # lowercased, since GitHub redirects the capitalised spelling.
+          repo="${GITHUB_REPOSITORY#*/}"
+          {
+            echo "id=$id"
+            echo "base=/${repo}/pr-preview/$id"
+            echo "url=https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${repo}/pr-preview/$id/"
+            echo "pr=$pr"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: |
+            ./vulquantafs-gh-pages/package-lock.json
+            ./docusaurus/package-lock.json
+
+      # A deployment replaces the whole site, so the state it deploys must
+      # always contain the production content. If the carried-over state is
+      # missing it (no deploy happened yet, or the state artifact expired),
+      # the production site is rebuilt from master below.
+      - name: Fetch the live site state
+        id: state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          artifact_id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=pages-site-state" \
+            --jq '[.artifacts[] | select(.expired == false)][0].id' 2>/dev/null || true)
+          if [ -z "$artifact_id" ]; then
+            echo "production=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" > live.zip
+          mkdir -p live
+          unzip -q live.zip -d live
+          if [ -f live/index.html ]; then
+            echo "production=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "production=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: ./vulquantafs-gh-pages
+
+      - name: Build the web frontend
+        run: npm run build
+        working-directory: ./vulquantafs-gh-pages
+        # NEXT_BASE_PATH puts this build under the preview directory;
+        # next.config.ts derives the Docker images and the Pages URL shown
+        # in the config generator and the guides from the other variables.
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          NEXT_BASE_PATH: ${{ steps.preview.outputs.base }}
+
+      - name: Install documentation dependencies
+        run: npm ci
+        working-directory: ./docusaurus
+
+      - name: Build the documentation
+        run: npm run build
+        working-directory: ./docusaurus
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          DOCS_BASE_URL: ${{ steps.preview.outputs.base }}/docs/
+
+      - name: Checkout master for the production rebuild
+        if: steps.state.outputs.production != 'true'
+        uses: actions/checkout@v5
+        with:
+          ref: master
+          path: master
+
+      - name: Install production frontend dependencies
+        if: steps.state.outputs.production != 'true'
+        run: npm ci
+        working-directory: ./master/vulquantafs-gh-pages
+
+      - name: Build the production frontend
+        if: steps.state.outputs.production != 'true'
+        run: npm run build
+        working-directory: ./master/vulquantafs-gh-pages
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+
+      - name: Install production documentation dependencies
+        if: steps.state.outputs.production != 'true'
+        run: npm ci
+        working-directory: ./master/docusaurus
+
+      - name: Build the production documentation
+        if: steps.state.outputs.production != 'true'
+        run: npm run build
+        working-directory: ./master/docusaurus
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+
+      # Production first, then the previews carried over from the live site
+      # state, then the new preview of this commit on top.
+      - name: Assemble the complete site
+        run: |
+          mkdir -p site
+          if [ -d live ]; then
+            cp -r live/. site/
+          fi
+          if [ "${{ steps.state.outputs.production }}" != "true" ]; then
+            cp -r master/vulquantafs-gh-pages/out/. site/
+            cp -r master/docusaurus/build/. site/docs/
+          fi
+          mkdir -p "site/pr-preview/${{ steps.preview.outputs.id }}"
+          cp -r vulquantafs-gh-pages/out/. "site/pr-preview/${{ steps.preview.outputs.id }}/"
+          cp -r docusaurus/build/. "site/pr-preview/${{ steps.preview.outputs.id }}/docs/"
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: ./site
+
+      # The deploy artifact expires after a day; this copy is what the next
+      # deploy of the site (production or a preview) merges over.
+      - name: Store the deployed site state
+        uses: actions/upload-artifact@v4
+        with:
+          name: pages-site-state
+          path: ./site
+          retention-days: 90
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
+
+      - name: Summarise
+        run: |
+          {
+            echo "### Pages preview"
+            echo
+            echo "The preview of this branch is served at:"
+            echo
+            echo "${{ steps.preview.outputs.url }}"
+            echo
+            echo "- Frontend (config generator): ${{ steps.preview.outputs.url }}"
+            echo "- Documentation: ${{ steps.preview.outputs.url }}docs/"
+            echo
+            if [ -n "${{ steps.preview.outputs.pr }}" ]; then
+              echo "It moves with every commit on the branch and is removed when pull request #${{ steps.preview.outputs.pr }} closes."
+            else
+              echo "It moves with every commit on the branch."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Deployments from pull_request events use the refs/pull/<n>/merge ref,
+  # which the github-pages environment branch policies can never match, so
+  # the closing pull request only hands the removal over to a run that is
+  # dispatched on master, whose ref the policies do allow.
+  request-removal:
+    # Fork branches never deployed a preview here, so there is nothing to
+    # remove for their pull requests.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch the removal on master
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run pages-preview --repo "$GITHUB_REPOSITORY" \
+            --ref master \
+            -f remove-pr=${{ github.event.pull_request.number }}
+
+      - name: Delete the preview comment
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          header: pages-preview
+          delete: true
+          number: ${{ github.event.pull_request.number }}
+
+  # The comment lives in its own job so that it is also posted when the
+  # preview deployment is rejected before its first step runs (environment
+  # protection rules fail the job as a whole, leaving no step to react in).
+  report:
+    needs: preview
+    if: always() && needs.preview.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve the preview location
+        id: preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pr=""
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            pr="${{ github.event.pull_request.number }}"
+          else
+            pr=$(gh pr list --repo "$GITHUB_REPOSITORY" \
+              --head "${GITHUB_REF_NAME}" --state open --json number \
+              --jq '.[0].number' 2>/dev/null || true)
+          fi
+          if [ -n "$pr" ]; then
+            id="$pr"
+          else
+            id=$(printf '%s' "${GITHUB_REF_NAME}" \
+              | tr '[:upper:]' '[:lower:]' | sed 's#[^a-z0-9._-]#-#g')
+          fi
+          repo="${GITHUB_REPOSITORY#*/}"
+          {
+            echo "pr=$pr"
+            echo "url=https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${repo}/pr-preview/$id/"
+            echo "built=$(date -u '+%Y-%m-%d %H:%M UTC')"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Report a successful deployment
+        if: needs.preview.result == 'success' && steps.preview.outputs.pr != ''
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          header: pages-preview
+          number: ${{ steps.preview.outputs.pr }}
+          message: |
+            ### ✅ Pages preview deployed
+
+            | | |
+            |---|---|
+            | **Commit** | [`${{ github.sha }}`](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}) |
+            | **Deployed** | ${{ steps.preview.outputs.built }} |
+
+            Preview of this commit on the GitHub Pages site:
+
+            - Frontend (config generator): ${{ steps.preview.outputs.url }}
+            - Documentation: ${{ steps.preview.outputs.url }}docs/
+
+            This comment is updated on every commit on the branch; the
+            preview is removed when the pull request closes.
+
+      - name: Report a failed deployment
+        if: needs.preview.result == 'failure' && steps.preview.outputs.pr != ''
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          header: pages-preview
+          number: ${{ steps.preview.outputs.pr }}
+          message: |
+            ### ❌ Pages preview failed
+
+            | | |
+            |---|---|
+            | **Commit** | [`${{ github.sha }}`](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}) |
+            | **Failed** | ${{ steps.preview.outputs.built }} |
+
+            The preview deployment for this commit did not succeed. The
+            previously deployed preview of this pull request is still live:
+
+            - Frontend (config generator): ${{ steps.preview.outputs.url }}
+            - Documentation: ${{ steps.preview.outputs.url }}docs/
+
+            Check the [workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+            for the logs.
+
+  remove:
+    if: github.event_name == 'workflow_dispatch' && inputs.remove-pr != ''
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Remove the preview from the live site state
+        id: site
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          artifact_id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=pages-site-state" \
+            --jq '[.artifacts[] | select(.expired == false)][0].id' 2>/dev/null || true)
+          if [ -z "$artifact_id" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" > live.zip
+          mkdir -p site
+          unzip -q live.zip -d site
+          rm -rf "site/pr-preview/${{ inputs.remove-pr }}"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifact
+        if: steps.site.outputs.skip == 'false'
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: ./site
+
+      - name: Store the deployed site state
+        if: steps.site.outputs.skip == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pages-site-state
+          path: ./site
+          retention-days: 90
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        if: steps.site.outputs.skip == 'false'
+        uses: actions/deploy-pages@v5

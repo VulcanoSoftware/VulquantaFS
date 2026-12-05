@@ -50,6 +50,7 @@ class TestBearerAuth:
         mock_user = mocker.Mock()
         mock_user.password = "correctpass"
         mock_user.readonly = False
+        mock_user.admin = False
 
         mock_config = mocker.Mock()
         mock_config.vulquantafs.users = {"testuser": mock_user}
@@ -66,7 +67,29 @@ class TestBearerAuth:
         payload = jwt.decode(token, key="test_secret", algorithms=["HS256"])
         assert payload["username"] == "testuser"
         assert payload["readonly"] is False
+        assert payload["admin"] is False
         assert "exp" in payload
+
+    def test_login_admin_user(self, mocker):
+        mock_user = mocker.Mock()
+        mock_user.password = "correctpass"
+        mock_user.readonly = False
+        mock_user.admin = True
+
+        mock_config = mocker.Mock()
+        mock_config.vulquantafs.users = {"adminuser": mock_user}
+        mock_config.vulquantafs.jwt.secret = "test_secret"
+        mock_config.vulquantafs.jwt.algorithm = "HS256"
+        mock_config.vulquantafs.jwt.life = 3600
+
+        mocker.patch("vulquantafs.auth.bearer.config", mock_config)
+        mocker.patch("vulquantafs.auth.bearer.jwt_config", mock_config.vulquantafs.jwt)
+
+        token = login("adminuser", "correctpass")
+
+        payload = jwt.decode(token, key="test_secret", algorithms=["HS256"])
+        assert payload["admin"] is True
+        assert payload["readonly"] is False
 
     def test_login_invalid_user(self, mocker):
         # Setup config with users
@@ -115,6 +138,7 @@ class TestBearerAuth:
         mock_user = mocker.Mock()
         mock_user.password = "correctpass"
         mock_user.readonly = True
+        mock_user.admin = False
 
         mock_config = mocker.Mock()
         mock_config.vulquantafs.users = {"readonly_user": mock_user}
@@ -149,6 +173,25 @@ class TestBearerAuth:
         assert isinstance(user, AdminUser)
         assert user.username == "admin"
 
+    def test_authenticate_admin_flag(self, mocker):
+        mock_config = mocker.Mock()
+        mock_config.vulquantafs.jwt.secret = "test_secret"
+        mock_config.vulquantafs.jwt.algorithm = "HS256"
+
+        payload = JWTPayload(
+            username="admin",
+            exp=int(time.time()) + 3600,
+            readonly=False,
+            admin=True,
+        )
+        token = jwt.encode(dict(payload), key="test_secret", algorithm="HS256")
+
+        mocker.patch("vulquantafs.auth.bearer.jwt_config", mock_config.vulquantafs.jwt)
+        user = authenticate(token)
+
+        assert isinstance(user, AdminUser)
+        assert user.admin is True
+
     def test_authenticate_readonly_user(self, mocker):
         mock_config = mocker.Mock()
         mock_config.vulquantafs.jwt.secret = "test_secret"
@@ -165,6 +208,7 @@ class TestBearerAuth:
 
         assert isinstance(user, ReadonlyUser)
         assert user.username == "readonly"
+        assert user.admin is False
 
     def test_authenticate_invalid_token(self, mocker):
         mock_config = mocker.Mock()
