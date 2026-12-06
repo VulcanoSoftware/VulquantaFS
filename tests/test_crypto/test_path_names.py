@@ -114,3 +114,60 @@ def test_is_encrypted_path_name() -> None:
     assert is_encrypted_path_name(PATH_NAME_PREFIX + "abc")
     assert not is_encrypted_path_name("Filme")
     assert not is_encrypted_path_name("movie.mp4.123")
+
+
+# --- memoization -----------------------------------------------------------
+
+
+def test_encrypting_the_same_name_twice_constructs_one_cipher(monkeypatch) -> None:
+    """The full-tree sync re-encrypts every name it meets; the second call
+    for the same ``(key, name)`` must be a dict lookup, not an AES-SIV
+    construction."""
+    import vulquantafs.crypto.path_names as path_names
+
+    key = _key()
+    path_names._encrypt_path_name.cache_clear()
+    calls = []
+    real = path_names.AESSIV
+
+    def counting(inner_key):
+        calls.append(inner_key)
+        return real(inner_key)
+
+    monkeypatch.setattr(path_names, "AESSIV", counting)
+    first = encrypt_path_name(key, "some-deep-file.txt")
+    second = encrypt_path_name(key, "some-deep-file.txt")
+
+    assert first == second
+    assert len(calls) == 1
+
+
+def test_the_memoized_helper_is_the_public_behaviour() -> None:
+    from vulquantafs.crypto.path_names import _encrypt_path_name
+
+    key = _key()
+    _encrypt_path_name.cache_clear()
+
+    assert encrypt_path_name(key, "a") == _encrypt_path_name(key, "a")
+    info = _encrypt_path_name.cache_info()
+    assert info.misses == 1 and info.hits >= 1
+    assert info.maxsize == 32768
+
+
+def test_a_different_key_is_a_different_entry() -> None:
+    from vulquantafs.crypto.path_names import _encrypt_path_name
+
+    _encrypt_path_name.cache_clear()
+
+    assert encrypt_path_name(_key(), "a") != encrypt_path_name(b"\x43" * 64, "a")
+    assert _encrypt_path_name.cache_info().misses == 2
+
+
+def test_a_cached_name_still_round_trips() -> None:
+    key = _key()
+    encrypted = encrypt_path_name(key, "naïve résumé.txt")
+
+    assert decrypt_path_name(key, encrypt_path_name(key, "naïve résumé.txt")) == (
+        "naïve résumé.txt"
+    )
+    assert decrypt_path_name(key, encrypted) == "naïve résumé.txt"

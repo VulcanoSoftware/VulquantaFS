@@ -11,6 +11,10 @@ from vulquantafs.config import (
     MetadataConfig,
     MetadataConfigDict,
     MetadataType,
+    NetworkConfig,
+    PROXY_PLATFORMS,
+    PROXY_SCHEMES,
+    ProxyConfig,
     ServerConfig,
     SFTPConfig,
     TGFSConfig,
@@ -646,3 +650,268 @@ class TestConfigFunctions:
         mock_open.assert_called_once()
         mock_yaml_load.assert_called_once()
         assert config.telegram.api_id == 12345
+
+
+class TestUserConfigAdmin:
+    def test_admin_defaults_to_false(self):
+        assert UserConfig.from_dict({"password": "pw"}).admin is False
+
+    def test_admin_is_read(self):
+        assert UserConfig.from_dict({"password": "pw", "admin": True}).admin is True
+
+    def test_a_truthy_string_is_normalised_to_a_bool(self):
+        config = UserConfig.from_dict({"password": "pw", "admin": "yes"})
+
+        assert config.admin is True
+
+    def test_a_readonly_admin_is_allowed(self):
+        config = UserConfig.from_dict(
+            {"password": "pw", "readonly": True, "admin": True}
+        )
+
+        assert config.readonly is True and config.admin is True
+
+
+class TestProxyConfig:
+    def test_a_socks5_url_is_understood(self):
+        proxy = ProxyConfig.from_dict("socks5://proxy.example:1080")
+
+        assert proxy is not None
+        assert proxy.scheme == "socks5"
+        assert proxy.host == "proxy.example"
+        assert proxy.port == 1080
+        assert proxy.username is None and proxy.password is None
+        assert proxy.remote_dns is False
+
+    def test_every_supported_scheme_is_accepted(self):
+        for scheme in PROXY_SCHEMES:
+            proxy = ProxyConfig.from_dict(f"{scheme}://proxy.example:1080")
+            assert proxy is not None
+            assert proxy.scheme == scheme
+
+    def test_a_socks5h_url_resolves_at_the_proxy(self):
+        proxy = ProxyConfig.from_dict("socks5h://proxy.example:1080")
+        assert proxy is not None
+        assert proxy.remote_dns is True
+
+    def test_credentials_are_split_and_unquoted(self):
+        proxy = ProxyConfig.from_dict("socks5://alice:p%40ss%20word@proxy.example:1080")
+        assert proxy is not None
+
+        assert proxy.username == "alice"
+        assert proxy.password == "p@ss word"
+
+    def test_the_dict_form_is_accepted(self):
+        proxy = ProxyConfig.from_dict({"url": "http://proxy.example:3128"})
+        assert proxy is not None
+
+        assert proxy.scheme == "http" and proxy.port == 3128
+
+    def test_no_proxy_is_none(self):
+        assert ProxyConfig.from_dict(None) is None
+        assert ProxyConfig.from_dict("") is None
+        assert ProxyConfig.from_dict({}) is None
+        assert ProxyConfig.from_dict("   ") is None
+
+    def test_a_url_without_a_scheme_is_rejected(self):
+        with pytest.raises(ValueError, match="unsupported scheme"):
+            ProxyConfig.from_dict("proxy.example:1080")
+
+    def test_an_unsupported_scheme_lists_the_options(self):
+        with pytest.raises(ValueError, match="socks5h, socks4, http, https"):
+            ProxyConfig.from_dict("ftp://proxy.example:21")
+
+    def test_a_url_without_a_host_is_rejected(self):
+        with pytest.raises(ValueError, match="missing the proxy host"):
+            ProxyConfig.from_dict("socks5://:1080")
+
+    def test_a_url_without_a_port_is_rejected(self):
+        with pytest.raises(ValueError, match="missing the proxy port"):
+            ProxyConfig.from_dict("socks5://proxy.example")
+
+    def test_a_port_out_of_range_is_rejected(self):
+        with pytest.raises(ValueError, match="not valid"):
+            ProxyConfig.from_dict("socks5://proxy.example:99999")
+
+    def test_an_error_message_does_not_leak_the_password(self):
+        with pytest.raises(ValueError) as raised:
+            ProxyConfig.from_dict("socks5://alice:s3cret@proxy.example:99999")
+
+        assert "s3cret" not in str(raised.value)
+        assert "alice:***@" in str(raised.value)
+
+    def test_an_ipv6_literal_is_understood(self):
+        proxy = ProxyConfig.from_dict("socks5://[::1]:1080")
+        assert proxy is not None
+
+        assert proxy.host == "::1" and proxy.port == 1080
+
+    def test_a_url_is_validated_when_it_is_built(self):
+        with pytest.raises(ValueError, match="unsupported scheme"):
+            ProxyConfig("nope://proxy.example:1080")
+
+    def test_display_masks_only_the_password(self):
+        proxy = ProxyConfig.from_dict("socks5://alice:s3cret@proxy.example:1080")
+        assert proxy is not None
+
+        assert proxy.display() == "socks5://alice:***@proxy.example:1080"
+
+    def test_display_keeps_a_bare_user(self):
+        proxy = ProxyConfig.from_dict("socks5://alice@proxy.example:1080")
+        assert proxy is not None
+
+        assert proxy.display() == "socks5://alice@proxy.example:1080"
+
+    def test_display_of_a_passwordless_url_is_the_url(self):
+        proxy = ProxyConfig.from_dict("http://proxy.example:3128")
+        assert proxy is not None
+
+        assert proxy.display() == "http://proxy.example:3128"
+
+
+class TestNetworkConfig:
+    def test_a_missing_block_means_direct_connections(self):
+        network = NetworkConfig.from_dict(None)
+
+        assert network.kill_switch is False
+        assert network.configured == {}
+        assert network.proxy_for("telegram") is None
+
+    def test_a_proxy_per_platform(self):
+        network = NetworkConfig.from_dict(
+            {
+                "backends": {
+                    "telegram": "socks5://tg.example:1080",
+                    "discord": {"url": "socks5h://dc.example:1080"},
+                }
+            }
+        )
+
+        assert set(network.configured) == {"telegram", "discord"}
+        assert network.telegram is not None and network.telegram.host == "tg.example"
+        assert network.discord is not None and network.discord.host == "dc.example"
+        assert network.github is None
+
+    def test_every_platform_is_accepted(self):
+        network = NetworkConfig.from_dict(
+            {
+                "backends": {
+                    platform: f"socks5://{platform}.example:1080"
+                    for platform in PROXY_PLATFORMS
+                }
+            }
+        )
+
+        assert set(network.configured) == set(PROXY_PLATFORMS)
+
+    def test_an_empty_backend_entry_means_no_proxy(self):
+        network = NetworkConfig.from_dict({"backends": {"telegram": ""}})
+
+        assert network.telegram is None
+        assert network.configured == {}
+
+    def test_the_kill_switch_is_read(self):
+        assert NetworkConfig.from_dict({"kill_switch": True}).kill_switch is True
+        assert NetworkConfig.from_dict({"kill_switch": False}).kill_switch is False
+
+    def test_a_non_boolean_kill_switch_is_rejected(self):
+        with pytest.raises(ValueError, match="kill_switch must be true or false"):
+            NetworkConfig.from_dict({"kill_switch": "yes"})
+
+    def test_a_non_mapping_is_rejected(self):
+        with pytest.raises(ValueError, match="network must be a mapping"):
+            NetworkConfig.from_dict("socks5://proxy.example:1080")  # type: ignore[arg-type]
+
+    def test_an_unknown_option_is_rejected(self):
+        with pytest.raises(ValueError, match="unknown option\\(s\\) proxy"):
+            NetworkConfig.from_dict({"proxy": "socks5://proxy.example:1080"})
+
+    def test_an_unknown_platform_is_rejected(self):
+        with pytest.raises(ValueError, match="unknown platform 'myspace'"):
+            NetworkConfig.from_dict(
+                {"backends": {"myspace": "socks5://proxy.example:1080"}}
+            )
+
+    def test_an_unknown_platform_lists_the_options(self):
+        with pytest.raises(ValueError, match="telegram, discord, github, gitlab"):
+            NetworkConfig.from_dict({"backends": {"slack": "socks5://p:1080"}})
+
+    def test_backends_must_be_a_mapping(self):
+        with pytest.raises(ValueError, match="backends must map platform names"):
+            NetworkConfig.from_dict({"backends": ["socks5://proxy.example:1080"]})
+
+    def test_an_invalid_proxy_url_is_rejected(self):
+        with pytest.raises(ValueError, match="unsupported scheme"):
+            NetworkConfig.from_dict({"backends": {"telegram": "socks://p:1080"}})
+
+    def test_the_platforms_are_a_fixed_tuple(self):
+        assert PROXY_PLATFORMS == ("telegram", "discord", "github", "gitlab")
+        assert PROXY_SCHEMES == ("socks5", "socks5h", "socks4", "http", "https")
+
+
+class TestConfigNetwork:
+    def test_the_network_block_reaches_the_config(self):
+        data = {
+            "network": {
+                "kill_switch": True,
+                "backends": {"telegram": "socks5://proxy.example:1080"},
+            },
+            "backends": {
+                "telegram": {
+                    "api_id": 1,
+                    "api_hash": "h",
+                    "bot": {"token": "t", "session_file": "bot.session"},
+                }
+            },
+            "vulquantafs": {
+                "users": {},
+                "jwt": {"secret": "s", "algorithm": "HS256", "life": 3600},
+                "server": {"host": "0.0.0.0", "port": 8080},
+            },
+        }
+
+        config = Config.from_dict(data)
+
+        assert config.network.kill_switch is True
+        assert config.network.telegram is not None
+        assert config.network.telegram.port == 1080
+
+    def test_without_the_block_every_platform_is_direct(self):
+        data = {
+            "backends": {
+                "telegram": {
+                    "api_id": 1,
+                    "api_hash": "h",
+                    "bot": {"token": "t", "session_file": "bot.session"},
+                }
+            },
+            "vulquantafs": {
+                "users": {},
+                "jwt": {"secret": "s", "algorithm": "HS256", "life": 3600},
+                "server": {"host": "0.0.0.0", "port": 8080},
+            },
+        }
+
+        config = Config.from_dict(data)
+
+        assert config.network.configured == {}
+
+    def test_an_admin_user_reaches_the_config(self):
+        data = {
+            "backends": {
+                "telegram": {
+                    "api_id": 1,
+                    "api_hash": "h",
+                    "bot": {"token": "t", "session_file": "bot.session"},
+                }
+            },
+            "vulquantafs": {
+                "users": {"root": {"password": "pw", "admin": True}},
+                "jwt": {"secret": "s", "algorithm": "HS256", "life": 3600},
+                "server": {"host": "0.0.0.0", "port": 8080},
+            },
+        }
+
+        config = Config.from_dict(data)
+
+        assert config.vulquantafs.users["root"].admin is True

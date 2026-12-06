@@ -282,6 +282,17 @@ class StoreFileContentRepository(IFileContentRepository):
             if sent:
                 sent[0].replicas.update(complete)
             return sent
+        # The failure of an optional mirror is otherwise silent, and the
+        # replication queue repairs it minutes later: name it here so the
+        # log shows why an upload only has one copy for a while.
+        for key, outcome in mirrors.items():
+            if isinstance(outcome, Exception):
+                logger.warning(
+                    "Mirror store %s failed during the upload of %s: %s",
+                    key,
+                    name,
+                    outcome,
+                )
         if isinstance(sent, Exception):
             raise sent
         if sent is None and (error := next(iter(mirrors.values()), None)) is not None:

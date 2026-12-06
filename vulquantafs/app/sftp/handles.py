@@ -14,6 +14,31 @@ logger = logging.getLogger(__name__)
 
 MIB = 1024 * 1024
 
+# How many streaming uploads may push bytes into the backends at the same
+# time. Each open upload keeps a sender, staged buffers and background
+# tasks alive; when a backend outage lets hundreds of handles pile up at
+# once, that convoy starves a small host's event loop and turns one slow
+# store into a whole-server stall. Extra uploads wait on this semaphore
+# instead of joining the convoy.
+MAX_CONCURRENT_UPLOADS = 8
+
+# The semaphore is made on demand, per running event loop. A semaphore only
+# learns its loop the first time a waiter blocks on it, and a module-level
+# one then refuses a second loop -- which is exactly what the test suite,
+# and any future loop restart, hands it.
+_upload_slots: Optional[asyncio.Semaphore] = None
+_upload_slots_loop: Optional[asyncio.AbstractEventLoop] = None
+
+
+def upload_slots() -> asyncio.Semaphore:
+    """The upload semaphore of the running event loop."""
+    global _upload_slots, _upload_slots_loop
+    loop = asyncio.get_running_loop()
+    if _upload_slots is None or _upload_slots_loop is not loop:
+        _upload_slots = asyncio.Semaphore(MAX_CONCURRENT_UPLOADS)
+        _upload_slots_loop = loop
+    return _upload_slots
+
 
 class NoSpaceInBufferDir(TechnicalError):
     """The disk behind ``upload_buffer_dir`` cannot take the staged bytes."""
@@ -514,7 +539,8 @@ class WriteHandle(Handle):
 
         logger.info("Streaming upload of %s started", self._path)
         try:
-            await self._upload_until_disconnect(stream())
+            async with upload_slots():
+                await self._upload_until_disconnect(stream())
         except HandleClosedError as ex:
             self._error = ex
             logger.info(

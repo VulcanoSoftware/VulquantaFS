@@ -31,6 +31,7 @@ class TestBearerAuth:
         mock_user = mocker.Mock()
         mock_user.password = "correctpass"
         mock_user.readonly = False
+        mock_user.admin = False
 
         mock_config = mocker.Mock()
         mock_config.vulquantafs.users = {"testuser": mock_user}
@@ -50,6 +51,7 @@ class TestBearerAuth:
         mock_user = mocker.Mock()
         mock_user.password = "correctpass"
         mock_user.readonly = False
+        mock_user.admin = False
 
         mock_config = mocker.Mock()
         mock_config.vulquantafs.users = {"testuser": mock_user}
@@ -66,6 +68,7 @@ class TestBearerAuth:
         payload = jwt.decode(token, key="test_secret", algorithms=["HS256"])
         assert payload["username"] == "testuser"
         assert payload["readonly"] is False
+        assert payload["admin"] is False
         assert "exp" in payload
 
     def test_login_invalid_user(self, mocker):
@@ -73,6 +76,7 @@ class TestBearerAuth:
         mock_user = mocker.Mock()
         mock_user.password = "correctpass"
         mock_user.readonly = False
+        mock_user.admin = False
 
         mock_config = mocker.Mock()
         mock_config.vulquantafs.users = {"testuser": mock_user}
@@ -94,6 +98,7 @@ class TestBearerAuth:
         mock_user = mocker.Mock()
         mock_user.password = "correctpass"
         mock_user.readonly = False
+        mock_user.admin = False
 
         mock_config = mocker.Mock()
         mock_config.vulquantafs.users = {"testuser": mock_user}
@@ -195,3 +200,72 @@ class TestBearerAuth:
         # Expired token should raise jwt.ExpiredSignatureError
         with pytest.raises(jwt.ExpiredSignatureError):
             authenticate(token)
+
+
+class TestBearerAdminFlag:
+    def _config(self, mocker, **user):
+        mock_user = mocker.Mock()
+        mock_user.password = user.pop("password", "pw")
+        mock_user.readonly = user.pop("readonly", False)
+        mock_user.admin = user.pop("admin", False)
+
+        mock_config = mocker.Mock()
+        mock_config.vulquantafs.users = {"alice": mock_user}
+        mock_config.vulquantafs.jwt.secret = "test_secret"
+        mock_config.vulquantafs.jwt.algorithm = "HS256"
+        mock_config.vulquantafs.jwt.life = 3600
+
+        mocker.patch("vulquantafs.auth.bearer.config", mock_config)
+        mocker.patch("vulquantafs.auth.bearer.jwt_config", mock_config.vulquantafs.jwt)
+        return mock_config
+
+    def test_login_puts_the_admin_flag_in_the_token(self, mocker):
+        self._config(mocker, admin=True)
+
+        token = login("alice", "pw")
+
+        payload = jwt.decode(token, key="test_secret", algorithms=["HS256"])
+        assert payload["admin"] is True
+
+    def test_a_plain_user_gets_no_admin_flag(self, mocker):
+        self._config(mocker)
+
+        token = login("alice", "pw")
+
+        payload = jwt.decode(token, key="test_secret", algorithms=["HS256"])
+        assert payload["admin"] is False
+
+    def test_a_token_carries_the_admin_flag_back_to_the_user(self, mocker):
+        self._config(mocker, admin=True)
+        token = login("alice", "pw")
+
+        user = authenticate(token)
+
+        assert user.admin is True
+        assert user.readonly is False
+
+    def test_an_older_token_without_the_field_is_not_an_admin(self, mocker):
+        self._config(mocker)
+        token = jwt.encode(
+            {"username": "alice", "exp": int(time.time()) + 60, "readonly": False},
+            key="test_secret",
+            algorithm="HS256",
+        )
+
+        user = authenticate(token)
+
+        assert user.admin is False
+
+    def test_an_anonymous_token_is_not_an_admin(self, mocker):
+        mock_config = mocker.Mock()
+        mock_config.vulquantafs.users = {}
+        mock_config.vulquantafs.jwt.secret = "test_secret"
+        mock_config.vulquantafs.jwt.algorithm = "HS256"
+        mock_config.vulquantafs.jwt.life = 3600
+        mocker.patch("vulquantafs.auth.bearer.config", mock_config)
+        mocker.patch("vulquantafs.auth.bearer.jwt_config", mock_config.vulquantafs.jwt)
+
+        user = authenticate(login("anyone", "anything"))
+
+        assert user.admin is False
+        assert user.readonly is True

@@ -1,9 +1,11 @@
 import logging
 import math
 import os
+import re
+import urllib.parse
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Dict, List, Literal, Optional, Self, TypedDict
+from typing import Dict, List, Literal, Optional, Self, TypedDict, cast
 
 import yaml
 
@@ -92,10 +94,17 @@ class ManagerConfig:
 class UserConfig:
     password: str
     readonly: bool
+    # Admin users may use the privileged manager endpoints (the outage
+    # simulation among them) on top of what their readonly flag allows.
+    admin: bool = False
 
     @classmethod
     def from_dict(cls, data: dict) -> Self:
-        return cls(password=data["password"], readonly=data.get("readonly", False))
+        return cls(
+            password=data["password"],
+            readonly=bool(data.get("readonly", False)),
+            admin=bool(data.get("admin", False)),
+        )
 
 
 @dataclass
@@ -935,6 +944,170 @@ class ListingConfig:
         )
 
 
+PROXY_SCHEMES = ("socks5", "socks5h", "socks4", "http", "https")
+PROXY_PLATFORMS = ("telegram", "discord", "github", "gitlab")
+
+
+@dataclass(frozen=True)
+class ProxyConfig:
+    """One outbound proxy, written as a url.
+
+    ``socks5://user:pass@proxy.example:1080``, ``socks5h://proxy:1080``
+    (socks5 with the target hostname resolved at the proxy), ``socks4://``,
+    ``http://`` or ``https://``. Every connection to the platform this
+    proxy belongs to runs through it; there is no direct fallback.
+    """
+
+    url: str
+
+    def __post_init__(self) -> None:
+        self._validate()
+
+    def _validate(self) -> urllib.parse.ParseResult:
+        try:
+            parsed = urllib.parse.urlparse(self.url)
+            # Accessing ``port`` also validates its range.
+            port = parsed.port
+        except ValueError as ex:
+            raise ValueError(
+                f"proxy url '{_mask(self.url)}' is not valid: {ex}"
+            ) from ex
+        if parsed.scheme.lower() not in PROXY_SCHEMES:
+            raise ValueError(
+                f"proxy url '{parsed.scheme}://...' uses an unsupported scheme; "
+                f"available options: {', '.join(PROXY_SCHEMES)}"
+            )
+        if not parsed.hostname:
+            raise ValueError(f"proxy url '{_mask(self.url)}' is missing the proxy host")
+        if port is None:
+            raise ValueError(f"proxy url '{_mask(self.url)}' is missing the proxy port")
+        return parsed
+
+    @classmethod
+    def from_dict(cls, data: object) -> Optional["ProxyConfig"]:
+        """A proxy from ``"socks5://host:1080"``, ``{"url": ...}`` or
+        ``None``/``""`` for no proxy."""
+        if isinstance(data, dict):
+            value = data.get("url", "")
+        else:
+            value = data
+        url = str(value or "").strip()
+        return cls(url) if url else None
+
+    @property
+    def parsed(self) -> urllib.parse.ParseResult:
+        return self._validate()
+
+    @property
+    def scheme(self) -> str:
+        return self.parsed.scheme.lower()
+
+    @property
+    def host(self) -> str:
+        return urllib.parse.unquote(self.parsed.hostname or "")
+
+    @property
+    def port(self) -> int:
+        # ``_validate`` rejects a url without a port, so this is always set.
+        return cast(int, self.parsed.port)
+
+    @property
+    def username(self) -> Optional[str]:
+        username = self.parsed.username
+        return urllib.parse.unquote(username) if username is not None else None
+
+    @property
+    def password(self) -> Optional[str]:
+        password = self.parsed.password
+        return urllib.parse.unquote(password) if password is not None else None
+
+    @property
+    def remote_dns(self) -> bool:
+        """Whether the target hostname is resolved at the proxy (socks5h)."""
+        return self.scheme == "socks5h"
+
+    def display(self) -> str:
+        """The url with its password masked, safe for logs."""
+        parsed = self.parsed
+        netloc = f"{parsed.hostname or ''}:{parsed.port}"
+        if parsed.username is not None:
+            user = parsed.username
+            if parsed.password is not None:
+                user = f"{user}:***"
+            netloc = f"{user}@{netloc}"
+        return urllib.parse.urlunparse(parsed._replace(netloc=netloc))
+
+
+def _mask(url: str) -> str:
+    """A url with any ``user:password@`` part masked, for error messages."""
+    return re.sub(r"(://[^/@:]+):[^/@]*@", r"\1:***@", url)
+
+
+@dataclass
+class NetworkConfig:
+    """Outbound proxies per platform, plus the kill switch.
+
+    ``backends.telegram``, ``backends.discord``, ``backends.github`` and
+    ``backends.gitlab`` each take a proxy url; a platform without one
+    connects directly. With ``kill_switch: true`` the server checks every
+    configured proxy of a platform it actually uses at startup and refuses
+    to boot when one cannot be reached.
+    """
+
+    kill_switch: bool = False
+    telegram: Optional[ProxyConfig] = None
+    discord: Optional[ProxyConfig] = None
+    github: Optional[ProxyConfig] = None
+    gitlab: Optional[ProxyConfig] = None
+
+    def proxy_for(self, platform: str) -> Optional[ProxyConfig]:
+        return getattr(self, platform, None)
+
+    @property
+    def configured(self) -> Dict[str, ProxyConfig]:
+        """Every platform that names a proxy, keyed by platform."""
+        proxies = {}
+        for platform in PROXY_PLATFORMS:
+            proxy = self.proxy_for(platform)
+            if proxy is not None:
+                proxies[platform] = proxy
+        return proxies
+
+    @classmethod
+    def from_dict(cls, data: Optional[dict]) -> "NetworkConfig":
+        if not data:
+            return cls()
+        if not isinstance(data, dict):
+            raise ValueError("network must be a mapping")
+        unknown = set(data) - {"kill_switch", "backends"}
+        if unknown:
+            raise ValueError(
+                f"network: unknown option(s) {', '.join(sorted(unknown))}; "
+                "available options: kill_switch, backends"
+            )
+        kill_switch = data.get("kill_switch", False)
+        if not isinstance(kill_switch, bool):
+            raise ValueError("network.kill_switch must be true or false")
+        backends = data.get("backends") or {}
+        if not isinstance(backends, dict):
+            raise ValueError("network.backends must map platform names to proxies")
+        proxies: Dict[str, Optional[ProxyConfig]] = {}
+        for platform, value in backends.items():
+            if platform not in PROXY_PLATFORMS:
+                raise ValueError(
+                    f"network.backends: unknown platform '{platform}'; "
+                    f"available options: {', '.join(PROXY_PLATFORMS)}"
+                )
+            proxies[platform] = ProxyConfig.from_dict(value)
+        return cls(
+            kill_switch=kill_switch,
+            telegram=proxies.get("telegram"),
+            discord=proxies.get("discord"),
+            github=proxies.get("github"),
+            gitlab=proxies.get("gitlab"),
+        )
+
+
 @dataclass
 class TGFSConfig:
     users: dict[str, UserConfig]
@@ -1652,6 +1825,7 @@ class Config:
     stores: Dict[str, StoreConfig] = field(default_factory=dict)
     filesystems: Dict[str, FilesystemConfig] = field(default_factory=dict)
     discord: Optional[DiscordConfig] = None
+    network: NetworkConfig = field(default_factory=NetworkConfig)
 
     def filesystem_for_store(self, store_name: str) -> Optional[FilesystemConfig]:
         """The file system whose primary is ``store_name``."""
@@ -1762,6 +1936,7 @@ class Config:
             stores=stores,
             filesystems=filesystems,
             discord=discord,
+            network=NetworkConfig.from_dict(data.get("network")),
         )
 
 
@@ -1781,3 +1956,8 @@ def get_config() -> Config:
         logger.info(f"Using configuration file: {__config_file_path}")
         __config = _load_config(__config_file_path)
     return __config
+
+
+def get_config_file_path() -> str:
+    """The file the current configuration was loaded from."""
+    return __config_file_path

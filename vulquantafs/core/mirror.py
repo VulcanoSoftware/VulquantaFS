@@ -53,7 +53,6 @@ which is which.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
@@ -63,6 +62,7 @@ from vulquantafs.backends.base import IStore
 from vulquantafs.core.tee import TeeBranch, TeeFileMessage, TeeUpload
 from vulquantafs.errors import MessageNotFound, TechnicalError
 from vulquantafs.reqres import FileMessageFromStream, Replica, UploadableFileMessage
+from vulquantafs.utils.stall import stall_tolerant_wait
 
 if TYPE_CHECKING:
     from vulquantafs.core.local_cache import VersionBytes, VersionCache
@@ -604,25 +604,35 @@ class MirrorGroup:
                 ch.key, 0
             ):
                 continue
+            # A failed optional mirror may not block the authoritative
+            # descriptor commit. A successful data repair clears the
+            # cooldown so backfill can refresh the descriptor at once.
+            # The bound is stall-tolerant: a whole-process freeze does not
+            # consume it, so a healthy mirror is not marked dead on recovery.
+            bound = (
+                float(TEE_DESCRIPTOR_TIMEOUT_S)
+                if self._bound_mirror_descriptors
+                else 0.0
+            )
             try:
-                # A failed optional mirror may not block the authoritative
-                # descriptor commit. A successful data repair clears the
-                # cooldown so backfill can refresh the descriptor at once.
-                async with asyncio.timeout(
-                    TEE_DESCRIPTOR_TIMEOUT_S if self._bound_mirror_descriptors else None
-                ):
-                    if mid := res.get(ch.key):
-                        try:
-                            res[ch.key] = await ch.store.edit_message_text(
-                                message_id=mid, message=text
-                            )
-                            continue
-                        except MessageNotFound:
-                            logger.warning(
-                                f"FD mirror message {mid} in store {ch.key} is "
-                                "gone, sending a fresh copy"
-                            )
-                    res[ch.key] = await ch.store.send_text(text)
+                if mid := res.get(ch.key):
+                    try:
+                        res[ch.key] = await stall_tolerant_wait(
+                            ch.store.edit_message_text(message_id=mid, message=text),
+                            bound,
+                            f"editing the file descriptor in {ch.key}",
+                        )
+                        continue
+                    except MessageNotFound:
+                        logger.warning(
+                            f"FD mirror message {mid} in store {ch.key} is "
+                            "gone, sending a fresh copy"
+                        )
+                res[ch.key] = await stall_tolerant_wait(
+                    ch.store.send_text(text),
+                    bound,
+                    f"sending the file descriptor to {ch.key}",
+                )
             except TimeoutError as ex:
                 error: Exception = ex
                 if self._bound_mirror_descriptors:

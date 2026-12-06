@@ -17,7 +17,7 @@ VulquantaFS divides storage into three fundamental abstractions: **Backends**, *
 ```
 +-------------------------------------------------------------------------+
 |                            VIRTUAL LAYER                                |
-|  WebDAV (/webdav)  |  SFTP (:2222)  |  Manager API  |  Telegram Mini App |
+|  WebDAV (/webdav)  |  SFTP (:2222)  |  Manager API  |
 +-------------------------------------------------------------------------+
                                     |
                                     v

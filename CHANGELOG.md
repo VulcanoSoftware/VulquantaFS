@@ -18,10 +18,57 @@ the fact on the commits that shipped them.
 
 ### Added
 
+- Every backend connection can be routed through a proxy of the
+  operator's choice. The new top-level `network` block takes one proxy
+  url per platform under `network.backends` -- `telegram`, `discord`,
+  `github` and `gitlab` -- as `socks5://user:pass@host:1080`,
+  `socks5h://host:1080` (the target hostname is resolved at the proxy),
+  `socks4://host:1080`, `http://user:pass@host:8080` or
+  `https://host:8080`, written as a bare url or as `{url: ...}`. A
+  platform without a proxy connects directly; one with a proxy has no
+  direct fallback, so its Telegram and Discord channels and its GitHub
+  and GitLab metadata repositories all run through the tunnel.
+  `network.kill_switch: true` makes the server check the proxy of every
+  platform it actually uses while booting and refuse to start when one
+  does not answer, so a broken tunnel fails the boot instead of leaking
+  traffic around it. The config generator has a Network section for it:
+  a protocol dropdown, a "proxy runs on" dropdown and an `ip:port`
+  address field per platform, plus the kill switch. A proxy marked as
+  running on the host is written as `host.docker.internal` and the
+  generated docker run and compose commands carry the matching
+  `--add-host=host.docker.internal:host-gateway` (compose:
+  `extra_hosts`), so a proxy on the host works without hand-editing the
+  command.
+- The server prints a startup report before anything else happens: the
+  project mark next to the facts of the machine it runs on (host,
+  operating system, kernel, architecture, cpu and core count, memory,
+  swap, disk usage of the data directory, uptime, python and VulquantaFS
+  versions, the commit this build runs -- the images bake it in as
+  `VULQUANTAFS_COMMIT` -- and the config path), the outbound route of
+  every backend the config uses (scheme, host and port of its proxy, or
+  a direct connection) with the public ip each proxy exits from, and the
+  loaded config with every secret replaced by `<redacted>` -- api hashes,
+  bot and Discord tokens, user passwords, the jwt secret, an inline
+  encryption passphrase and the password inside every proxy url, while a
+  `passphrase_env` stays readable because it names where the secret
+  lives. A console or a bug report therefore starts with the full
+  picture and no credentials.
+- Simulated outages for the backends, to exercise failover and timeouts
+  without touching the network. The manager API gained admin-only
+  endpoints -- `GET /api/outage`, `POST /api/outage/{platform}`,
+  `DELETE /api/outage/{platform}` and `DELETE /api/outage` -- for
+  telegram, discord, github and gitlab, with the modes `silent` (calls
+  are held until the outage is lifted, so the caller's own bounds fire
+  as they would against a service that answers nothing), `down` (calls
+  are refused) and `slow` (calls are delayed by `delay_s`). The outage
+  is injected at each platform's RPC entry points, inside the process.
+  The `vulquantafs.users` entries gained an `admin` flag (a checkbox in
+  the config generator) for these endpoints; the flag travels in the
+  bearer token, and a small toggle page for admins is served at
+  `/outage`.
 - A project logo, now visible across the project: in the README, as the
   favicon, navbar logo, docs hero image and social card of the
-  documentation site, and on the web frontend's landing page and the
-  Telegram Mini App login screen.
+  documentation site, and on the web frontend's landing page.
 - Git-backed metadata stores (GitHub and GitLab, tree layout) take a new
   `squash_history_max_commits` setting (default `0`, off). Once the
   branch's commit history grows past it, the periodic heal rewrites the
@@ -56,8 +103,83 @@ the fact on the commits that shipped them.
   equivalent) turns a catch-up sync over thousands of blobs from a chain
   of round trips into a handful of parallel ones.
 
+- Every branch gets a preview of the web frontend and the documentation
+  on GitHub Pages, next to the Docker preview images: one preview per
+  pull request under `/pr-preview/<number>/`, rebuilt on every push and
+  removed when the pull request closes, and one per branch without an
+  open pull request. Previews deploy through the same GitHub Actions
+  mechanism as the production site, so the Pages source stays on
+  "GitHub Actions" and no repository setting changes. Each deployment
+  carries the previous site over through the `pages-site-state`
+  artifact, so publishing or removing one preview leaves the production
+  site and the other previews alone; a preview deploy that finds no
+  production content in the state rebuilds it from master first. The
+  frontend builds with `NEXT_BASE_PATH` and the docs with
+  `DOCS_BASE_URL`, which is what puts a preview under its own path.
+
+### Removed
+
+- The Telegram Mini App. Its pages under `/telegram-mini-app` (the file
+  explorer, the manager and Telegram-import clients, the WebDAV client
+  they shared and the theme), the `@telegram-apps/sdk` dependency, the
+  `GET /api/message/{channel_id}/{message_id}` and `POST /api/import`
+  endpoints that existed only for it, its documentation page and every
+  mention of it in the README and the docs are gone. The web frontend
+  keeps the config generator, the getting-started guide and the landing
+  page, whose three cards now link to the generator, the guide and the
+  documentation; the Manager API keeps every endpoint that is useful
+  outside the mini app.
+
 ### Fixed
 
+- A stalled surface no longer surfaces as a burst of unrelated
+  timeouts. Bounds that measured wall-clock time -- the general Telegram
+  RPC bound, the mirror descriptor confirm, the file-descriptor read
+  bound and Discord's live upload-slot wait -- charged a frozen event
+  loop against their budget and fired all at once when the loop woke
+  again. They now measure only the time the process actually had to run,
+  through `vulquantafs.utils.stall`, and the watchdog records a freeze
+  that is still in progress, so a bound expiring exactly at the recovery
+  sees the frozen time too. The tee supervisor measures its grace
+  windows the same way: a primary that was merely frozen with the rest
+  of the process is no longer cut the moment the loop resumes, which
+  completed the upload on the mirror and sent the replication worker off
+  to restore it right when the system was busiest.
+- A backend outage no longer escalates into a total stall. Under a
+  simulated multi-minute Telegram outage with a client opening one SFTP
+  connection per file, the event loop's stalls grew with every retry
+  until the process died mid-transfer. Three bounded-concurrency guards
+  cut the paths that feed that spiral: the SFTP server refuses a 33rd
+  simultaneous session, at most 8 streaming uploads push bytes into the
+  stores at once (further handles wait for a slot instead of joining the
+  convoy), and at most 128 Telegram RPCs are in flight across all bots.
+  They are module constants rather than settings, so the server cannot be
+  configured back into the failure mode.
+- A full metadata-tree sync (`push_full`) no longer freezes the event
+  loop for the length of the walk: the diff against the repository runs
+  on a worker thread now, and the deterministic per-name path encryption
+  is memoized, so repeated full-tree syncs become lookups instead of an
+  AES-SIV construction per name.
+- When the tee supervisor cut a stalled primary and every mirror had
+  failed too, the client saw the cut's "Primary upload cancelled" instead
+  of the mirror's own error, and the mirror errors were dropped without a
+  trace. The mirror's failure is now what the client gets, and each
+  failed mirror is logged before it is raised.
+- A backend that hangs while the caller is being bounded no longer holds
+  the shutdown: every cleanup step has a bound of its own.
+- One Ctrl+C shuts the server down cleanly. The signal is announced, the
+  web server's shutdown gets up to 10 seconds for open connections,
+  every cleanup step -- replication workers, the metadata heal worker,
+  the listing stats and metadata stores, the cache sweeper, the SFTP
+  server and every backend session -- announces itself, reports how long
+  it took and is bounded at 15 seconds, leftover tasks are cancelled, and
+  the run ends with "VulquantaFS shut down successfully in X.Xs.
+  Goodbye!" instead of a raw KeyboardInterrupt traceback. A daemon
+  heartbeat logs "Still shutting down..." every couple of seconds, so a
+  step stuck in a library call does not look like a dead process. A
+  Ctrl+C during startup ends with the same goodbye, a second one drops
+  the remaining connections immediately, and pressing it twice more
+  force-exits as an escape hatch.
 - A Telegram hiccup at startup (the 12 simultaneous fresh bot sign-ins of
   the fix-build preview all hit `RPC_CALL_FAIL` and the container exited)
   no longer aborts the whole start. Transient login failures -- Telegram

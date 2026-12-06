@@ -1,5 +1,5 @@
 import time
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 import jwt
 
@@ -16,6 +16,8 @@ class JWTPayload(TypedDict):
     username: str
     exp: int
     readonly: bool
+    # Tokens minted before this field existed simply lack it.
+    admin: NotRequired[bool]
 
 
 def login(username: str, password: str) -> str:
@@ -26,6 +28,7 @@ def login(username: str, password: str) -> str:
                     username="anonymous",
                     exp=int(time.time()) + jwt_config.life,
                     readonly=True,
+                    admin=False,
                 )
             ),
             key=jwt_config.secret,
@@ -39,7 +42,8 @@ def login(username: str, password: str) -> str:
                 JWTPayload(
                     username=username,
                     exp=int(time.time()) + jwt_config.life,
-                    readonly=user.readonly,
+                    readonly=bool(user.readonly),
+                    admin=bool(user.admin),
                 )
             ),
             key=jwt_config.secret,
@@ -54,4 +58,6 @@ def authenticate(token: str) -> User:
     )
 
     username = payload["username"]
-    return AdminUser(username) if not payload["readonly"] else ReadonlyUser(username)
+    admin = bool(payload.get("admin", False))
+    cls = ReadonlyUser if payload["readonly"] else AdminUser
+    return cls(username, admin=admin)

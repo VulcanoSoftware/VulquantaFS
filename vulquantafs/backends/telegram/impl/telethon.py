@@ -4,9 +4,11 @@ import os
 import random
 from itertools import cycle
 from typing import (
+    Any,
     AsyncIterator,
     Awaitable,
     Callable,
+    Dict,
     List,
     Optional,
     Sequence,
@@ -55,6 +57,7 @@ from vulquantafs.reqres import (
 from vulquantafs.utils.chunk_cache import chunk_cache
 from vulquantafs.utils.message_cache import channel_cache
 from vulquantafs.utils.others import exclude_none
+from vulquantafs.utils.proxy import telethon_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +83,26 @@ TELEGRAM_DATACENTERS: Tuple[Tuple[int, str, int], ...] = (
     (5, "91.108.56.130", 443),
 )
 T = TypeVar("T")
+
+# How many Telegram RPCs may be in flight across every bot at the same
+# time. Telethon queues each request on a sender's socket; when the network
+# vanishes, those queues keep growing while the callers keep streaming, and
+# hundreds of queued requests plus their waiters starve a small host's
+# event loop -- the escalation the logs showed during an outage. Callers
+# beyond the cap wait on this semaphore; the bound around every RPC turns
+# that wait into a timeout, so failover to the acting store still happens
+# on schedule.
+MAX_INFLIGHT_RPCS = 128
+_rpc_slots = asyncio.Semaphore(MAX_INFLIGHT_RPCS)
+
+
+def _proxy_kwargs(proxy: Optional[Tuple[Any, ...]]) -> Dict[str, Any]:
+    """Telethon's signature does not admit ``None``, though it means "direct".
+
+    Omitting the keyword is what a direct connection looks like there, so a
+    deployment without a proxy passes nothing at all.
+    """
+    return {} if proxy is None else {"proxy": proxy}
 
 
 class _RPCOnlyTelegramClient(TelegramClient):
@@ -114,6 +137,18 @@ class TelethonAPI(ITDLibClient):
     @property
     def _transfer_client(self) -> TelegramClient:
         return next(self.__transfer_cycle)
+
+    async def close(self) -> None:
+        """Disconnect this session's connection and its transfer pool."""
+        seen: set[int] = set()
+        for client in self._transfer_clients:
+            if id(client) in seen:
+                continue
+            seen.add(id(client))
+            try:
+                await client.disconnect()
+            except Exception as ex:
+                logger.warning("Telegram disconnect failed (%s)", type(ex).__name__)
 
     def _drop_silent_sender(self, client: TelegramClient) -> None:
         """Discard a sender whose request went unanswered.
@@ -153,7 +188,8 @@ class TelethonAPI(ITDLibClient):
                 async with self._reconnect_locks[id(client)]:
                     if not client.is_connected():
                         await client.connect()
-            return await action()
+            async with _rpc_slots:
+                return await action()
 
         try:
             return await self._bounded(what, run())
@@ -638,6 +674,7 @@ async def open_extra_connections(
         return []
 
     session_string = client.session.save()  # type: ignore[attr-defined]
+    proxy = telethon_proxy(config.network.telegram)
     connections: List[TelegramClient] = []
     pending: TelegramClient | None = None
     try:
@@ -649,6 +686,7 @@ async def open_extra_connections(
                     config.telegram.api_id,
                     config.telegram.api_hash,
                     receive_updates=False,
+                    **_proxy_kwargs(proxy),
                 )
                 await pending.connect()
                 connections.append(pending)
@@ -681,14 +719,25 @@ async def login_as_account(config: Config) -> TelegramClient:
 
     api_id = config.telegram.api_id
     api_hash = config.telegram.api_hash
+    proxy = telethon_proxy(config.network.telegram)
 
     session = Session(config.telegram.account.session_file)
     if sess := session.get():
-        client = _RPCOnlyTelegramClient(sess, api_id, api_hash, receive_updates=False)
+        client = _RPCOnlyTelegramClient(
+            sess,
+            api_id,
+            api_hash,
+            receive_updates=False,
+            **_proxy_kwargs(proxy),
+        )
         await client.connect()
     else:
         client = _RPCOnlyTelegramClient(
-            StringSession(), api_id, api_hash, receive_updates=False
+            StringSession(),
+            api_id,
+            api_hash,
+            receive_updates=False,
+            **_proxy_kwargs(proxy),
         )
         await client.connect()
 
@@ -722,6 +771,7 @@ async def login_as_bots(config: Config) -> List[TelegramClient]:
 
     bot_tokens = config.telegram.bot.tokens or [config.telegram.bot.token]
     timeout = config.telegram.bot.login_timeout_s
+    proxy = telethon_proxy(config.network.telegram)
     logger.info("Telegram: logging in %s bot(s) via Telethon", len(bot_tokens))
     connected: List[TelegramClient] = []
 
@@ -752,6 +802,7 @@ async def login_as_bots(config: Config) -> List[TelegramClient]:
                 api_id,
                 api_hash,
                 receive_updates=False,
+                **_proxy_kwargs(proxy),
             )
             if sess is None:
                 dc_id, dc_ip, dc_port = dc_order[attempts % len(dc_order)]

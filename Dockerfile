@@ -38,6 +38,12 @@ COPY vulquantafs/ ./vulquantafs/
 COPY asgidav/ ./asgidav/
 COPY main.py ./
 
+# The commit this image was built from, baked in so the startup report
+# can pin the exact version a user's log came from. Empty by default so a
+# plain ``docker build`` still works; the CI workflows pass github.sha.
+ARG VULQUANTAFS_COMMIT=
+ENV VULQUANTAFS_COMMIT=${VULQUANTAFS_COMMIT}
+
 # Create non-root user
 RUN useradd --create-home --shell /bin/bash vulquantafs
 USER vulquantafs

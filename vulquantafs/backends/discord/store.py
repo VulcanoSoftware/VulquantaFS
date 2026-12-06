@@ -48,6 +48,7 @@ from vulquantafs.reqres import (
     aclose_content,
 )
 from vulquantafs.utils.message_cache import channel_cache
+from vulquantafs.utils.stall import stall_tolerant_wait
 
 from .client import DiscordBotAPI, SentMessage, is_transient
 
@@ -363,8 +364,13 @@ class DiscordStore(IStore):
             if not live:
                 return await self._send_part(data, name)
             try:
-                async with asyncio.timeout(LIVE_PART_TIMEOUT_S):
-                    return await self._send_part(data, name)
+                # Stall-tolerant: a whole-process freeze does not spend the
+                # live bound, so a healthy part is not killed on recovery.
+                return await stall_tolerant_wait(
+                    self._send_part(data, name),
+                    LIVE_PART_TIMEOUT_S,
+                    f"the upload of {name}",
+                )
             except TimeoutError as ex:
                 raise RpcTimeoutError(
                     f"Discord store {self.key} did not confirm {name} "
@@ -399,8 +405,11 @@ class DiscordStore(IStore):
                 if size >= 0:
                     limit = min(limit, remaining)
                 try:
-                    async with asyncio.timeout(LIVE_PART_TIMEOUT_S if live else None):
-                        await self._upload_slots.acquire()
+                    await stall_tolerant_wait(
+                        self._upload_slots.acquire(),
+                        LIVE_PART_TIMEOUT_S if live else 0.0,
+                        f"a free upload slot for {file_name}",
+                    )
                 except TimeoutError as ex:
                     raise RpcTimeoutError(
                         f"Discord store {self.key} has no free upload slot "

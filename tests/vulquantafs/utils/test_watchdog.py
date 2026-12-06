@@ -69,3 +69,88 @@ def test_a_delayed_sampler_does_not_blame_the_recovery_stack(caplog, mocker):
     assert "sampler itself ran 61.0 seconds late" in caplog.text
     assert "may not identify the blocker" in caplog.text
     assert "socket.recv_into" in caplog.text
+
+
+# ---- The freeze history -------------------------------------------------
+#
+# The stall-tolerant bounds ask the watchdog how much of a window the loop
+# could not run in; the answers have to be right even for a freeze that is
+# still in progress, because a bound may expire at the exact moment the
+# loop resumes.
+
+
+def test_a_short_lag_is_not_a_freeze() -> None:
+    dog = EventLoopWatchdog(interval=1.0)
+
+    assert dog.frozen_within(0.0, 1.0) == 0.0
+
+
+def test_a_freeze_the_tick_recorded_counts() -> None:
+    dog = EventLoopWatchdog(interval=1.0)
+    dog._freezes.append((10.0, 20.0))
+
+    assert dog.frozen_within(12.0, 15.0) == 3.0
+    assert dog.frozen_within(0.0, 30.0) == 10.0
+
+
+def test_freezes_are_clipped_to_the_asked_window() -> None:
+    dog = EventLoopWatchdog(interval=1.0)
+    dog._freezes.append((10.0, 20.0))
+
+    assert dog.frozen_within(5.0, 12.0) == 2.0
+    assert dog.frozen_within(18.0, 25.0) == 2.0
+    assert dog.frozen_within(20.0, 30.0) == 0.0
+
+
+def test_the_frozen_time_never_exceeds_the_window() -> None:
+    dog = EventLoopWatchdog(interval=1.0)
+    dog._freezes.append((0.0, 100.0))
+
+    assert dog.frozen_within(10.0, 11.0) == 1.0
+
+
+def test_an_empty_window_is_never_frozen() -> None:
+    dog = EventLoopWatchdog(interval=1.0)
+    dog._freezes.append((0.0, 100.0))
+
+    assert dog.frozen_within(5.0, 5.0) == 0.0
+    assert dog.frozen_within(6.0, 5.0) == 0.0
+
+
+def test_a_freeze_still_in_progress_counts() -> None:
+    """The tick records a freeze only on its first run back.
+
+    A bound that expires just then saw the freeze too, so the window that
+    started before the last tick has to be reported before the tick has
+    appended it.
+    """
+    dog = EventLoopWatchdog(interval=1.0)
+    dog._last_tick = 10.0
+
+    # 10.0 -> 14.0 has not been recorded yet; the loop was gone for it.
+    assert dog.frozen_within(10.0, 14.0) == 4.0
+
+
+def test_the_history_is_bounded() -> None:
+    dog = EventLoopWatchdog(interval=1.0)
+
+    for start in range(watchdog.FREEZE_HISTORY + 10):
+        dog._freezes.append((float(start), float(start) + 0.5))
+
+    assert len(dog._freezes) == watchdog.FREEZE_HISTORY
+    # The oldest entries were dropped, the newest kept.
+    assert dog._freezes[-1] == (
+        float(watchdog.FREEZE_HISTORY + 9),
+        float(watchdog.FREEZE_HISTORY + 9) + 0.5,
+    )
+
+
+def test_active_watchdog_follows_start_and_stop() -> None:
+    async def scenario() -> None:
+        dog = EventLoopWatchdog(interval=1.0)
+        dog.start()
+        assert watchdog.active_watchdog() is dog
+        await dog.stop()
+        assert watchdog.active_watchdog() is None
+
+    asyncio.run(scenario())

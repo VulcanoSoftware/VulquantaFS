@@ -22,9 +22,9 @@ When uploading files over WebDAV or SFTP, your client finishes sending data to V
 ---
 
 ### Can I share files with others?
-Yes! You can share access by providing a read-only WebDAV/SFTP user account, or by leaving `vulquantafs.users` empty, which serves every login (any credentials over WebDAV, none over SFTP) as a read-only `anonymous` user. The Mini App itself does not generate public share links; anyone you share with connects with their own WebDAV/SFTP credentials.
+Yes! You can share access by providing a read-only WebDAV/SFTP user account, or by leaving `vulquantafs.users` empty, which serves every login (any credentials over WebDAV, none over SFTP) as a read-only `anonymous` user. Anyone you share with connects with their own WebDAV/SFTP credentials.
 
 ---
 
 ### Are file names hidden on Telegram/Discord?
-When **Name Obfuscation** (`encrypt_names: true`) is enabled by your administrator, the real file and folder names are hidden behind random encrypted tokens in the Telegram/Discord channels and GitHub repository. Inside WebDAV, SFTP, and the Mini App, you see the true plaintext file names.
+When **Name Obfuscation** (`encrypt_names: true`) is enabled by your administrator, the real file and folder names are hidden behind random encrypted tokens in the Telegram/Discord channels and GitHub repository. Inside WebDAV and SFTP, you see the true plaintext file names.

@@ -149,6 +149,8 @@ export interface UserConfig {
   username: string;
   password: string;
   readonly: boolean;
+  // Admin users may call the management endpoints (the outage API).
+  admin: boolean;
 }
 
 export interface SftpConfig {
@@ -223,6 +225,72 @@ export interface TransferConfig {
   tee_buffer_mb: number;
 }
 
+// The backend platforms that accept their own outbound proxy.
+export type NetworkPlatform = "telegram" | "discord" | "github" | "gitlab";
+
+export const NETWORK_PLATFORMS: NetworkPlatform[] = [
+  "telegram",
+  "discord",
+  "github",
+  "gitlab",
+];
+
+// The url schemes the server accepts (see PROXY_SCHEMES in
+// vulquantafs/config.py).
+export const PROXY_PROTOCOLS = [
+  "socks5",
+  "socks5h",
+  "socks4",
+  "http",
+  "https",
+] as const;
+
+export type ProxyProtocol = (typeof PROXY_PROTOCOLS)[number];
+
+// Where the proxy listens: inside the container (the url is used as-is) or
+// on the host (a loopback address is rewritten to host.docker.internal and
+// the docker command maps that name to the host).
+export type ProxyLocation = "container" | "host";
+
+export interface NetworkConfig {
+  // Refuse to start when a configured proxy does not answer.
+  kill_switch: boolean;
+  // An empty url means the platform connects directly.
+  proxies: Record<NetworkPlatform, string>;
+  // UI only: the scheme being composed, kept while the address is empty.
+  protocols: Record<NetworkPlatform, ProxyProtocol>;
+  // UI only: where the address lives, for the docker host mapping.
+  locations: Record<NetworkPlatform, ProxyLocation>;
+}
+
+// The scheme of a proxy url, or null when it has none.
+export const proxySchemeOf = (url: string): string | null =>
+  /^([a-z][a-z0-9+.-]*):\/\//i.exec(url.trim())?.[1].toLowerCase() ?? null;
+
+// The host of a proxy url (behind any user:pass@), without brackets around
+// an IPv6 literal, or null when the url does not name one.
+export const proxyHostOf = (url: string): string | null => {
+  const rest = url.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
+  const authority = rest.split(/[/?#]/)[0] ?? "";
+  const hostPort = authority.includes("@")
+    ? authority.slice(authority.lastIndexOf("@") + 1)
+    : authority;
+  if (hostPort.startsWith("[")) {
+    const end = hostPort.indexOf("]");
+    return end > 0 ? hostPort.slice(1, end) : null;
+  }
+  const host = hostPort.split(":")[0] ?? "";
+  return host === "" ? null : host;
+};
+
+// Addresses that point at the machine itself: inside a container they name
+// the container, never the host.
+export const LOOPBACK_HOST_PATTERN =
+  /^(localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|::1|::)$/i;
+
+export const isLoopbackHost = (host: string | null): boolean =>
+  host !== null && LOOPBACK_HOST_PATTERN.test(host);
+
 export interface ConfigData {
   telegram: {
     // UI only: off leaves the whole backends.telegram block out.
@@ -241,6 +309,7 @@ export interface ConfigData {
   discord: DiscordConfig;
   stores: StoreConfig[];
   filesystems: FilesystemConfig[];
+  network: NetworkConfig;
   vulquantafs: {
     users: UserConfig[];
     jwt: {
@@ -304,12 +373,34 @@ export const defaultConfig = (): ConfigData => ({
   },
   stores: [{ name: "tg-main", backend: "telegram", channel: "" }],
   filesystems: [newFilesystem("default", "tg-main")],
+  network: {
+    kill_switch: false,
+    proxies: {
+      telegram: "",
+      discord: "",
+      github: "",
+      gitlab: "",
+    },
+    protocols: {
+      telegram: "socks5",
+      discord: "socks5",
+      github: "socks5",
+      gitlab: "socks5",
+    },
+    locations: {
+      telegram: "container",
+      discord: "container",
+      github: "container",
+      gitlab: "container",
+    },
+  },
   vulquantafs: {
     users: [
       {
         username: "user",
         password: "password",
         readonly: false,
+        admin: false,
       },
     ],
     jwt: {

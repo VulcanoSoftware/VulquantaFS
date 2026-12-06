@@ -26,9 +26,14 @@ from vulquantafs.core.repository.impl import (
     StoreFDRepository,
     StoreFileContentRepository,
 )
-from vulquantafs.core.tee import TeeBranch, TeeFileMessage
+from vulquantafs.core.tee import TeeBranch, TeeFileMessage, TeeUpload
 from vulquantafs.errors import TechnicalError
-from vulquantafs.reqres import FileMessageFromBuffer, FileMessageFromStream, Replica
+from vulquantafs.reqres import (
+    FileMessageFromBuffer,
+    FileMessageFromStream,
+    Replica,
+    SentFileMessage,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -885,3 +890,280 @@ class TestHealThroughput:
 
     def client_of_stack_only(self) -> object:
         return type("C", (), {"name": "fs", "metadata_api": None})()
+
+
+class TestStallAccounting:
+    """The silence a branch reports, and what a freeze does to it."""
+
+    async def test_a_fresh_branch_has_not_stalled(self):
+        branch = TeeBranch("dc", capacity=1024)
+
+        assert branch.stalled_for < 0.1
+
+    async def test_movement_resets_the_silence(self, mocker):
+        clock = {"now": 1000.0}
+        mocker.patch("vulquantafs.core.tee.time.monotonic", lambda: clock["now"])
+        branch = TeeBranch("dc", capacity=1024)
+
+        clock["now"] += 30
+        assert branch.stalled_for == pytest.approx(30)
+
+        await branch.feed(b"abc")
+        assert branch.stalled_for == pytest.approx(0)
+
+    async def test_a_consumer_taking_a_chunk_resets_it(self, mocker):
+        clock = {"now": 0.0}
+        mocker.patch("vulquantafs.core.tee.time.monotonic", lambda: clock["now"])
+        branch = TeeBranch("dc", capacity=1024)
+        await branch.feed(b"abc")
+
+        clock["now"] += 12
+        stream = branch.stream()
+        assert await anext(stream) == b"abc"
+
+        assert branch.stalled_for == pytest.approx(0)
+        await stream.aclose()
+
+    async def test_frozen_time_is_not_counted_as_silence(self, mocker):
+        clock = {"now": 0.0}
+        mocker.patch("vulquantafs.core.tee.time.monotonic", lambda: clock["now"])
+        watchdog = mocker.Mock()
+        watchdog.frozen_within.return_value = 20.0
+        mocker.patch("vulquantafs.core.tee.active_watchdog", return_value=watchdog)
+        branch = TeeBranch("dc", capacity=1024)
+
+        clock["now"] += 25
+        assert branch.stalled_for == pytest.approx(5)
+
+        watchdog.frozen_within.assert_called_once_with(0.0, 25)
+
+    async def test_a_freeze_longer_than_the_silence_leaves_none(self, mocker):
+        clock = {"now": 0.0}
+        mocker.patch("vulquantafs.core.tee.time.monotonic", lambda: clock["now"])
+        watchdog = mocker.Mock()
+        watchdog.frozen_within.return_value = 42.0
+        mocker.patch("vulquantafs.core.tee.active_watchdog", return_value=watchdog)
+        branch = TeeBranch("dc", capacity=1024)
+
+        clock["now"] += 3
+
+        assert branch.stalled_for == 0.0
+
+    async def test_no_watchdog_means_plain_wall_clock(self, mocker):
+        clock = {"now": 0.0}
+        mocker.patch("vulquantafs.core.tee.time.monotonic", lambda: clock["now"])
+        mocker.patch("vulquantafs.core.tee.active_watchdog", return_value=None)
+        branch = TeeBranch("dc", capacity=1024)
+
+        clock["now"] += 7
+
+        assert branch.stalled_for == pytest.approx(7)
+
+    async def test_only_a_producer_waiting_counts_as_a_blocked_source(self):
+        branch = TeeBranch("dc", capacity=4)
+        await branch.feed(b"abcd")
+        assert branch.producer_waiting is False
+
+        feeding = asyncio.ensure_future(branch.feed(b"ef"))
+        await asyncio.sleep(0)
+
+        assert branch.producer_waiting is True
+        await branch.detach()
+        await feeding
+        assert branch.producer_waiting is False
+
+    async def test_a_detached_branch_is_marked_so(self):
+        branch = TeeBranch("dc", capacity=4)
+
+        await branch.detach()
+
+        assert branch.detached is True
+
+
+DONE_GRACE = 0.05
+STALLED_GRACE = 0.05
+POLL = 0.01
+
+
+def consume_all(branch, payload_size):
+    """A mirror upload that drains its branch and reports a replica."""
+
+    async def upload(tee_branch) -> Replica:
+        total = 0
+        async for chunk in tee_branch.stream():
+            total += len(chunk)
+        assert total == payload_size
+        return Replica(message_ids=[7], part_sizes=[total])
+
+    _ = branch
+    return upload
+
+
+def stalling_primary(branch, started: asyncio.Event | None = None):
+    """A primary that takes the stream and then never reads a byte."""
+
+    async def upload(message):
+        if started is not None:
+            started.set()
+        await asyncio.Event().wait()  # silent for ever
+        raise AssertionError("unreachable")
+
+    _ = branch
+    return upload
+
+
+def reading_primary(branch, payload_size):
+    async def upload(message) -> List[SentFileMessage]:
+        total = 0
+        while True:
+            chunk = await message.read(256)
+            if not chunk:
+                break
+            total += len(chunk)
+        assert total == payload_size
+        return [SentFileMessage(message_id=1, size=total)]
+
+    _ = branch
+    return upload
+
+
+def build_tee(payload: bytes, mirror_keys: List[str]) -> TeeUpload:
+    branches = [TeeBranch(key, capacity=64) for key in mirror_keys]
+    message = TeeFileMessage.wrap(
+        FileMessageFromBuffer.new(buffer=payload, name="a.bin"), branches
+    )
+    uploads = {key: consume_all(None, len(payload)) for key in mirror_keys}
+    return TeeUpload(message, uploads)
+
+
+class TestSupervisor:
+    """The tee completes on the mirrors when the primary goes silent."""
+
+    @pytest.fixture(autouse=True)
+    def fast_windows(self, mocker):
+        mocker.patch("vulquantafs.core.tee.PRIMARY_STALL_POLL_SECONDS", POLL)
+        mocker.patch(
+            "vulquantafs.core.tee.PRIMARY_STALLED_GRACE_SECONDS", STALLED_GRACE
+        )
+        mocker.patch("vulquantafs.core.tee.PRIMARY_DONE_GRACE_SECONDS", DONE_GRACE)
+
+    async def test_a_primary_that_never_consumes_is_cut_and_the_mirror_finishes(
+        self, caplog
+    ):
+        payload = bytes(range(256)) * 4
+        tee = build_tee(payload, ["dc:9"])
+
+        with caplog.at_level("INFO"):
+            result = await asyncio.wait_for(
+                tee.run("tg:1", stalling_primary(None), capacity=64), timeout=5
+            )
+
+        assert isinstance(result.primary, TechnicalError)
+        assert "cancelled" in str(result.primary)
+        assert isinstance(result.mirrors["dc:9"], Replica)
+        assert result.mirrors["dc:9"].size == len(payload)
+        assert result.size == len(payload)
+        assert "stopped consuming the upload stream" in caplog.text
+
+    async def test_a_primary_that_goes_silent_after_the_stream_still_loses_before_the_client(
+        self, caplog
+    ):
+        payload = bytes(range(256))
+        tee = build_tee(payload, ["dc:9"])
+
+        # Reads everything, then sits on its confirm-or-fail for ever.
+        def primary_that_never_confirms(branch):
+            async def upload(message):
+                while await message.read(256):
+                    pass
+                await asyncio.Event().wait()
+
+            return upload
+
+        with caplog.at_level("INFO"):
+            result = await asyncio.wait_for(
+                tee.run("tg:1", primary_that_never_confirms(None), capacity=64),
+                timeout=5,
+            )
+
+        assert isinstance(result.primary, TechnicalError)
+        assert isinstance(result.mirrors["dc:9"], Replica)
+        assert "every mirror finished" in caplog.text
+
+    async def test_a_healthy_primary_is_not_cut(self):
+        payload = bytes(range(256)) * 2
+        tee = build_tee(payload, ["dc:9"])
+
+        result = await asyncio.wait_for(
+            tee.run("tg:1", reading_primary(None, len(payload)), capacity=64),
+            timeout=5,
+        )
+
+        assert isinstance(result.primary, list)
+        assert result.primary[0].message_id == 1
+        assert isinstance(result.mirrors["dc:9"], Replica)
+
+    async def test_no_primary_upload_means_no_supervisor(self, mocker):
+        payload = bytes(range(256))
+        tee = build_tee(payload, ["dc:9"])
+        created: List[str] = []
+        real = asyncio.create_task
+
+        def spy(coro, **kwargs):
+            created.append(kwargs.get("name", ""))
+            return real(coro, **kwargs)
+
+        mocker.patch("vulquantafs.core.tee.asyncio.create_task", side_effect=spy)
+
+        result = await asyncio.wait_for(tee.run("tg:1", None, capacity=64), timeout=5)
+
+        assert result.primary is None
+        assert not any(name.startswith("tee-supervisor") for name in created)
+        assert isinstance(result.mirrors["dc:9"], Replica)
+
+    async def test_a_cut_primary_and_a_failing_mirror_report_the_mirror_error(self):
+        payload = bytes(range(256))
+
+        async def failing(branch) -> Replica:
+            async for _ in branch.stream():
+                pass
+            raise TechnicalError("discord said no")
+
+        branches = [TeeBranch("dc:9", capacity=64)]
+        message = TeeFileMessage.wrap(
+            FileMessageFromBuffer.new(buffer=payload, name="a.bin"), branches
+        )
+        tee = TeeUpload(message, {"dc:9": failing})
+
+        result = await asyncio.wait_for(
+            tee.run("tg:1", stalling_primary(None), capacity=64), timeout=5
+        )
+
+        assert isinstance(result.primary, TechnicalError)
+        assert "discord said no" in str(result.primary)
+
+    async def test_a_stream_that_ends_early_is_an_error(self):
+        payload = bytes(range(256))
+
+        class Truncated(FileMessageFromBuffer):
+            _sent = 0
+
+            async def read(self, length: int) -> bytes:
+                chunk = await super().read(length)
+                self._sent += len(chunk)
+                # Claim a longer file than the buffer holds.
+                return b"" if self._sent >= 128 else chunk
+
+            def _get_size(self) -> int:
+                return 512
+
+        branches = [TeeBranch("dc:9", capacity=64)]
+        message = TeeFileMessage.wrap(
+            Truncated.new(buffer=payload, name="a.bin"), branches
+        )
+        tee = TeeUpload(message, {"dc:9": consume_all(None, len(payload))})
+
+        # The producer's own failure is raised: the client's upload fails,
+        # rather than the mirrors being credited with a truncated copy.
+        with pytest.raises(TechnicalError, match="ended before its declared size"):
+            await tee.run("tg:1", reading_primary(None, len(payload)), capacity=64)

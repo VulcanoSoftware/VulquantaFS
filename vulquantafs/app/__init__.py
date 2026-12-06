@@ -16,6 +16,7 @@ from vulquantafs.core.local_cache import LocalCache
 from vulquantafs.core.replication import ReplicationQueue
 
 from .manager import create_manager_app
+from .outage_page import OUTAGE_PAGE
 from .webdav import METHODS, create_webdav_app
 
 READONLY_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PROPFIND"})
@@ -67,7 +68,9 @@ def create_app(
 
     @app.middleware("http")
     async def auth_middleware(request: Request, call_next: Callable[[Any], Any]) -> Any:
-        if request.method == "OPTIONS" or request.url.path == "/login":
+        # The outage page is an inert shell: it authenticates through
+        # ``POST /login`` and carries every action with a bearer token.
+        if request.method == "OPTIONS" or request.url.path in ("/login", "/outage"):
             return await call_next(request)
 
         auth_header = request.headers.get("Authorization")
@@ -88,6 +91,8 @@ def create_app(
             if request.method not in READONLY_METHODS and user.readonly:
                 # reject readonly users for non-readonly methods
                 return FORBIDDEN("You do not have permission to perform this action")
+            # Used by the manager app's admin-only endpoints.
+            request.state.user = user
             return await call_next(request)
 
         except Exception as e:
@@ -96,6 +101,10 @@ def create_app(
     class LoginRequest(BaseModel):
         username: str
         password: str = ""
+
+    @app.get(path="/outage", include_in_schema=False)
+    async def outage_page() -> Response:
+        return Response(content=OUTAGE_PAGE, media_type="text/html")
 
     @app.post(path="/login")
     async def login(request: Request, body: LoginRequest):

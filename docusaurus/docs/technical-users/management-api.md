@@ -25,9 +25,9 @@ Tokens are issued by the login endpoint on the same server:
 
 #### `POST /login`
 
-Body: `{"username": "...", "password": "..."}`. Returns `{"token": "<jwt_token>"}`. The token carries the user's `readonly` flag and expires after `vulquantafs.jwt.life` seconds. `/login` itself requires no `Authorization` header. When no users are configured at all, an anonymous read-only token is returned without credentials.
+Body: `{"username": "...", "password": "..."}`. Returns `{"token": "<jwt_token>"}`. The token carries the user's `readonly` and `admin` flags and expires after `vulquantafs.jwt.life` seconds. `/login` itself requires no `Authorization` header. When no users are configured at all, an anonymous read-only token is returned without credentials.
 
-Read-only users may call read-only endpoints; write operations (such as `POST /api/cache/evict`, `POST /api/import` or replication retries) answer `403 Forbidden` for them.
+Read-only users may call read-only endpoints; write operations (such as `POST /api/cache/evict` or replication retries) answer `403 Forbidden` for them. The simulated-outage controls in section 4 need an `admin` user on top of that.
 
 ---
 
@@ -140,11 +140,42 @@ Returns a single task; `404` when unknown.
 #### `DELETE /api/tasks/{task_id}`
 Deletes a task record; `404` when unknown.
 
-#### `GET /api/message/{channel_id}/{message_id}`
-Looks up a Telegram message (used by the Mini App import flow); returns id, file size, caption and MIME type.
+---
 
-#### `POST /api/import`
-Imports a pre-existing Telegram message document into the virtual file system. Body: `directory`, `name`, `channel_id`, `message_id`. The message must already be in the primary Telegram channel of the file system that owns `directory`; otherwise the call answers `400` (forward the message to that channel first).
+### 4. Simulated outage (admin only)
+
+The outage controls inject a platform failure at the RPC layer, so a failover or a timeout can be exercised without touching the network. Every endpoint here needs a user with `admin: true` in `config.yaml`; anybody else gets `403`, and a request without credentials gets `401` like everywhere else.
+
+#### `GET /api/outage`
+The active simulated outage per platform, `null` for a healthy one:
+
+```json
+{
+  "telegram": {"mode": "silent", "delay_s": 0.0, "since": "2026-12-06T12:00:00+00:00", "waiting": 2},
+  "discord": null, "github": null, "gitlab": null
+}
+```
+
+#### `POST /api/outage/{platform}`
+Starts (or replaces) the outage for `telegram`, `discord`, `github` or `gitlab`. Body:
+
+```json
+{"mode": "silent", "delay_s": 0}
+```
+
+- `silent` (default) accepts the call and never answers, so the caller's own bounds and failover fire as they would against a service that stopped responding.
+- `down` refuses every call of the platform immediately with a connection error.
+- `slow` delays each call by `delay_s` seconds.
+
+`404` for an unknown platform, `400` for an unknown mode.
+
+#### `DELETE /api/outage/{platform}`
+Lifts that platform's outage; `404` when none was active.
+
+#### `DELETE /api/outage`
+Lifts every active outage.
+
+The same registry drives the `/outage` page, a small admin panel served by the HTTP server next to `/webdav` and `/api`.
 
 ---
 
@@ -160,4 +191,4 @@ When `vulquantafs.users` is empty, any Basic credentials are accepted (as the re
 
 ### Transport security and CORS
 
-The server speaks plain HTTP: there is no TLS option in `config.yaml`. Basic credentials and bearer tokens travel unencrypted unless you put a TLS-terminating reverse proxy in front. The HTTP server also answers CORS requests from any origin (with credentials allowed), which is what lets the hosted Mini App talk to your server.
+The server speaks plain HTTP: there is no TLS option in `config.yaml`. Basic credentials and bearer tokens travel unencrypted unless you put a TLS-terminating reverse proxy in front. The HTTP server also answers CORS requests from any origin (with credentials allowed), so browser-based tools can call the API.
