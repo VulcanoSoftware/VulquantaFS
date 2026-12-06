@@ -1,9 +1,15 @@
-name: Deploy site to GitHub Pages
+# The production site on GitHub Pages: the Next.js web frontend at the site
+# root and the Docusaurus documentation under /docs/, both served beneath the
+# repository's own name (e.g. /VulquantaFS/ and /VulquantaFS/docs/).
+#
+# A Pages deployment always replaces the whole site, so this workflow does
+# two things beyond building its own content: it carries the pull-request
+# previews of the previous deployment over (they live under /pr-preview/ and
+# are built by pages-preview.yml), and it stores the site it deployed as the
+# pages-site-state artifact so the next deployment -- production or preview
+# -- can merge over it instead of dropping content it did not build.
 
-# One Pages site per repository: the Next.js web frontend at the site root and
-# the Docusaurus documentation under /docs/, both served beneath the
-# repository's own name (e.g. /VulquantaFS/ and /VulquantaFS/docs/) and
-# assembled into a single artifact below.
+name: Deploy site to GitHub Pages
 
 on:
   push:
@@ -14,10 +20,18 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  # Reading the pages-site-state artifact of the previous deployment.
+  actions: read
 
 concurrency:
+  # Every deployment of this site replaces it as a whole, so production and
+  # the previews in pages-preview.yml queue on the same group rather than
+  # overwriting each other's result.
   group: "pages"
   cancel-in-progress: false
+
+env:
+  STATE_ARTIFACT: pages-site-state
 
 jobs:
   build:
@@ -73,16 +87,47 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
 
+      # The previews of the previous deployment are not rebuilt here: they
+      # belong to branches master does not contain. They are taken from the
+      # stored site state instead, untouched.
+      - name: Fetch the previews of the previous deployment
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          artifact_id=$(gh api \
+            "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${STATE_ARTIFACT}" \
+            --jq '[.artifacts[] | select(.expired == false)][0].id' 2>/dev/null || true)
+          if [ -z "$artifact_id" ]; then
+            echo "No stored site state; no previews to carry over"
+            exit 0
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" > live.zip
+          mkdir -p live
+          unzip -q live.zip -d live
+
       - name: Assemble the Pages artifact
         run: |
           mkdir -p site
           cp -r vulquantafs-gh-pages/out/. site/
           cp -r docusaurus/build/. site/docs/
+          if [ -d live/pr-preview ]; then
+            cp -r live/pr-preview site/
+          fi
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v4
         with:
           path: ./site
+
+      # What the next deployment of the site merges over. The deploy
+      # artifact itself expires after a day and cannot be read back.
+      - name: Store the deployed site state
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.STATE_ARTIFACT }}
+          path: ./site
+          retention-days: 90
 
   deploy:
     environment:

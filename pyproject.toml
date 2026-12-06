@@ -30,6 +30,12 @@ dependencies = [
     "uvloop (>=0.21.0,<0.22.0) ; platform_system != \"Windows\"",
     "discord-py (>=2.5.0,<3.0.0)",
     "aiohttp (>=3.10.0,<4.0.0)",
+    # SOCKS support for the outbound proxies: aiohttp gets its connector
+    # from aiohttp-socks, requests and PyGithub ride on PySocks, and
+    # python-socks is the async engine underneath.
+    "aiohttp-socks (>=0.10.0,<0.13.0)",
+    "python-socks (>=2.4.4,<4.0.0)",
+    "pysocks (>=1.7.1,<2.0.0)",
 ]
 
 

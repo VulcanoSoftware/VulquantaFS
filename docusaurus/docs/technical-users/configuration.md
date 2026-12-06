@@ -64,11 +64,18 @@ filesystems:
       window_ms: 300        # how long a coalesced push groups pushes before it writes
       parallel_stores: true # write the metadata stores at the same time
 
+network:
+  kill_switch: true       # refuse to start while a used proxy is unreachable
+  backends:
+    telegram: "socks5://user:pass@proxy.example:1080"
+    github: "http://proxy.example:8080"
+
 vulquantafs:
   users:
     admin:
       password: "SuperSecretPassword123"
       readonly: false
+      admin: true         # may call the admin-only management endpoints
     guest:
       password: "GuestPassword123"
       readonly: true
@@ -145,14 +152,23 @@ The `telegram` block can be left out for a Discord-only setup (no store may then
 
 ---
 
-### 2. `stores` Section
+### 2. `network` Section
+Optional outbound proxies per platform, plus the kill switch. Leave the whole section out and every platform connects directly.
+
+- **`backends`** *(optional object)*: `telegram`, `discord`, `github` and `gitlab`, each taking one proxy url — `socks5://user:pass@host:1080`, `socks5h://host:1080` (SOCKS5 with the target hostname resolved at the proxy), `socks4://host:1080`, `http://user:pass@host:8080` or `https://host:8080`, written as a plain url string or as a `{url: ...}` mapping. Every connection the server makes to that platform runs through the proxy: the Telegram MTProto sessions and their file transfers, the Discord REST and CDN calls, and the GitHub and GitLab metadata repositories. There is no direct fallback, so a proxy that stops answering takes that platform down instead of leaking traffic around it.
+- **`kill_switch`** *(bool, default `false`)*: With `true`, the server checks the proxy of every platform it actually uses while starting up — a TCP connect and, for SOCKS5 and HTTP proxies, a handshake — and refuses to start when one does not answer, instead of running with a platform that cannot reach anything.
+- A proxy that runs in a container next to VulquantaFS has to be addressed by the name Docker gives it; `127.0.0.1` inside the container is the container itself.
+
+---
+
+### 3. `stores` Section
 Defines logical store names mapped to channels:
 - `backend` *(telegram | discord)*: Backend driver name.
 - `channel` *(string)*: Channel ID (e.g. `-1001234567890` for Telegram or `123456789012345678` for Discord).
 
 ---
 
-### 3. `filesystems` Section
+### 4. `filesystems` Section
 Defines top-level virtual directories exposed via WebDAV/SFTP:
 - `primary` *(string)*: Name of primary store defined in `stores`.
 - `mirrors` *(list of strings)*: Names of mirror stores.
@@ -180,13 +196,14 @@ Defines top-level virtual directories exposed via WebDAV/SFTP:
 
 ---
 
-### 4. `vulquantafs` Section
+### 5. `vulquantafs` Section
 Main application parameters:
 - **`users`** and **`server`** are required keys (like `jwt`); `users` may be an empty mapping.
 - **`users`**: User accounts for WebDAV and SFTP authentication.
   - `readonly: true`: Users can list and download, but upload/delete operations return permission denied.
+  - `admin: true`: The user may call the admin-only management endpoints: the simulated-outage controls under `/api/outage` and the `/outage` page (see [Management API](./management-api.md)). Everyone else gets `403` there. The flag does not widen WebDAV or SFTP access.
   - When `users` is empty, every login is served as a read-only `anonymous` user. SFTP needs no credentials then; HTTP/WebDAV still requires an `Authorization` header, but accepts any credentials in it.
-- **`jwt`** *(required)*: Bearer-token settings used by the Manager API, the Telegram Mini App and WebDAV clients that log in via `POST /login` (see [Management API](./management-api.md)). This section has no default; the config loader refuses to start without it.
+- **`jwt`** *(required)*: Bearer-token settings used by the Manager API and WebDAV clients that log in via `POST /login` (see [Management API](./management-api.md)). This section has no default; the config loader refuses to start without it.
   - `secret` *(string)*: Secret used to sign the tokens. Use a long random string.
   - `algorithm` *(string)*: JWT signing algorithm (e.g. `HS256`).
   - `life` *(int)*: Token lifetime in seconds (`604800` = 7 days in `demo-config.yaml`).

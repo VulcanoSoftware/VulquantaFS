@@ -33,7 +33,7 @@ Goals:
    promises for Telegram mirrors.
 4. Everything that works in tgfs keeps working unchanged: encryption,
    encrypted names, GitHub or pinned-message metadata, SFTP, transfer
-   tuning, the task store, the manager API, the mini app.
+   tuning, the task store, the manager API.
 5. An existing tgfs installation (config + metadata) must load without
    migration and behave identically.
 
@@ -385,7 +385,7 @@ New or changed endpoints, all under `/api`:
 * `GET /message/{store_key}/{message_id}`: currently keyed by channel
   id, becomes store key.
 
-The mini app and the config generator in `tgfs-gh-pages` need a store
+The config generator in `tgfs-gh-pages` needs a store
 type selector and Discord fields (bot token, guild id, channel id, max
 part size), plus JSON handling of snowflakes as strings (the manager API
 should serialize message ids as strings, JavaScript numbers cannot hold
@@ -563,8 +563,8 @@ when the source is seekable, that is a cache file.
 **Reading a pending version.** On the instance that holds the cache,
 `get()` serves a pending version from the cache file, so a client that
 uploads and downloads sees its own write at once. Every other reader
-(a second vulquantafs instance on the same channel, tgsaver, the mini app's
-import) must treat a version without message ids as invalid, exactly as
+(a second vulquantafs instance on the same channel, tgsaver) must treat a
+version without message ids as invalid, exactly as
 `_validate_fv` does today, and therefore sees the previous version until
 distribution completes. The `pending` flag is only serialized when set,
 like `mirrors`, so a descriptor without one is byte-for-byte what it is
@@ -801,8 +801,7 @@ the generator does not know is a field the next deployment gets wrong.
 3. Read cache: `get()` serves present blocks from disk, fills missing
    whole blocks from the stores; the delete fan-out drops entries;
    `GET /api/cache` with size, entries, pinned bytes, pending versions
-   and hit ratio and `POST /api/cache/evict`; the mini app shows the
-   same.
+   and hit ratio and `POST /api/cache/evict`.
 4. Multi-source scheduler behind `read_parallel`: piece queue, per-store
    slots, reorder window, per-piece failover and benching, the mapping
    through each store's layout, `read_sources`. The Telegram-internal
@@ -1015,13 +1014,10 @@ messages (replicas with their own part layout).
   store uses it. The old `ChannelField` is gone.
 * Getting-started page: stores and file systems explained, Discord bot
   setup, bot admin rights on every Telegram store.
-* Mini app: a "Mirrors and replication" dialog (`replication-dialog.tsx`)
-  reachable from the explorer header shows every file system's stores,
-  the replication queue with failed attempts, and offers "Retry failed"
-  and "Backfill". `manager-client.ts` gained the matching calls.
-* Not done, deliberately: the mini app still imports messages by
-  Telegram channel id only (`/message`, `/import`), which is what the
-  Telegram Mini App is for.
+* The Telegram Mini App (and with it `/message` and `/import`, the
+  import-by-channel endpoints only it used) was removed. The explorer,
+  the replication dialog and the import flow went with it; the manager
+  API keeps the replication and backfill endpoints the guide documented.
 
 ### Phase 5 (done)
 
@@ -1068,8 +1064,7 @@ messages (replicas with their own part layout).
   the write acknowledgement and parallel-read settings, emitted only
   when they differ from the defaults; `strict` resets the write
   acknowledgement; renaming or removing a store keeps `read_sources`
-  consistent. Mini app: cache panel in the "Mirrors and replication"
-  dialog with "Drop unpinned entries".
+  consistent.
 * Docs: README "Local cache" (staging, sizing, ciphertext, write-back
   and its durability window, parallel reads, API), transfer example,
   demo config, getting-started page.
@@ -1080,7 +1075,7 @@ messages (replicas with their own part layout).
   queue tolerates a failed save; `CacheSweeper` runs
   `LocalCache.sweep` every 15 minutes (orphans, stale pins with an
   empty queue, `max_age_hours`, eviction down to `target_fill_percent`
-  and to the headroom). Generator and mini app carry the new fields.
+  and to the headroom). The generator carries the new fields.
 * Not done, deliberately: the SFTP write handle still spools to its own
   buffer and hands the file to the same upload path, so `write_ack:
   cache` shortens the wait at close only by the primary upload; the

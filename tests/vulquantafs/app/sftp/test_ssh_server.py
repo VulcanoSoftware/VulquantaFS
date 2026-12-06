@@ -1,5 +1,14 @@
+import logging
+
 import pytest
-from vulquantafs.app.sftp.server import USER_INFO_KEY, TGFSSSHServer
+
+from vulquantafs.app.sftp.server import (
+    MAX_SESSIONS,
+    USER_INFO_KEY,
+    SessionGate,
+    TGFSSSHServer,
+    make_server_factory,
+)
 from vulquantafs.auth.user import AdminUser, ReadonlyUser
 from vulquantafs.errors.vulquantafs import LoginFailed
 
@@ -148,3 +157,116 @@ class TestPublicKeyAuth:
 
         assert server.validate_public_key("viewer", key.convert_to_public()) is True
         assert remembered_user(conn).readonly is True
+
+
+class TestSessionGate:
+    """The cap that keeps a connection-per-file client from taking the host down."""
+
+    def test_the_default_cap_is_generous_but_finite(self):
+        from vulquantafs.app.sftp.server import MAX_SESSIONS
+
+        assert MAX_SESSIONS == 32
+        assert SessionGate()._limit == MAX_SESSIONS
+
+    def test_a_session_takes_a_slot_and_gives_it_back(self):
+        gate = SessionGate(limit=2)
+
+        gate.enter()
+        gate.enter()
+        assert gate.active == 2
+
+        gate.leave()
+        assert gate.active == 1
+
+    def test_a_session_beyond_the_cap_is_refused(self):
+        gate = SessionGate(limit=1)
+        gate.enter()
+
+        with pytest.raises(ConnectionRefusedError, match="At most 1 SFTP session"):
+            gate.enter()
+
+        # The refusal costs nothing: the count did not move.
+        assert gate.active == 1
+
+    def test_a_refusal_tells_the_client_what_to_do(self):
+        gate = SessionGate(limit=0)
+
+        with pytest.raises(
+            ConnectionRefusedError, match="retry when the others finish"
+        ):
+            gate.enter()
+
+    def test_a_freed_slot_is_usable_again(self):
+        gate = SessionGate(limit=1)
+        gate.enter()
+        gate.leave()
+
+        gate.enter()
+
+        assert gate.active == 1
+
+    def test_leaving_more_often_than_entering_does_not_go_negative(self):
+        gate = SessionGate(limit=1)
+        gate.enter()
+        gate.leave()
+        gate.leave()
+
+        assert gate.active == 0
+
+    def test_a_session_without_a_gate_is_harmless(self, mocker):
+        server = TGFSSSHServer(build_config(mocker))
+
+        server.connection_lost(None)
+
+        assert server._gate_released is False
+
+    def test_a_lost_connection_frees_its_slot_once(self, mocker):
+        gate = SessionGate(limit=1)
+        server = TGFSSSHServer(build_config(mocker), gate)
+        gate.enter()
+        server.connection_made(mocker.Mock())
+
+        server.connection_lost(None)
+        server.connection_lost(None)
+
+        assert gate.active == 0
+        assert server._gate_released is True
+
+    def test_a_lost_connection_is_logged_at_debug(self, mocker, caplog):
+        server = TGFSSSHServer(build_config(mocker))
+
+        with caplog.at_level(logging.DEBUG):
+            server.connection_lost(ConnectionResetError("gone"))
+
+        assert "SFTP connection lost: gone" in caplog.text
+
+    def test_the_factory_counts_before_the_handshake(self, mocker):
+        factory = make_server_factory(build_config(mocker))
+
+        server = factory()
+
+        assert isinstance(server, TGFSSSHServer)
+        assert server._gate is not None
+        assert server._gate.active == 1
+
+    def test_the_factory_shares_one_gate_between_sessions(self, mocker):
+        factory = make_server_factory(build_config(mocker))
+
+        first = factory()
+        second = factory()
+
+        assert first._gate is second._gate
+        assert first._gate is not None
+        assert first._gate.active == 2
+
+    def test_the_factory_refuses_beyond_the_cap(self, mocker):
+        factory = make_server_factory(build_config(mocker))
+        gate = factory()._gate
+        assert gate is not None
+        for _ in range(MAX_SESSIONS - 1):
+            factory()
+
+        with pytest.raises(ConnectionRefusedError):
+            factory()
+
+        assert gate.active == MAX_SESSIONS

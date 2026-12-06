@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from abc import ABCMeta, abstractmethod
 from dataclasses import dataclass
 from itertools import cycle
@@ -28,6 +29,10 @@ from vulquantafs.reqres import (
     SendMessageResp,
     SendTextReq,
 )
+from vulquantafs.utils.outage import gated
+from vulquantafs.utils.stall import stall_tolerant_wait
+
+logger = logging.getLogger(__name__)
 
 
 def bounded_part(what: str, action: Awaitable):
@@ -47,7 +52,7 @@ def bounded_part(what: str, action: Awaitable):
 
     async def run() -> Any:
         try:
-            return await asyncio.wait_for(action, float(timeout))
+            return await stall_tolerant_wait(action, float(timeout), what)
         except asyncio.TimeoutError as ex:
             raise RpcTimeoutError(
                 f"Telegram did not answer {what} within {timeout}s"
@@ -60,6 +65,7 @@ class ITDLibClient(metaclass=ABCMeta):
     def __init__(self):
         self._me: Optional[GetMeResp] = None
 
+    @gated("telegram")
     async def _bounded(self, what: str, action: Awaitable):
         """Turn the endless silence of a down service into an error.
 
@@ -78,7 +84,7 @@ class ITDLibClient(metaclass=ABCMeta):
         if timeout <= 0:
             return await action
         try:
-            return await asyncio.wait_for(action, float(timeout))
+            return await stall_tolerant_wait(action, float(timeout), what)
         except asyncio.TimeoutError as ex:
             raise RpcTimeoutError(
                 f"Telegram did not answer {what} within {timeout}s"
@@ -176,3 +182,19 @@ class TDLibApi:
     @property
     def next_bot(self) -> ITDLibClient:
         return next(self.__bots_cycle)
+
+    async def close(self) -> None:
+        """Close every logged-in session; failures are logged and skipped."""
+        sessions: list[ITDLibClient] = list(self.bots)
+        if self.account is not None:
+            sessions.append(self.account)
+        for session in sessions:
+            close = getattr(session, "close", None)
+            if close is None:
+                continue
+            try:
+                await close()
+            except Exception as ex:
+                logger.warning(
+                    "Closing a Telegram session failed (%s)", type(ex).__name__
+                )

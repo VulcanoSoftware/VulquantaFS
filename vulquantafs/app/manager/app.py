@@ -1,13 +1,10 @@
 import asyncio
 import logging
-import os
 from typing import List, Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel
 
-from vulquantafs.app.fs_cache import gfc
-from vulquantafs.app.utils import split_global_path
 from vulquantafs.config import Config
 from vulquantafs.core import Clients
 from vulquantafs.core.backfill import (
@@ -16,12 +13,16 @@ from vulquantafs.core.backfill import (
     create_backfill_task,
 )
 from vulquantafs.core.local_cache import LocalCache
-from vulquantafs.core.ops import Ops
 from vulquantafs.core.replication import ReplicationQueue
-from vulquantafs.reqres import MessageRespWithDocument
 from vulquantafs.tasks import task_store
+from vulquantafs.utils.outage import DEFAULT_MODE, PLATFORMS, registry
 
 logger = logging.getLogger(__name__)
+
+
+class OutageStart(BaseModel):
+    mode: str = DEFAULT_MODE
+    delay_s: float = 0.0
 
 
 def create_manager_app(
@@ -30,17 +31,6 @@ def create_manager_app(
     replication: Optional[ReplicationQueue] = None,
     cache: Optional[LocalCache] = None,
 ) -> FastAPI:
-    ops = {name: Ops(client) for name, client in clients.items()}
-
-    def get_name_by_channel_id(channel_id: int) -> Optional[str]:
-        """File system whose primary is the Telegram channel ``channel_id``.
-
-        The mini app imports messages by Telegram channel id, so this
-        lookup stays keyed by channel rather than by store name.
-        """
-        fs = config.filesystem_for_channel("telegram", str(channel_id))
-        return fs.name if fs else None
-
     app = FastAPI()
 
     @app.get("/stores")
@@ -230,74 +220,52 @@ def create_manager_app(
         asyncio.get_running_loop().create_task(run())
         return {"task_id": task_id}
 
-    async def get_message(channel_id: int, message_id: int) -> MessageRespWithDocument:
-        if (client_name := get_name_by_channel_id(channel_id)) is None:
+    def require_admin(request: Request) -> None:
+        """Refuse the outage controls to everyone but admins.
+
+        The user object is put on the request by the root app's auth
+        middleware; a manager app used on its own has none.
+        """
+        user = getattr(request.state, "user", None)
+        if user is None or not getattr(user, "admin", False):
+            raise HTTPException(status_code=403, detail="Admin access required")
+
+    def check_platform(platform: str) -> None:
+        if platform not in PLATFORMS:
             raise HTTPException(
-                status_code=400,
-                detail="The message is not in one of the configured file channels. "
-                "Please forward the message to the file channel of your importing location first.",
+                status_code=404, detail=f"Unknown platform '{platform}'"
             )
 
-        client = clients[client_name]
+    @app.get("/outage", dependencies=[Depends(require_admin)])
+    async def get_outage():
+        """The active simulated outage per platform (``null`` = healthy)."""
+        return registry.status()
 
-        message = (await client.store.get_messages([message_id]))[0]
+    @app.post("/outage/{platform}", dependencies=[Depends(require_admin)])
+    async def start_outage(platform: str, body: OutageStart):
+        """Simulate an outage for one platform (``silent``, ``down`` or
+        ``slow``), replacing any outage already active for it."""
+        check_platform(platform)
+        try:
+            outage = registry.start(platform, body.mode, body.delay_s)
+        except ValueError as ex:
+            raise HTTPException(status_code=400, detail=str(ex))
+        return {"platform": platform, **outage.describe()}
 
-        if not message:
+    @app.delete("/outage", dependencies=[Depends(require_admin)])
+    async def stop_all_outages():
+        """Lift every active simulated outage."""
+        registry.stop_all()
+        return {"message": "All outages lifted"}
+
+    @app.delete("/outage/{platform}", dependencies=[Depends(require_admin)])
+    async def stop_outage(platform: str):
+        """Lift one platform's simulated outage."""
+        check_platform(platform)
+        if not registry.stop(platform):
             raise HTTPException(
-                status_code=404,
-                detail=f"Message {message_id} not found in the file channel.",
+                status_code=404, detail=f"No active outage for '{platform}'"
             )
-
-        if not message.document:
-            raise HTTPException(
-                status_code=400, detail="The message does not contain a document."
-            )
-
-        return MessageRespWithDocument(
-            message_id=message.message_id,
-            document=message.document,
-            text=message.text,
-        )
-
-    @app.get("/message/{channel_id}/{message_id}")
-    async def get_telegram_message(channel_id: int, message_id: int):
-        message = await get_message(channel_id, message_id)
-
-        # Return message info regardless of whether it has a document
-        return {
-            "id": message.message_id,
-            "file_size": message.document.size,
-            "caption": message.text or "",
-            "mime_type": message.document.mime_type,
-        }
-
-    class ImportTelegramMessageData(BaseModel):
-        directory: str
-        name: str
-        channel_id: int
-        message_id: int
-
-    @app.post("/import")
-    async def import_telegram_message(body: ImportTelegramMessageData):
-        message = await get_message(body.channel_id, body.message_id)
-        if not body.directory.endswith("/"):
-            directory = body.directory + "/"
-        else:
-            directory = body.directory
-        client_name, sub_path = split_global_path(directory)
-
-        if client_name != get_name_by_channel_id(body.channel_id):
-            raise HTTPException(
-                status_code=400,
-                detail=f"The file is not in the channel managing the current folder {client_name}",
-            )
-
-        gfc[client_name].reset(f"/{sub_path}")
-
-        await ops[client_name].import_from_existing_file_message(
-            message, os.path.join(f"/{sub_path}", body.name)
-        )
-
-        return {"message": "Document imported successfully"}
+        return {"message": f"Outage for '{platform}' lifted"}
 
     return app

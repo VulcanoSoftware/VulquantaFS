@@ -1,0 +1,49 @@
+# Every branch start with preview/, master being the only exception.
+#
+# preview/ is what marks a branch as a candidate -- reviewed, built and
+# deployed as a preview, never released as-is. master carries releases. The
+# check runs on the branch itself (push) and on the pull request, so a wrong
+# name surfaces within seconds instead of at review time.
+name: Branch names
+
+on:
+  push:
+    branches-ignore: [ master ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: branch-names-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  prefix:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Require the preview/ prefix
+      env:
+        # A pull request from a fork reports the merge ref in ref_name; the
+        # branch a reviewer sees is head_ref.
+        BRANCH: ${{ github.head_ref || github.ref_name }}
+      run: |
+        set -eu
+        if [ -z "${BRANCH:-}" ]; then
+          echo "::error::Could not determine the branch name."
+          exit 1
+        fi
+        if [ "$BRANCH" = "master" ]; then
+          echo "master is the release branch and needs no prefix."
+          exit 0
+        fi
+        case "$BRANCH" in
+          preview/?*)
+            echo "ok: $BRANCH"
+            ;;
+          *)
+            echo "::error::Branch '$BRANCH' must start with 'preview/' (master is the only exception). Rename it with: git branch -m preview/<short-topic>"
+            exit 1
+            ;;
+        esac

@@ -104,6 +104,42 @@ def translate_errors(
     return wrapper
 
 
+# How many SSH sessions may exist at the same time. Every session costs a
+# handshake plus per-packet crypto, and a client that opens a fresh
+# connection per file (FileZilla does) can pile up hundreds of them while a
+# backend is slow -- on a small host that escalation starves the event loop
+# and takes the whole server down with it. A session beyond the cap is
+# refused immediately; the ones already up keep working.
+MAX_SESSIONS = 32
+
+
+class SessionGate:
+    """Counts the live SSH sessions and refuses the ones beyond the cap.
+
+    The count lives on the event loop's thread (the factory and
+    ``connection_lost`` both run there), so a plain int is enough.
+    """
+
+    def __init__(self, limit: int = MAX_SESSIONS):
+        self._limit = limit
+        self._active = 0
+
+    @property
+    def active(self) -> int:
+        return self._active
+
+    def enter(self) -> None:
+        if self._active >= self._limit:
+            raise ConnectionRefusedError(
+                f"At most {self._limit} SFTP sessions may run at once; "
+                "the server is at its cap, retry when the others finish"
+            )
+        self._active += 1
+
+    def leave(self) -> None:
+        self._active = max(0, self._active - 1)
+
+
 class TGFSSSHServer(asyncssh.SSHServer):
     """Authenticates SSH connections against the very same users as WebDAV.
 
@@ -114,16 +150,26 @@ class TGFSSSHServer(asyncssh.SSHServer):
     listed in ``vulquantafs.users`` so the readonly flag keeps applying.
     """
 
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, gate: Optional[SessionGate] = None):
         self._config = config
         self._conn: Optional[asyncssh.SSHServerConnection] = None
+        self._gate = gate
+        self._gate_released = False
 
     def connection_made(self, conn: asyncssh.SSHServerConnection) -> None:
         self._conn = conn
 
     def connection_lost(self, exc: Optional[Exception]) -> None:
+        self._release_gate()
         if exc:
             logger.debug("SFTP connection lost: %s", exc)
+
+    def _release_gate(self) -> None:
+        """Free this session's slot exactly once."""
+        if self._gate is None or self._gate_released:
+            return
+        self._gate_released = True
+        self._gate.leave()
 
     def begin_auth(self, username: str) -> bool:
         if not self._config.vulquantafs.users:
@@ -760,15 +806,22 @@ def make_sftp_factory(
 
 
 def make_server_factory(config: Config) -> Callable[[], TGFSSSHServer]:
+    gate = SessionGate()
+
     def factory() -> TGFSSSHServer:
-        return TGFSSSHServer(config)
+        # Counting happens here, not in connection_made: the slot must be
+        # taken before the handshake starts, which is the expensive part.
+        gate.enter()
+        return TGFSSSHServer(config, gate)
 
     return factory
 
 
 __all__ = [
+    "MAX_SESSIONS",
     "TGFSSFTPServer",
     "TGFSSSHServer",
+    "SessionGate",
     "make_server_factory",
     "make_sftp_factory",
 ]

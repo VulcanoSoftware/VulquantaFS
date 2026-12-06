@@ -10,6 +10,17 @@ Welcome to the **VulquantaFS Developer Guide**! This documentation is written fo
 
 ---
 
+## Branch names
+
+Every branch except `master` starts with `preview/`, the marker of a candidate
+branch: reviewed, built and deployed as a preview, never released as-is.
+`master` carries releases. `AGENTS.md` at the repository root states the same
+rule for AI agents, new branches are created as `preview/<topic>`, and the
+`Branch names` CI workflow fails a push or pull request that breaks it. See
+[Contributing Guidelines](./contributing.md) for the full workflow.
+
+---
+
 ## Technical Stack Summary
 
 - **Language**: Python 3.13+ (strict type annotations with `mypy`)
@@ -71,7 +82,7 @@ vulquantafs/
 │   ├── encrypt_metadata_names.py # One-off name decryption helper
 │   ├── measure_transfer.py     # Download piece transfer benchmarking tool
 │   └── sync_badges.py          # Regenerates the README badge block
-├── vulquantafs-gh-pages/            # Next.js web frontend & Telegram Mini App
+├── vulquantafs-gh-pages/            # Next.js web frontend: config generator & guides
 └── docusaurus/                 # Docusaurus documentation website
 ```
 

@@ -31,15 +31,22 @@ import {
   MetadataPushMode,
   MetadataType,
   MirrorMode,
+  NETWORK_PLATFORMS,
+  NetworkPlatform,
+  PROXY_PROTOCOLS,
+  ProxyProtocol,
   StoreConfig,
   SyncMode,
   TransferConfig,
   UserConfig,
   WriteAck,
   defaultConfig,
+  isLoopbackHost,
   needsReupload,
   newFilesystem,
   newMetadataEntry,
+  proxyHostOf,
+  proxySchemeOf,
 } from "./types";
 
 export interface ImportedConfig {
@@ -430,16 +437,21 @@ const readLegacyStoresAndFilesystems = (
 const readUsers = (raw: unknown, notes: Notes): UserConfig[] => {
   const users = Object.entries(asMapping(raw)).map(([username, value]) => {
     const data = asMapping(value);
-    notes.unknownKeys(`vulquantafs.users.${username}`, data, ["password", "readonly"]);
+    notes.unknownKeys(`vulquantafs.users.${username}`, data, [
+      "password",
+      "readonly",
+      "admin",
+    ]);
     return {
       username,
       password: asString(data.password),
       readonly: asBoolean(data.readonly, false),
+      admin: asBoolean(data.admin, false),
     };
   });
   return users.length > 0
     ? users
-    : [{ username: "", password: "", readonly: false }];
+    : [{ username: "", password: "", readonly: false, admin: false }];
 };
 
 const readTransfer = (
@@ -556,6 +568,58 @@ const readDiscord = (
   };
 };
 
+// The outbound proxies per platform plus the kill switch. The block is
+// optional (older configs have none); ``network.backends.<platform>`` holds
+// either a bare url or ``{url: ...}``, both of which the loader accepts. A
+// proxy that points at host.docker.internal is taken to run on the host, so
+// the docker command keeps the mapping that makes the name resolvable.
+const readNetwork = (raw: unknown, config: ConfigData, notes: Notes): void => {
+  if (raw === undefined || raw === null) return;
+  if (!isMapping(raw)) {
+    notes.add("network is not a mapping; the proxies were ignored");
+    return;
+  }
+  notes.unknownKeys("network", raw, ["kill_switch", "backends"]);
+  config.network.kill_switch = asBoolean(raw.kill_switch, false);
+  const backends = asMapping(raw.backends);
+  notes.unknownKeys("network.backends", backends, NETWORK_PLATFORMS);
+  NETWORK_PLATFORMS.forEach((platform: NetworkPlatform) => {
+    const value = backends[platform];
+    if (value === undefined || value === null) return;
+    const url = (
+      isMapping(value) ? asString(value.url) : asString(value)
+    ).trim();
+    if (url === "") {
+      notes.add(`network.backends.${platform} names no proxy url`);
+      return;
+    }
+    const scheme = proxySchemeOf(url);
+    if (scheme === null) {
+      notes.add(
+        `network.backends.${platform} has no scheme; the loader needs e.g. socks5://`
+      );
+    } else if (!(PROXY_PROTOCOLS as readonly string[]).includes(scheme)) {
+      notes.add(
+        `network.backends.${platform} uses the unsupported scheme '${scheme}'`
+      );
+    } else {
+      config.network.protocols[platform] = scheme as ProxyProtocol;
+    }
+    config.network.proxies[platform] = url;
+    const host = proxyHostOf(url);
+    if (host !== null && host.toLowerCase() === "host.docker.internal") {
+      config.network.locations[platform] = "host";
+    } else if (isLoopbackHost(host)) {
+      // A loopback address reaches the container itself; the form keeps the
+      // url but warns below, since the loader will use it as written.
+      config.network.locations[platform] = "container";
+      notes.add(
+        `network.backends.${platform} points at ${host}, which inside a container is the container itself; use host.docker.internal (or the host's address) with "Proxy runs on: on the host"`
+      );
+    }
+  });
+};
+
 export const importConfig = (text: string): ImportedConfig => {
   const doc = yaml.load(text, { schema: yaml.FAILSAFE_SCHEMA });
   if (!isMapping(doc)) {
@@ -593,6 +657,7 @@ export const importConfig = (text: string): ImportedConfig => {
     "tgdcfs",
     "tgfs",
     "telegram",
+    "network",
   ]);
 
   // Backend credentials: ``backends.telegram``, or top-level ``telegram``
@@ -655,6 +720,8 @@ export const importConfig = (text: string): ImportedConfig => {
   }
 
   config.discord = readDiscord(backends.discord, config.discord, notes);
+
+  readNetwork(doc.network, config, notes);
 
   const { stores, filesystems } = legacyLayout
     ? readLegacyStoresAndFilesystems(telegram ?? {}, app, notes)

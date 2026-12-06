@@ -83,3 +83,47 @@ class TestBasicAuth:
             LoginFailed, match="No such user \\(valid_user\\) or password is incorrect"
         ):
             authenticate("valid_user", "wrong_password")
+
+
+class TestBasicAdminFlag:
+    def _config(self, mocker, **user):
+        mock_config = mocker.patch("vulquantafs.auth.basic.config")
+        mock_user_config = mocker.Mock()
+        mock_user_config.password = user.pop("password", "pw")
+        mock_user_config.readonly = user.pop("readonly", False)
+        mock_user_config.admin = user.pop("admin", False)
+        mock_config.vulquantafs.users = {"alice": mock_user_config}
+        return mock_config
+
+    def test_a_configured_admin_is_an_admin_user(self, mocker):
+        self._config(mocker, admin=True)
+        from vulquantafs.auth.basic import authenticate
+
+        user = authenticate("alice", "pw")
+
+        assert user.admin is True
+        assert user.readonly is False
+
+    def test_a_configured_user_is_not_an_admin(self, mocker):
+        self._config(mocker)
+        from vulquantafs.auth.basic import authenticate
+
+        assert authenticate("alice", "pw").admin is False
+
+    def test_a_readonly_admin_keeps_both_flags(self, mocker):
+        self._config(mocker, readonly=True, admin=True)
+        from vulquantafs.auth.basic import authenticate
+
+        user = authenticate("alice", "pw")
+
+        assert user.readonly is True and user.admin is True
+
+    def test_the_anonymous_fallback_is_never_an_admin(self, mocker):
+        mock_config = mocker.patch("vulquantafs.auth.basic.config")
+        mock_config.vulquantafs.users = {}
+        from vulquantafs.auth.basic import authenticate
+
+        user = authenticate("anyone", "anything")
+
+        assert user.readonly is True
+        assert user.admin is False

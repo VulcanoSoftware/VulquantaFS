@@ -20,6 +20,7 @@ from vulquantafs.errors import (
     is_store_outage,
 )
 from vulquantafs.reqres import MessageResp
+from vulquantafs.utils.stall import stall_tolerant_wait
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +66,7 @@ def _bounded_read(
 
     async def run():
         try:
-            return await asyncio.wait_for(action, float(timeout))
+            return await stall_tolerant_wait(action, float(timeout), what)
         except asyncio.TimeoutError as ex:
             raise RpcTimeoutError(
                 f"A store did not answer {what} within {timeout}s"

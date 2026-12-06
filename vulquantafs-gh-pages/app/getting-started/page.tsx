@@ -1,6 +1,6 @@
 "use client";
 
-import { Apps, ArrowBack, Settings } from "@mui/icons-material";
+import { ArrowBack, Settings } from "@mui/icons-material";
 import {
   Box,
   Button,
@@ -17,7 +17,7 @@ import {
 } from "@mui/material";
 import Link from "next/link";
 import { useState, useEffect } from "react";
-import { DOCKERHUB_IMAGE } from "../lib/coordinates";
+import { DOCKERHUB_IMAGE, PAGES_URL } from "../lib/coordinates";
 import { CustomizePanel } from "../appearance/CustomizePanel";
 
 export default function GettingStarted() {
@@ -521,16 +521,19 @@ export default function GettingStarted() {
                   className="text-slate-300"
                   sx={{ marginBottom: 3 }}
                 >
-                  You can also access your files through the official Telegram
-                  Mini App:
+                  Point any of these clients at the WebDAV address of your
+                  server with one of the users from your config; the client
+                  guide walks through the settings per app.
                 </Typography>
                 <div style={{ marginBottom: "24px" }}>
                   <Link
-                    href="https://t.me/vulquantafsprdbot/manager"
+                    href={`${PAGES_URL}/docs/users/connecting-clients/`}
+                    target="_blank"
+                    rel="noopener noreferrer"
                     className="dcfs-chip"
                   >
-                    <Apps className="w-5 h-5 mr-2" />
-                    Try Mini App
+                    <Settings className="w-5 h-5 mr-2" />
+                    Open Client Guide
                   </Link>
                 </div>
               </StepContent>
