@@ -79,12 +79,30 @@ for the full fork-setup guide.
 
 ## Contribution Workflow Step-by-Step
 
-### Step 1: Create a Feature Branch
-Create a new branch off `master` with a descriptive name:
+### Step 1: Create a Branch Named `preview/<topic>`
+Every branch except `master` starts with `preview/`, which marks it as a
+candidate: reviewed, built and deployed as a preview, never released as-is.
+`master` carries releases and is the only branch without the prefix.
+
+Create the branch off `master` and name the topic after the change rather than
+the tool that produced it:
 ```bash
 git checkout master
 git pull upstream master
-git checkout -b feature/your-feature-name
+git checkout -b preview/your-topic
+git push -u origin preview/your-topic
+```
+
+Push right away, so a wrong name surfaces in seconds: the `Branch names`
+workflow (`.github/workflows/branch-names.yml`) runs on every branch push and
+every pull request and fails with the expected prefix in the message. It
+applies just the same to a branch written by an AI agent, since that is a
+branch in this repository like any other. Good names: `preview/proxy-egress-report`,
+`preview/sftp-session-cap`, `preview/fix-stalled-tee`. Rename rather than
+delete and re-clone:
+```bash
+git branch -m preview/your-topic
+git push -u origin preview/your-topic
 ```
 
 ### Step 2: Implement Your Changes
@@ -118,7 +136,7 @@ Commit your changes with concise, standard commit messages (50 chars max for sub
 ```bash
 git add .
 git commit -m "feat(sftp): add support for custom upload buffer path"
-git push origin feature/your-feature-name
+git push origin preview/your-topic
 ```
 
 ### Step 6: Open a Pull Request
@@ -128,7 +146,7 @@ Go to the [Xyvran/vulquantafs GitHub Repository](https://github.com/VulcanoSoftw
 
 ## Deep Dive: GitHub Actions CI/CD Workflows
 
-VulquantaFS uses 6 GitHub Actions workflows in `.github/workflows/`: the five described below plus `badge-sync.yml` ("Sync README badges", see [Fork Setup](./fork-setup.md)).
+VulquantaFS uses 7 GitHub Actions workflows in `.github/workflows/`: the six described below plus `badge-sync.yml` ("Sync README badges", see [Fork Setup](./fork-setup.md)).
 
 ### 1. Test and Coverage (`.github/workflows/test.yml`)
 - **Triggers**: On every `push` (all branches) and `pull_request` targeting `master`.
@@ -163,7 +181,11 @@ VulquantaFS uses 6 GitHub Actions workflows in `.github/workflows/`: the five de
   3. Creates or updates GitHub Release entry.
   4. Attaches Docker release tags (`X.Y.Z` and `X.Y`) to the published images using `docker buildx imagetools`.
 
-### 5. GitHub Pages Deployment (`.github/workflows/gh-pages.yml`)
+### 5. Branch Names (`.github/workflows/branch-names.yml`)
+- **Triggers**: On every branch push except `master`, and on every pull request.
+- **Steps**: Fails with `Branch '<name>' must start with 'preview/'` when a branch breaks the prefix rule. `master` is the only branch without it.
+
+### 6. GitHub Pages Deployment (`.github/workflows/gh-pages.yml`)
 - **Triggers**: On push to `master`.
 - **Steps**: Builds the Next.js web application (`vulquantafs-gh-pages/`) and the Docusaurus documentation website (`docusaurus/`), assembles both into a single Pages artifact — the web app at `/vulquantafs/` and the docs at `/vulquantafs/docs/` — and deploys it to GitHub Pages.
 

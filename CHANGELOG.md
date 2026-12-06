@@ -130,6 +130,16 @@ the fact on the commits that shipped them.
   documentation; the Manager API keeps every endpoint that is useful
   outside the mini app.
 
+### Changed
+
+- Branches start with `preview/`. Every branch except `master` carries the
+  prefix, which marks it as a candidate -- reviewed, built and deployed as a
+  preview, never released as-is -- while `master` keeps carrying releases. The
+  new `Branch names` workflow fails a branch push or pull request whose name
+  breaks the rule and names the expected prefix, `AGENTS.md` at the repository
+  root states the same rules for AI agents, and the contribution guide and the
+  developer overview describe them next to the branch commands.
+
 ### Fixed
 
 - A stalled surface no longer surfaces as a burst of unrelated
