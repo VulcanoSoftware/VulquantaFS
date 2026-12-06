@@ -15,9 +15,6 @@ from github.Repository import Repository
 from vulquantafs.config import GithubRepoConfig
 from vulquantafs.core.model import FileStat, TGFSDirectory, TGFSFileRef, TGFSMetadata
 from vulquantafs.core.repository.impl.metadata.breaker import FailFastRepository
-from vulquantafs.core.repository.impl.metadata.gitlab_throttle import (
-    GitlabRateLimited,
-)
 from vulquantafs.core.repository.impl.metadata.github_repo import (
     GithubRepoMetadataRepository,
 )
@@ -28,6 +25,9 @@ from vulquantafs.core.repository.impl.metadata.github_repo.dir_timestamps import
 from vulquantafs.core.repository.impl.metadata.github_repo.gh_directory import (
     GithubConfig,
     GithubDirectory,
+)
+from vulquantafs.core.repository.impl.metadata.gitlab_throttle import (
+    GitlabRateLimited,
 )
 from vulquantafs.crypto.path_names import encrypt_path_name
 from vulquantafs.errors import (
@@ -1847,6 +1847,52 @@ class TestPushFullSync:
             await repository.push_full()
 
         assert mock_ghc.repo.create_git_tree.call_count == 1
+
+    @patch("vulquantafs.core.repository.impl.metadata.github_repo.Github")
+    @pytest.mark.asyncio
+    async def test_the_full_sync_walk_hands_the_loop_turns(
+        self, mock_github_class, mock_github_config, mock_ghc, monkeypatch
+    ):
+        """The whole-tree walk must not monopolize the event loop: this was
+        the exact blocker behind the last run's FileZilla failures -- 228
+        sampled stalls, every one of them inside ``_desired_blobs``, and
+        an overnight four-hour freeze while the heal re-synced. A task
+        that only sleeps must tick while the walk of a big tree runs."""
+        import vulquantafs.utils.cooperative as cooperative_module
+
+        monkeypatch.setattr(cooperative_module, "COOPERATIVE_YIELD_EVERY", 1)
+        repository = self.build_repository(
+            mock_github_class, mock_github_config, mock_ghc
+        )
+        root = TGFSDirectory.root_dir()
+        for i in range(64):
+            child = root.create_dir(f"d{i}")
+            child.files.append(TGFSFileRef(message_id=i, name=f"f{i}", location=child))
+        repository.metadata = TGFSMetadata(root)
+        self.sync_tree(mock_ghc.repo, [])
+
+        ref = Mock()
+        ref.object.sha = "commitsha"
+        mock_ghc.repo.get_git_ref.return_value = ref
+        mock_ghc.repo.get_git_commit.return_value = Mock()
+        mock_ghc.repo.create_git_tree.return_value = Mock()
+        mock_ghc.repo.create_git_commit.return_value = Mock()
+
+        ticks = 0
+
+        async def heartbeat():
+            nonlocal ticks
+            while True:
+                ticks += 1
+                await asyncio.sleep(0)
+
+        ticker = asyncio.create_task(heartbeat())
+        try:
+            await repository.push_full()
+        finally:
+            ticker.cancel()
+
+        assert ticks > 8
 
     @patch("vulquantafs.core.repository.impl.metadata.github_repo.Github")
     @pytest.mark.asyncio

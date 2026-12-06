@@ -44,6 +44,43 @@ def test_maybe_start_tracemalloc_stays_off_by_default(monkeypatch):
     assert not tracemalloc.is_tracing()
 
 
+def test_memory_pressure_starts_tracemalloc_by_itself(caplog, monkeypatch):
+    monkeypatch.delenv("VULQUANTAFS_TRACEMALLOC", raising=False)
+    monkeypatch.setenv("VULQUANTAFS_TRACEMALLOC_TRIGGER_MIB", "1000")
+    tracemalloc.stop()
+    try:
+        memory.ensure_tracemalloc_for_pressure(900.0)
+        assert not tracemalloc.is_tracing()
+
+        memory.ensure_tracemalloc_for_pressure(2048.0)
+        assert tracemalloc.is_tracing()
+        assert [
+            record
+            for record in caplog.records
+            if "tracemalloc started automatically" in record.getMessage()
+        ]
+        # The next sampler report takes the baseline, so the growth that
+        # follows the trigger is attributed from the trigger point on.
+        memory.log_tracemalloc_growth(2048.0)
+        assert memory._tracemalloc_state["snapshot"] is not None
+    finally:
+        tracemalloc.stop()
+        memory._tracemalloc_state.update({"snapshot": None, "rss": None, "next": 0.0})
+        memory._pressure_started = False
+
+
+def test_the_pressure_trigger_honors_the_off_switch(monkeypatch):
+    monkeypatch.delenv("VULQUANTAFS_TRACEMALLOC", raising=False)
+    monkeypatch.setenv("VULQUANTAFS_TRACEMALLOC_TRIGGER_MIB", "0")
+    tracemalloc.stop()
+    try:
+        memory.ensure_tracemalloc_for_pressure(4000.0)
+        assert not tracemalloc.is_tracing()
+    finally:
+        tracemalloc.stop()
+        memory._pressure_started = False
+
+
 def test_a_memory_growth_logs_the_top_allocation_sites(caplog, monkeypatch):
     monkeypatch.setattr(memory, "TRACEMALLOC_DIFF_MIB", 0.0)
     monkeypatch.setattr(memory, "TRACEMALLOC_DIFF_INTERVAL_SECONDS", 0.0)

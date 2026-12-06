@@ -38,6 +38,7 @@ from vulquantafs.crypto.path_names import (
     is_encrypted_path_name,
 )
 from vulquantafs.errors import MetadataNotInitialized, NoStoredMetadata, TechnicalError
+from vulquantafs.utils.cooperative import LoopBreather
 from vulquantafs.utils.proxy import apply_github_proxy
 
 from .dir_timestamps import DirTimestampStore, cache_file_name
@@ -461,10 +462,15 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             raise MetadataNotInitialized()
         # Under the write lock, like the incremental writes: a deferred file
         # reference create that is still retrying must not race the sync.
-        # The tree is read on the event loop (it is mutated there); only the
-        # GitHub round trips run on the writer thread.
+        # The tree is read on the event loop (it is mutated there; moving
+        # the walk to a thread would race the live lists) -- but the walk
+        # yields to the scheduler while it goes, because a 16k-file tree
+        # once kept the loop frozen for whole seconds per sync and the
+        # heal worker re-syncs every forty seconds: that was the stall
+        # every FileZilla transfer died on. Only the GitHub round trips
+        # run on the writer thread.
         async with self._ghc.lock:
-            desired_blobs = self._desired_blobs()
+            desired_blobs = await self._desired_blobs()
             await self._ghc.write(self._full_sync_writer(), desired_blobs)
             # The sync reconciled the whole tree; every pending blob delete
             # it covered is durable now -- and a tree a file reference was
@@ -608,23 +614,43 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             )
         return base64.b64decode(committed)
 
-    def _desired_blobs(self) -> Set[str]:
-        """The blob paths the in-memory tree implies."""
+    async def _desired_blobs(self) -> Set[str]:
+        """The blob paths the in-memory tree implies.
+
+        The heaviest synchronous work the event loop ever does: every
+        file reference of the whole tree is turned into its blob path
+        here, and both the per-entry segment building and the encryption
+        of a name cost real time. The walk therefore yields to the
+        scheduler every few entries (see :class:`LoopBreather`): it
+        stays on the loop and single-threaded -- the tree's live lists
+        must not be iterated from another thread -- but it no longer
+        blocks the loop for the whole pass. A directory that is deleted
+        while the walk is paused between two entries reads as detached
+        the same way a tree read that started before the deletion did.
+        """
         if self.metadata is None:
             raise MetadataNotInitialized()
         metadata = self.metadata
         blob_paths: Set[str] = set()
         dir_paths: Set[str] = set()
+        breather = LoopBreather()
 
-        def walk(directory: TGFSDirectory) -> None:
+        # An explicit stack instead of the recursive walk it replaces:
+        # besides being the shape the yields need, it cannot hit the
+        # interpreter's recursion limit on a deeply nested tree.
+        stack = [metadata.dir]
+        while stack:
+            directory = stack.pop()
             path = self._dir_storage_path(directory)
             dir_paths.add(path)
             for fr in directory.find_files():
                 blob_paths.add(self._ref_blob_path(directory, path, fr))
-            for child in directory.find_dirs():
-                walk(child)
-
-        walk(metadata.dir)
+                await breather.breathe()
+            # Reversed so the children resume in tree order after the
+            # pop; ``find_dirs`` returns the live children list, which
+            # is copied into the stack here and only read afterwards.
+            stack.extend(reversed(directory.find_dirs()))
+            await breather.breathe()
         # Git cannot represent an empty directory: every directory without
         # a blob beneath it gets a ``.gitkeep``, like ``create_dir`` makes.
         sorted_blobs = sorted(blob_paths)
@@ -892,6 +918,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         """
         changes: list[tuple[GithubDirectory, Optional[str]]] = []
         unreadable: list[str] = []
+        breather = LoopBreather()
         # Directories compare by content, so they are told apart by identity.
         for directory in {id(d): d for d in directories}.values():
             if not isinstance(directory, GithubDirectory):
@@ -908,6 +935,10 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                     changes.append((directory, None))
             elif _blob_sha(content) != directory.stats_sha:
                 changes.append((directory, content))
+            # Building a folder's stats content is a pass over all its
+            # file references; a batch over a tree of big folders must
+            # not monopolize the loop while it goes (see push_full).
+            await breather.breathe()
 
         if changes:
             async with self._ghc.lock:

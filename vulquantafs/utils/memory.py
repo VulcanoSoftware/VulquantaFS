@@ -13,11 +13,20 @@ arena that it rarely shrinks.
 Three levers keep that in check. The start-up caps the number of
 malloc arenas, so the executor threads share a few heaps instead of
 one each; the watchdog's sampler periodically calls ``malloc_trim`` to
-return the free ends of those heaps to the OS; and an opt-in
-tracemalloc mode makes the next run name the top allocation sites if
-memory still grows. The boot object graph is also frozen out of the
-cyclic GC (see :func:`freeze_boot_objects`), so the growing metadata
-tree never drags the whole start-up heap through a gen-2 collection.
+return the free ends of those heaps to the OS; and tracemalloc names
+the top allocation sites if memory still grows. The boot object graph
+is also frozen out of the cyclic GC (see :func:`freeze_boot_objects`),
+so the growing metadata tree never drags the whole start-up heap
+through a gen-2 collection.
+
+tracemalloc no longer waits for the operator: when the resident memory
+passes :data:`TRACEMALLOC_TRIGGER_MIB` -- the lethal phase of the
+test runs, where the box still had room but the next growth hour ended
+in swap-thrash -- the sampler starts it automatically and every
+allocation from then on is attributed. Growth past the trigger
+therefore lands in the log with its top allocation sites without
+anyone setting an environment variable; ``VULQUANTAFS_TRACEMALLOC``
+still forces tracing from boot for a whole-run picture.
 
 Every lever here is safe to call anywhere and cheap enough to leave
 on; each can be switched off through its environment variable for an
@@ -51,6 +60,13 @@ TRACEMALLOC_DIFF_MIB = 128.0
 TRACEMALLOC_DIFF_INTERVAL_SECONDS = 1800.0
 TRACEMALLOC_TOP_SITES = 10
 TRACEMALLOC_FRAME_DEPTH = 25
+
+# The resident memory at which tracing starts by itself. The test runs
+# grew past 3.5 GiB and died in swap-thrash with their allocations
+# unattributed because the operator had not opted into tracemalloc; a
+# trigger turns the next growth into a named culprit in the log. "0"
+# disables the trigger.
+TRACEMALLOC_TRIGGER_MIB = 2048.0
 
 _libc: Optional[ctypes.CDLL] = None
 _arena_cap_logged = False
@@ -191,6 +207,44 @@ def maybe_start_tracemalloc() -> bool:
 
 
 _tracemalloc_state: Dict[str, Any] = {"snapshot": None, "rss": None, "next": 0.0}
+_pressure_started = False
+
+
+def ensure_tracemalloc_for_pressure(resident_mib: Optional[float]) -> None:
+    """Start tracemalloc by itself once the resident memory is dangerous.
+
+    Called from the watchdog's sampler with the resident memory it just
+    read; the first allocation-diff report follows automatically, since
+    :func:`log_tracemalloc_growth` takes its baseline on the next call.
+    Tracing started here only attributes the allocations made after the
+    trigger -- which is exactly the phase that killed the test runs:
+    two audits had already cleared the caches by the time the process
+    was at 2 GiB, and what grew from there was never named. The trigger
+    is read per call so a test run can lower it through
+    ``VULQUANTAFS_TRACEMALLOC_TRIGGER_MIB``; "0" disables it.
+    """
+    global _pressure_started
+    if resident_mib is None or tracemalloc.is_tracing():
+        return
+    try:
+        trigger = float(
+            os.environ.get(
+                "VULQUANTAFS_TRACEMALLOC_TRIGGER_MIB", str(TRACEMALLOC_TRIGGER_MIB)
+            )
+        )
+    except ValueError:
+        trigger = TRACEMALLOC_TRIGGER_MIB
+    if trigger <= 0 or resident_mib < trigger:
+        return
+    _pressure_started = True
+    tracemalloc.start(TRACEMALLOC_FRAME_DEPTH)
+    logger.warning(
+        "Resident memory reached %.0f MiB (trigger %.0f MiB); tracemalloc "
+        "started automatically and allocation diffs will be logged when "
+        "the memory keeps growing",
+        resident_mib,
+        trigger,
+    )
 
 
 def log_tracemalloc_growth(resident_mib: Optional[float]) -> None:
@@ -204,6 +258,7 @@ def log_tracemalloc_growth(resident_mib: Optional[float]) -> None:
     allocation and can take seconds -- it runs on the sampler thread
     precisely so the event loop does not pay for it.
     """
+    ensure_tracemalloc_for_pressure(resident_mib)
     if resident_mib is None or not tracemalloc.is_tracing():
         return
     state = _tracemalloc_state
