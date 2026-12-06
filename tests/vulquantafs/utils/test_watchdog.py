@@ -85,7 +85,7 @@ def test_the_memory_summary_reports_what_is_held_now(tmp_path, monkeypatch):
     paths = {"/proc/self/status": status, "/proc/meminfo": meminfo}
     real_open = open
     monkeypatch.setattr(
-        "builtins.open", lambda p, *a, **k: real_open(paths.get(p, p), *a, **k)
+        "builtins.open", lambda p, *a, **k: real_open(paths.get(p, p), *a, **k)  # type: ignore[arg-type]
     )
 
     text = watchdog.memory_summary()
