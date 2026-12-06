@@ -19,6 +19,7 @@ from typing import Optional, Tuple
 logger = logging.getLogger(__name__)
 
 CHECK_INTERVAL_SECONDS = 1.0
+MEMORY_LOG_SECONDS = 300.0
 WARN_LAG_SECONDS = 5.0
 DUMP_LAG_SECONDS = 10.0
 STACK_FRAME_LIMIT = 15
@@ -51,6 +52,37 @@ def _usage() -> Tuple[float, Optional[int], Optional[int]]:
     return cpu, usage.ru_majflt, usage.ru_maxrss // unit
 
 
+def memory_summary() -> str:
+    """What the process holds now (not its high-water mark) and what the
+    machine has left, from ``/proc``; empty where there is no ``/proc``.
+
+    Resident memory near the machine's total, with swap in use, is what a
+    process-wide stall looks like from the inside: every touch of a swapped
+    page waits for the disk.
+    """
+    try:
+        own = _read_kb("/proc/self/status", ("VmRSS", "VmSwap"))
+        machine = _read_kb("/proc/meminfo", ("MemTotal", "MemAvailable", "SwapFree"))
+    except OSError:
+        return ""
+    mib = lambda key, fields: f"{fields.get(key, 0) // 1024} MiB"  # noqa: E731
+    return (
+        f"resident {mib('VmRSS', own)}, swapped out {mib('VmSwap', own)}; "
+        f"machine: {mib('MemAvailable', machine)} available of "
+        f"{mib('MemTotal', machine)}, {mib('SwapFree', machine)} swap free"
+    )
+
+
+def _read_kb(path: str, keys: Tuple[str, ...]) -> dict:
+    found = {}
+    with open(path) as fp:
+        for line in fp:
+            name, _, rest = line.partition(":")
+            if name in keys:
+                found[name] = int(rest.split()[0])
+    return found
+
+
 def _usage_since(before: Tuple[float, Optional[int], Optional[int]]) -> str:
     """What the process did over a stall: little CPU means it was not running
     (or waited for the disk), many page faults that its memory was swapped."""
@@ -58,6 +90,8 @@ def _usage_since(before: Tuple[float, Optional[int], Optional[int]]) -> str:
     text = f"{cpu - before[0]:.1f} s of CPU"
     if faults is not None and before[1] is not None:
         text += f", {faults - before[1]} major page faults, peak memory {peak} MiB"
+    if summary := memory_summary():
+        text += f"; memory now: {summary}"
     return text
 
 
@@ -112,7 +146,12 @@ class EventLoopWatchdog:
                 logger.warning("The event loop did not run for %.1f seconds", frozen)
 
     def _sample(self) -> None:
+        next_memory_log = time.monotonic() + MEMORY_LOG_SECONDS
         while True:
+            if time.monotonic() >= next_memory_log:
+                next_memory_log = time.monotonic() + MEMORY_LOG_SECONDS
+                if summary := memory_summary():
+                    logger.info("Memory: %s", summary)
             deadline = time.monotonic() + self._interval
             before = _usage()
             if self._sampler_stop.wait(self._interval):

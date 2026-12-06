@@ -59,7 +59,7 @@ def test_a_delayed_sampler_does_not_blame_the_recovery_stack(caplog, mocker):
     dog = EventLoopWatchdog(interval=1, dump_after=10)
     dog._last_tick = 0
     clock = mocker.Mock()
-    clock.monotonic.side_effect = [0, 62, 62]
+    clock.monotonic.side_effect = [0, 0, 0, 62, 62, 62]
     mocker.patch.object(watchdog, "time", clock)
     mocker.patch.object(
         watchdog, "_usage", side_effect=[(1.0, 5, 300), (1.2, 905, 1500)]
@@ -73,3 +73,31 @@ def test_a_delayed_sampler_does_not_blame_the_recovery_stack(caplog, mocker):
     assert "may not identify the blocker" in caplog.text
     assert "0.2 s of CPU, 900 major page faults, peak memory 1500 MiB" in caplog.text
     assert "socket.recv_into" in caplog.text
+
+
+def test_the_memory_summary_reports_what_is_held_now(tmp_path, monkeypatch):
+    status = tmp_path / "status"
+    status.write_text("Name:\tpython\nVmRSS:\t  1048576 kB\nVmSwap:\t  204800 kB\n")
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(
+        "MemTotal: 2000000 kB\nMemAvailable: 100000 kB\nSwapFree: 50000 kB\n"
+    )
+    paths = {"/proc/self/status": status, "/proc/meminfo": meminfo}
+    real_open = open
+    monkeypatch.setattr(
+        "builtins.open", lambda p, *a, **k: real_open(paths.get(p, p), *a, **k)
+    )
+
+    text = watchdog.memory_summary()
+
+    assert "resident 1024 MiB, swapped out 200 MiB" in text
+    assert "97 MiB available of 1953 MiB, 48 MiB swap free" in text
+
+
+def test_the_memory_summary_is_empty_without_proc(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise FileNotFoundError
+
+    monkeypatch.setattr("builtins.open", refuse)
+
+    assert watchdog.memory_summary() == ""
