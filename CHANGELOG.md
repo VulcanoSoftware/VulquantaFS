@@ -161,6 +161,26 @@ disappears.
 
 ### Fixed
 
+- A stalled console no longer fills the RAM. Every log record went
+  through an unbounded queue in front of the background writer thread;
+  when the console write blocked for long (a Docker Desktop/WSL2 host
+  whose `docker logs` reader stopped draining), the writer thread sat
+  still and every record kept piling up in memory -- precisely during
+  the stalls, so the buffer's growth and the stalling fed each other
+  until the 3.8 GiB test host was swapping and the event loop froze
+  for 544 s, then 688 s, and the server stopped answering SFTP
+  uploads altogether. The queue is now bounded at 10,000 records (a
+  few tens of megabytes at most, well over twenty minutes of the
+  heaviest observed traffic): a writer that cannot keep up drops the
+  oldest buffered lines instead of eating the machine, while callers
+  still never wait on the console.
+- The task store no longer grows without bound. Finished tasks were
+  never pruned -- the cleanup helper existed but nothing called it --
+  so every upload of a bulk transfer left a permanent entry: the
+  outage test accumulated ~15,000 tasks for ~15,000 small FileZilla
+  uploads. The store now prunes itself once it grows past 2048
+  entries, keeping the 500 most recently finished tasks (completed or
+  failed) and every in-progress task regardless of age.
 - A whole-process stall no longer turns into a wave of spurious
   timeouts on recovery. The stall-tolerant bounds from the earlier fix
   covered only some call sites; the remaining plain wall-clock bounds
