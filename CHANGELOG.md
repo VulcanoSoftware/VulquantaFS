@@ -132,6 +132,10 @@ the fact on the commits that shipped them.
 
 ### Changed
 
+- The `Branch names` workflow runs per branch *and* event. A push and the
+  pull request for the same branch shared one concurrency group, so the
+  second run cancelled the first -- and a cancelled run is reported as a
+  failed check, which turned a green branch red on the pull request.
 - The watchdog samples a long stall repeatedly instead of once. A freeze
   can outlast every client timeout -- the FileZilla test logged one of
   nearly two hours during which the server wrote nothing at all -- and the

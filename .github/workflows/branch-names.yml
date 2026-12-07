@@ -16,7 +16,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: branch-names-${{ github.head_ref || github.ref_name }}
+  # One run per branch *and event*: the push and the pull_request run of the
+  # same branch name the same branch, so a shared group let whichever started
+  # second cancel the other. A cancelled run is not a passing run -- GitHub
+  # reports it as a failed check on the merge commit, which is what turned a
+  # green branch red on the pull request. Repeated pushes still cancel their
+  # own superseded run.
+  group: branch-names-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
