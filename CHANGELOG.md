@@ -139,6 +139,13 @@ disappears.
   ``blob_fetch_concurrency`` setting (default `8`, like the GitHub
   equivalent) turns a catch-up sync over thousands of blobs from a chain
   of round trips into a handful of parallel ones.
+- The config generator's Docker/Podman panel can cap the container's
+  memory: a "Limit the container's memory" checkbox with a size field
+  (bytes, or a number followed by b, k, m or g, e.g. `512m` or `4g`)
+  adds `--memory` to the generated run command and `mem_limit` to the
+  compose file, so the engine's cgroup keeps VulquantaFS to the chosen
+  RAM budget (reported as the cgroup memory limit in the startup
+  report). Invalid sizes are left out of the commands until fixed.
 
 ### Removed
 

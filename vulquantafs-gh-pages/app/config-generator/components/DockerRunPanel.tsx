@@ -11,6 +11,10 @@ import {
 import { useEffect, useState } from "react";
 import { ConfigTextField } from "./ConfigTextField";
 
+// A docker/podman memory size: bytes, or a number followed by b, k, m
+// or g, optionally fractional (0.5g).
+const MEMORY_LIMIT_PATTERN = /^\d+(?:\.\d+)?[bkmg]?$/i;
+
 type PathStyle = "unix" | "windows";
 type Variant = "run" | "compose";
 type Registry = "dockerhub" | "ghcr";
@@ -78,6 +82,10 @@ export function DockerRunPanel({
   // Attached runs only: a detached container's output goes to the engine's
   // logs, so there is nothing to tee.
   const [logToFile, setLogToFile] = useState(false);
+  // Off leaves the container with the engine's default (all of the
+  // host's memory); on caps it through the cgroup memory limit.
+  const [limitMemory, setLimitMemory] = useState(false);
+  const [memoryLimit, setMemoryLimit] = useState("4g");
   const [copied, setCopied] = useState(false);
 
   const engineName = engine === "podman" ? "Podman" : "Docker";
@@ -98,6 +106,9 @@ export function DockerRunPanel({
 
   const uniquePorts = Array.from(new Set(ports.filter((p) => p > 0)));
   const selectedImage = registry === "ghcr" ? ghcrImage : image;
+  const trimmedMemoryLimit = memoryLimit.trim();
+  const memoryLimitValid = MEMORY_LIMIT_PATTERN.test(trimmedMemoryLimit);
+  const applyMemoryLimit = limitMemory && memoryLimitValid;
 
   const runCommand = [
     `${engine} run`,
@@ -105,6 +116,7 @@ export function DockerRunPanel({
     "--pull=always",
     `--name ${containerName}`,
     ...(asRoot ? ["--user root"] : []),
+    ...(applyMemoryLimit ? [`--memory ${trimmedMemoryLimit}`] : []),
     ...(needsHostGateway
       ? ["--add-host=host.docker.internal:host-gateway"]
       : []),
@@ -123,6 +135,7 @@ export function DockerRunPanel({
     `    image: ${selectedImage}:latest`,
     `    container_name: ${containerName}`,
     ...(asRoot ? ["    user: root"] : []),
+    ...(applyMemoryLimit ? [`    mem_limit: ${trimmedMemoryLimit}`] : []),
     "    pull_policy: always",
     "    restart: unless-stopped",
     ...(uniquePorts.length > 0
@@ -269,6 +282,39 @@ export function DockerRunPanel({
           is only needed when it cannot read or write the directory mounted
           below (a warning about permissions in the container logs).
         </Typography>
+      )}
+      <FormControlLabel
+        label="Limit the container's memory"
+        control={
+          <Checkbox
+            checked={limitMemory}
+            onChange={(e) => setLimitMemory(e.target.checked)}
+            size="small"
+          />
+        }
+        sx={{ mb: limitMemory ? 0 : 1 }}
+      />
+      {limitMemory && (
+        <>
+          <ConfigTextField
+            label="Maximum memory"
+            value={memoryLimit}
+            onChange={(e) => setMemoryLimit(e.target.value)}
+            error={!memoryLimitValid}
+            helperText={
+              memoryLimitValid
+                ? "Bytes, or a number followed by b, k, m or g (e.g. 512m, 4g). The startup report shows it as the cgroup memory limit."
+                : "A number, optionally followed by b, k, m or g (e.g. 512m, 4g)."
+            }
+            sx={{ mb: 1 }}
+          />
+          {!memoryLimitValid && (
+            <Typography variant="body2" color="error" sx={{ mb: 1 }}>
+              The limit is left out of the commands until it is a valid
+              memory size.
+            </Typography>
+          )}
+        </>
       )}
       {variant === "run" && !detached && (
         <>
