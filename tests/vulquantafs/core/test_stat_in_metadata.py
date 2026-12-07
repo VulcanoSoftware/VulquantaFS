@@ -36,7 +36,9 @@ class CountingFDRepository(StoreFDRepository):
         self.reads = 0
         self.gate: asyncio.Event | None = None
 
-    async def get(self, fr, include_all_versions=False, validate=True):
+    async def get(
+        self, fr, include_all_versions=False, validate=True, outage_wait_s=0.0
+    ):
         self.reads += 1
         if self.gate is not None:
             await self.gate.wait()
@@ -298,7 +300,9 @@ class TestWriteLoad:
         running = peak = 0
         read = client.fd_repo.get
 
-        async def counting_get(fr, include_all_versions=False, validate=True):
+        async def counting_get(
+            fr, include_all_versions=False, validate=True, outage_wait_s=0.0
+        ):
             nonlocal running, peak
             running += 1
             peak = max(peak, running)

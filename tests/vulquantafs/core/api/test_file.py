@@ -586,7 +586,9 @@ class TestFileApi:
 
         result = await file_api.desc(sample_file_ref)
 
-        mock_file_desc_api.get_file_desc.assert_called_once_with(sample_file_ref, False)
+        mock_file_desc_api.get_file_desc.assert_called_once_with(
+            sample_file_ref, False, outage_wait_s=0.0
+        )
         assert result == sample_file_desc
 
     @pytest.mark.asyncio
@@ -605,7 +607,9 @@ class TestFileApi:
             chunks.append(chunk)
 
         assert chunks == [b""]
-        mock_file_desc_api.get_file_desc.assert_called_once_with(sample_file_ref, False)
+        mock_file_desc_api.get_file_desc.assert_called_once_with(
+            sample_file_ref, False, outage_wait_s=0.0
+        )
 
     @pytest.mark.asyncio
     async def test_retrieve_refuses_to_serve_an_unreadable_descriptor(
@@ -674,7 +678,9 @@ class TestFileApi:
             chunks.append(chunk)
 
         assert chunks == [b"chunk1", b"chunk2"]
-        mock_file_desc_api.get_file_desc.assert_called_once_with(sample_file_ref, False)
+        mock_file_desc_api.get_file_desc.assert_called_once_with(
+            sample_file_ref, False, outage_wait_s=0.0
+        )
         mock_file_desc_api.download_file_at_version.assert_called_once()
 
     @pytest.mark.asyncio

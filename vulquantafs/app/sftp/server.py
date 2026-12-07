@@ -40,6 +40,7 @@ from vulquantafs.auth.user import AdminUser, ReadonlyUser, User
 from vulquantafs.config import Config
 from vulquantafs.core import Client, Clients, Ops
 from vulquantafs.core.model import FileStat, TGFSDirectory
+from vulquantafs.core.repository.impl.fd.store_msg import FD_OUTAGE_READ_WAIT_S
 from vulquantafs.errors import (
     DirectoryIsNotEmpty,
     FileOrDirectoryAlreadyExists,
@@ -560,7 +561,14 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
         client = self._client(resolved.client_name)
         ops = Ops(client)
         fr = ops.stat_file(resolved.relative)
-        fd = await client.file_api.desc(fr)
+        # The open is the one descriptor read with a client actively
+        # waiting for bytes: a transient store outage is waited out here
+        # (bounded past the client's own idle timeout, which makes bulk
+        # clients disconnect, reconnect and re-queue the same file) where
+        # a fast failure would have the queue mark every queued file
+        # permanently failed -- the 31,735-download burn of the field
+        # test.
+        fd = await client.file_api.desc(fr, outage_wait_s=FD_OUTAGE_READ_WAIT_S)
         # A descriptor that could not be read must fail the open: a handle
         # of size zero answers every read with EOF, which turned a store
         # outage into successful downloads of empty files.

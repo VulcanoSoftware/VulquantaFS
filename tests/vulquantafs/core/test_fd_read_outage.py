@@ -490,3 +490,169 @@ class TestContentReadsDuringAnOutage:
 
         assert data == b"12345"
         assert elapsed < 5
+
+
+class FlakyStore(FakeStore):
+    """A store whose first ``failures`` reads fail transiently, then work.
+
+    This is what the field test's SOCKS proxy outage looked like from one
+    store: every connection closed at once, then the proxy came back and
+    everything answered again.
+    """
+
+    def __init__(self, *args, failures: int = 1, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.failures = failures
+
+    async def get_messages(self, ids):
+        self.calls.append("get_messages")
+        if self.failures > 0:
+            self.failures -= 1
+            raise ConnectionError("connection closed unexpectedly")
+        return [m.to_resp() if (m := self.messages.get(i)) else None for i in ids]
+
+
+class FlakyOnReads(FakeStore):
+    """A store whose reads with the given numbers fail transiently; the
+    read count makes a test able to aim the outage at a specific stage."""
+
+    def __init__(self, *args, fail_on_reads=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fail_on_reads = set(fail_on_reads)
+        self.read_count = 0
+
+    async def get_messages(self, ids):
+        self.read_count += 1
+        if self.read_count in self.fail_on_reads:
+            self.calls.append("get_messages")
+            raise ConnectionError("connection closed unexpectedly")
+        return await super().get_messages(ids)
+
+
+class CountingBrokenStore(FakeStore):
+    """A store that fails every read, but counts how often it was asked."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.reads = 0
+
+    async def get_messages(self, ids):
+        self.calls.append("get_messages")
+        self.reads += 1
+        raise ConnectionError("connection closed unexpectedly")
+
+
+@pytest.fixture(autouse=True)
+def fast_retries(monkeypatch):
+    """Shrink the outage-wait pauses so the tests stay instant; the budget
+    itself stays under each test's control."""
+    monkeypatch.setattr(store_msg, "FD_OUTAGE_READ_MIN_DELAY_S", 0.001)
+    monkeypatch.setattr(store_msg, "FD_OUTAGE_READ_MAX_DELAY_S", 0.002)
+
+
+class TestTheDownloadWaitsOutAnOutage:
+    """A download whose stores are merely unreachable must not be answered
+    with a permanent failure: the field test's proxy outage turned every
+    one of 31,735 queued FileZilla downloads into an instant SSH_FX_FAILURE
+    that the client never came back for, while the same client -- kept
+    waiting past its idle timeout -- disconnects, reconnects and re-queues
+    the very same file, so waiting out the outage preserves the queue."""
+
+    @pytest.mark.asyncio
+    async def test_a_transient_outage_is_waited_out_and_the_read_recovers(self):
+        primary = FlakyStore(key="tg:111", failures=2)
+        _with_part(primary, 42)
+        group = _group(primary, FakeStore(key="dc:9"))
+        repo = StoreFDRepository(primary, mirror_group=group)
+        fr = TGFSDirectory.root_dir().create_file_ref("a.txt", 42)
+
+        fd = await repo.get(fr, outage_wait_s=5.0)
+
+        assert fd.complete is True
+        assert fd.get_latest_version().part_sizes == [5]
+        assert primary.calls.count("get_messages") >= 3
+
+    @pytest.mark.asyncio
+    async def test_the_wait_is_bounded_by_the_budget(self, caplog):
+        primary = CountingBrokenStore(key="tg:111")
+        group = _group(primary, FakeStore(key="dc:9"))
+        repo = StoreFDRepository(primary, mirror_group=group)
+        fr = TGFSDirectory.root_dir().create_file_ref("a.txt", 42)
+
+        with caplog.at_level(logging.ERROR):
+            fd = await repo.get(fr, outage_wait_s=0.05)
+
+        assert fd.complete is False
+        # The read was asked more than once before it gave up.
+        assert primary.reads >= 2
+        assert "stayed unreachable" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_without_a_budget_the_read_answers_at_once(self):
+        primary = CountingBrokenStore(key="tg:111")
+        group = _group(primary, FakeStore(key="dc:9"))
+        repo = StoreFDRepository(primary, mirror_group=group)
+        fr = TGFSDirectory.root_dir().create_file_ref("a.txt", 42)
+
+        fd = await repo.get(fr)
+
+        assert fd.complete is False
+        assert primary.reads == 1
+
+    @pytest.mark.asyncio
+    async def test_a_genuinely_missing_descriptor_is_not_waited_for(self, caplog):
+        primary = FakeStore(key="tg:111")
+        group = _group(primary, FakeStore(key="dc:9"))
+        repo = StoreFDRepository(primary, mirror_group=group)
+        fr = TGFSDirectory.root_dir().create_file_ref("a.txt", 42)
+
+        with caplog.at_level(logging.ERROR):
+            fd = await repo.get(fr, outage_wait_s=5.0)
+
+        assert fd.complete is False
+        # Not one retry: nothing failed, every place simply said it does
+        # not have the descriptor.
+        assert primary.calls.count("get_messages") == 1
+        assert "not found" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_a_mirror_outage_with_the_primary_skipped_is_not_reported_missing(
+        self,
+    ):
+        """The field test's dominant failure: the breaker had the primary
+        down, the mirror read failed transiently and was swallowed, and the
+        descriptor came back as "not found" -- a permanent answer to a
+        transient problem."""
+        primary = FakeStore(key="tg:111")
+        primary.messages[77] = FakeMessage(77, document=b"12345")
+        mirror = FlakyStore(key="dc:9", failures=1)
+        mirror.messages[43] = _message(43, TEXT)
+        group = _group(primary, mirror)
+        group.mark_primary_dead()
+        repo = StoreFDRepository(primary, mirror_group=group)
+        fr = TGFSDirectory.root_dir().create_file_ref("a.txt", 42)
+        fr.mirrors = {"dc:9": 43}
+
+        fd = await repo.get(fr, outage_wait_s=5.0)
+
+        assert fd.complete is True
+        assert fd.get_latest_version().part_sizes == [5]
+
+    @pytest.mark.asyncio
+    async def test_parts_lost_to_an_outage_are_retried_with_the_descriptor(self):
+        """The descriptor answered but the parts check ran into the outage:
+        the whole read starts over once the stores answer again."""
+        primary = FlakyOnReads(key="tg:111", fail_on_reads={1, 3})
+        _with_part(primary, 42)
+        group = _group(primary, FakeStore(key="dc:9"))
+        repo = StoreFDRepository(primary, mirror_group=group)
+        fr = TGFSDirectory.root_dir().create_file_ref("a.txt", 42)
+        # Read 1 is the descriptor (fails). The retried pass reads the
+        # descriptor (read 2, answers) and then the parts check (read 3,
+        # fails); the third pass answers end to end (reads 4 and 5).
+
+        fd = await repo.get(fr, outage_wait_s=5.0)
+
+        assert fd.complete is True
+        assert fd.get_latest_version().part_sizes == [5]
+        assert primary.read_count == 5

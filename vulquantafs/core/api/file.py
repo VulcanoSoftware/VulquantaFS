@@ -616,9 +616,14 @@ class FileApi:
             )
 
     async def desc(
-        self, fr: TGFSFileRef, include_all_versions: bool = False
+        self,
+        fr: TGFSFileRef,
+        include_all_versions: bool = False,
+        outage_wait_s: float = 0.0,
     ) -> TGFSFileDesc:
-        return await self._file_desc_api.get_file_desc(fr, include_all_versions)
+        return await self._file_desc_api.get_file_desc(
+            fr, include_all_versions, outage_wait_s=outage_wait_s
+        )
 
     def ensure_readable(self, fr: TGFSFileRef, fd: TGFSFileDesc) -> None:
         """Raise unless ``fd`` can serve a download of ``fr``.

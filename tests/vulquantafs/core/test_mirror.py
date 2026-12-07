@@ -610,7 +610,9 @@ class FakeFDRepo:
         self.fd = fd
         self.saved = []
 
-    async def get(self, fr, include_all_versions=False, validate=True):
+    async def get(
+        self, fr, include_all_versions=False, validate=True, outage_wait_s=0.0
+    ):
         return self.fd
 
     async def save(self, fd, fr=None):

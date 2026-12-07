@@ -2,6 +2,7 @@ import asyncio
 import inspect
 import json
 import logging
+import time
 from typing import Awaitable, Callable, Dict, List, Optional, Tuple
 
 from vulquantafs.backends.base import IStore
@@ -42,6 +43,21 @@ UNREACHABLE_PROBE_TIMEOUT_S = 3.0
 # that does not answer within this window is treated as unavailable,
 # exactly like one that raised, and the failover starts at once.
 PART_LOOKUP_TIMEOUT_S = 8.0
+
+# How long a download's descriptor read keeps asking while the stores are
+# merely unreachable. The field test that motivated this: one SOCKS proxy
+# serves every store, it went down for five minutes, and each SFTP open
+# was answered with a permanent failure within a second -- FileZilla
+# marked 31,735 queued downloads failed and never came back for them. A
+# client that is kept waiting past its own idle timeout disconnects and
+# re-queues the very same file (observed in the same log), so a download
+# that outwaits a transient outage survives it, while a fast failure
+# burns the queue. The budget only bounds a read whose client is already
+# gone: 60 s of waiting costs the abandoned task a handful of short
+# probes, not the transfer.
+FD_OUTAGE_READ_WAIT_S = 60.0
+FD_OUTAGE_READ_MIN_DELAY_S = 0.5
+FD_OUTAGE_READ_MAX_DELAY_S = 8.0
 
 
 def _bounded_read(
@@ -433,8 +449,18 @@ class StoreFDRepository(IFDRepository):
         return res, unavailable
 
     async def _validate_fv(
-        self, fd: TGFSFileDesc, include_all_versions: bool
+        self,
+        fd: TGFSFileDesc,
+        include_all_versions: bool,
+        outage: Optional[List[Exception]] = None,
     ) -> TGFSFileDesc:
+        """Check the versions against the stores that own them.
+
+        ``outage`` collects the transient store failures seen along the
+        way, so a caller retrying an unreadable descriptor can tell a
+        store outage (worth waiting out) from parts that are genuinely
+        gone (not worth a second ask).
+        """
         versions = fd.get_versions(exclude_invalid=True)
 
         # Files in the channel may be deleted manually, so we need to check if the messages for the versions exist.
@@ -481,6 +507,8 @@ class StoreFDRepository(IFDRepository):
             # Nothing was verified against the owner; the stat writer and
             # the backfill must not take this read as complete.
             fd.complete = False
+            if outage is not None:
+                outage.append(TechnicalError("the primary store is marked down"))
         try:
             file_messages = (
                 await _bounded_read(
@@ -514,6 +542,8 @@ class StoreFDRepository(IFDRepository):
             )
             if is_store_outage(ex):
                 self._mirror_group.mark_primary_dead()
+                if outage is not None:
+                    outage.append(ex)
             file_messages = [None] * len(asked_ids)
             fd.complete = False
 
@@ -737,6 +767,14 @@ class StoreFDRepository(IFDRepository):
                     f"Could not read FD mirror {mirror_mid} in store "
                     f"{store_key} for {fr.name}: {ex}"
                 )
+                # A mirror read that failed transiently must not turn the
+                # descriptor into "not found": with the primary skipped
+                # (the breaker took it away) the mirrors are the only
+                # places left to ask, and swallowing their outage here is
+                # how a proxy hiccup became a wave of permanent-looking
+                # missing files. A failed read is not a missing file.
+                if failure is None and is_store_outage(ex):
+                    failure = ex
                 continue
             if mirror_message and mirror_message.text:
                 logger.warning(
@@ -754,10 +792,12 @@ class StoreFDRepository(IFDRepository):
                 f"read from {self.key}"
             )
         if failure is not None:
+            # Chained so a caller can tell a store outage (transient) from
+            # a request that can never work (permanent).
             raise TechnicalError(
                 f"The file descriptor of {fr.name} could not be read: {failure}",
                 cause=str(failure) or type(failure).__name__,
-            )
+            ) from failure
         return None
 
     def _trust_recorded(self, fd: TGFSFileDesc) -> TGFSFileDesc:
@@ -782,29 +822,106 @@ class StoreFDRepository(IFDRepository):
         fr: TGFSFileRef,
         include_all_versions: bool = False,
         validate: bool = True,
+        outage_wait_s: float = 0.0,
     ) -> TGFSFileDesc:
+        """The descriptor of ``fr``, read past a transient store outage.
+
+        With ``outage_wait_s`` above zero, a read that failed because the
+        stores were unreachable is retried -- with a growing pause -- for
+        that long before it is reported unreadable. A caller serving a
+        client that is actively waiting for bytes should pass a budget:
+        a client kept waiting past its own idle timeout disconnects and
+        re-queues the same file, so the transfer survives the outage,
+        while a fast "unreadable" answer makes bulk clients mark every
+        queued file permanently failed. Without the budget (listings,
+        stats, API calls) the read answers as soon as every place that
+        could hold the descriptor has been asked once.
+        """
         # After a promotion the ref may still describe the former primary;
         # re-express it relative to this store before touching anything.
         fr.relocate(self.key)
         self._rehome_ref(fr)
+        deadline = time.monotonic() + outage_wait_s if outage_wait_s > 0 else None
+        delay = FD_OUTAGE_READ_MIN_DELAY_S
+        waited_for: Optional[Exception] = None
+        while True:
+            outage: List[Exception] = []
+            fd = await self._read_descriptor(fr, include_all_versions, validate, outage)
+            if not outage or self._readable_for_download(fr, fd):
+                return fd
+            if deadline is None:
+                # No budget: answer as soon as every place that could hold
+                # the descriptor was asked once, like this read always did.
+                logger.error(
+                    f"File descriptor (message_id: {fr.message_id}) for "
+                    f"{fr.name} could not be read: {outage[0]}"
+                )
+                return fd
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                if waited_for is not None:
+                    logger.error(
+                        f"File descriptor (message_id: {fr.message_id}) for "
+                        f"{fr.name} could not be read: the stores stayed "
+                        f"unreachable for {outage_wait_s:.0f}s "
+                        f"({waited_for})"
+                    )
+                return fd
+            if waited_for is None:
+                waited_for = outage[0]
+                logger.warning(
+                    f"The stores serving {fr.name} are unreachable "
+                    f"({outage[0]}); the descriptor read retries for up to "
+                    f"{outage_wait_s:.0f}s so a transient outage does not "
+                    f"fail the transfer"
+                )
+            await asyncio.sleep(min(delay, remaining))
+            delay = min(delay * 2, FD_OUTAGE_READ_MAX_DELAY_S)
+
+    @staticmethod
+    def _readable_for_download(fr: TGFSFileRef, fd: TGFSFileDesc) -> bool:
+        """Whether ``fd`` can serve a download, by the same rule the SFTP
+        open applies (``ensure_readable``): a version with content, a
+        pending one, or a genuinely empty file stays servable."""
+        fv = fd.get_latest_version()
+        if fv.message_ids or fv.pending:
+            return True
+        recorded = fr.stat.size if fr.stat is not None else 0
+        return fd.complete and recorded == 0
+
+    async def _read_descriptor(
+        self,
+        fr: TGFSFileRef,
+        include_all_versions: bool,
+        validate: bool,
+        outage: List[Exception],
+    ) -> TGFSFileDesc:
+        """One descriptor read; transient store failures are collected in
+        ``outage`` instead of deciding the answer, so the caller can retry
+        the whole read while the stores are merely unreachable."""
         try:
             text = await self._get_fd_text(fr)
         except TechnicalError as ex:
-            # A read that failed is not a file that is gone: report it as
-            # unreadable, so a listing still works and a download raises
-            # instead of handing the client an empty file.
-            logger.error(
-                f"File descriptor (message_id: {fr.message_id}) for {fr.name} "
-                f"could not be read: {ex}"
-            )
-            missing = TGFSFileDesc.empty(fr.name)
-            missing.complete = False
-            return missing
+            if not is_store_outage(ex):
+                # A read that failed is not a file that is gone: report it
+                # as unreadable, so a listing still works and a download
+                # raises instead of handing the client an empty file.
+                logger.error(
+                    f"File descriptor (message_id: {fr.message_id}) for "
+                    f"{fr.name} could not be read: {ex}"
+                )
+                missing = TGFSFileDesc.empty(fr.name)
+                missing.complete = False
+                return missing
+            outage.append(ex)
+            text = None
 
         if not text:
-            logging.error(
-                f"File descriptor (message_id: {fr.message_id}) for {fr.name} not found"
-            )
+            if not outage:
+                logging.error(
+                    f"File descriptor (message_id: {fr.message_id}) for "
+                    f"{fr.name} not found"
+                )
             missing = TGFSFileDesc.empty(fr.name)
             missing.complete = False
             return missing
@@ -815,4 +932,4 @@ class StoreFDRepository(IFDRepository):
         self._rehome_versions(fd)
         if not validate:
             return self._trust_recorded(fd)
-        return await self._validate_fv(fd, include_all_versions)
+        return await self._validate_fv(fd, include_all_versions, outage)

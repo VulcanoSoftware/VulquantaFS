@@ -96,9 +96,13 @@ class IFDRepository(metaclass=ABCMeta):
         fr: TGFSFileRef,
         include_all_versions: bool = False,
         validate: bool = True,
+        outage_wait_s: float = 0.0,
     ) -> TGFSFileDesc:
         """The descriptor of ``fr``. ``validate=False`` skips the check that
-        its content messages still exist and trusts the recorded sizes."""
+        its content messages still exist and trusts the recorded sizes.
+        ``outage_wait_s`` bounds how long a read that failed because the
+        stores were unreachable keeps retrying before it is reported
+        unreadable; callers serving a waiting client pass a budget."""
         pass
 
 

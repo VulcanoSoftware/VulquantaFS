@@ -67,8 +67,11 @@ class FileDescApi:
         fr: TGFSFileRef,
         include_all_versions: bool = False,
         validate: bool = True,
+        outage_wait_s: float = 0.0,
     ) -> TGFSFileDesc:
-        return await self.__fd_repo.get(fr, include_all_versions, validate)
+        return await self.__fd_repo.get(
+            fr, include_all_versions, validate, outage_wait_s
+        )
 
     async def content_length(self, fv: TGFSFileVersion) -> int:
         """The size of ``fv`` as a client receives it (the plaintext size
