@@ -32,6 +32,12 @@ the fact on the commits that shipped them.
   deploy whose carried-over state lacks the production content rebuilds
   that content from master first, so the production site never
 disappears.
+- The config generator's Docker command panel takes an optional memory
+  limit in megabytes. When set, it becomes `--memory <n>m` in the docker
+  run command and `mem_limit: <n>m` in the compose file, so the container
+  engine caps how much RAM VulquantaFS may use and stops the container
+  when it would exceed it -- on a small VM a runaway buffer then takes
+  down only the container instead of the whole box.
 - Every backend connection can be routed through a proxy of the
   operator's choice, configured per platform in the new top-level
   `network` block. `network.backends.telegram`, `...discord`,

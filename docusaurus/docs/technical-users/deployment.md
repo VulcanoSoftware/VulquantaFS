@@ -88,6 +88,11 @@ docker run -d \
   <namespace>/vulquantafs:latest
 ```
 
+To keep the server from taking the whole host down, cap its RAM with
+`--memory 512m` (`mem_limit: 512m` in compose). The config generator's
+command panel offers the same field: fill in a memory limit in MB and it
+appears in the generated commands.
+
 ---
 
 ## 2. Docker Compose Deployment

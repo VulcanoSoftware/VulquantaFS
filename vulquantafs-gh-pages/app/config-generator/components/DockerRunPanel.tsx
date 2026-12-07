@@ -78,6 +78,11 @@ export function DockerRunPanel({
   // Attached runs only: a detached container's output goes to the engine's
   // logs, so there is nothing to tee.
   const [logToFile, setLogToFile] = useState(false);
+  // Empty or zero means no cap; a positive number caps the RAM the
+  // container may use (--memory in the run command, mem_limit in compose).
+  const [memoryLimitMb, setMemoryLimitMb] = useState("");
+  const memoryLimit = Number.parseInt(memoryLimitMb, 10);
+  const memoryLimitValid = Number.isInteger(memoryLimit) && memoryLimit > 0;
   const [copied, setCopied] = useState(false);
 
   const engineName = engine === "podman" ? "Podman" : "Docker";
@@ -109,6 +114,7 @@ export function DockerRunPanel({
       ? ["--add-host=host.docker.internal:host-gateway"]
       : []),
     ...uniquePorts.map((p) => `-p ${p}:${p}`),
+    ...(memoryLimitValid ? [`--memory ${memoryLimit}m`] : []),
     ...envVars.map((name) => `-e ${name}`),
     `-v "${hostPath}:${dataDir}"`,
     `${selectedImage}:latest`,
@@ -125,6 +131,7 @@ export function DockerRunPanel({
     ...(asRoot ? ["    user: root"] : []),
     "    pull_policy: always",
     "    restart: unless-stopped",
+    ...(memoryLimitValid ? [`    mem_limit: ${memoryLimit}m`] : []),
     ...(uniquePorts.length > 0
       ? ["    ports:", ...uniquePorts.map((p) => `      - "${p}:${p}"`)]
       : []),
@@ -239,6 +246,21 @@ export function DockerRunPanel({
         width="100%"
         sx={{ mb: 1 }}
       />
+      <ConfigTextField
+        label="Memory limit (MB)"
+        value={memoryLimitMb}
+        onChange={(e) => setMemoryLimitMb(e.target.value.replace(/[^0-9]/g, ""))}
+        placeholder="unlimited"
+        width={220}
+        sx={{ mb: 1 }}
+      />
+      {memoryLimitValid && (
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+          The container is stopped as soon as it needs more than{" "}
+          {memoryLimit} MB of RAM; when it runs in the background{" "}
+          {engineName} restarts it.
+        </Typography>
+      )}
       {variant === "run" && (
         <FormControlLabel
           label={`Run in the background and restart with ${engineName}`}
