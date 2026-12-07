@@ -154,3 +154,94 @@ def test_active_watchdog_follows_start_and_stop() -> None:
         assert watchdog.active_watchdog() is None
 
     asyncio.run(scenario())
+
+
+# ---- Long stalls ---------------------------------------------------------
+#
+# A stall can outlast any timeout in the client, so the interesting question
+# is what the loop does during it, not only where it was when it resumed.
+# The sampler used to dump one stack per stall and then wait for a tick that
+# might be an hour away; a two-hour freeze left a single, misleading sample.
+
+
+def test_a_long_stall_is_sampled_more_than_once(caplog, mocker):
+    dog = EventLoopWatchdog(interval=1, dump_after=10)
+    dog._last_tick = 0
+    clock = mocker.Mock()
+    clock.monotonic.side_effect = [0, 20, 21, 22]
+    mocker.patch.object(watchdog, "time", clock)
+    mocker.patch.object(watchdog, "RESAMPLE_SECONDS", 2.0)
+    mocker.patch.object(
+        dog._sampler_stop, "wait", side_effect=[False, False, False, True]
+    )
+    mocker.patch.object(watchdog, "_thread_stack", return_value="socket.recv_into")
+
+    dog._sample()
+
+    dumps = [r for r in caplog.records if "sampled stack" in r.getMessage()]
+    assert len(dumps) == 2
+    assert "#1" in dumps[0].getMessage()
+    assert "#2" in dumps[1].getMessage()
+
+
+def test_the_sampling_of_a_stall_is_bounded(caplog, mocker):
+    dog = EventLoopWatchdog(interval=1, dump_after=10)
+    dog._last_tick = 0
+    clock = mocker.Mock()
+    clock.monotonic.side_effect = [0] + [20 + index for index in range(8)]
+    mocker.patch.object(watchdog, "time", clock)
+    mocker.patch.object(watchdog, "RESAMPLE_SECONDS", 1.0)
+    mocker.patch.object(watchdog, "MAX_DUMPS_PER_STALL", 3)
+    mocker.patch.object(dog._sampler_stop, "wait", side_effect=[False] * 8 + [True])
+    mocker.patch.object(watchdog, "_thread_stack", return_value="socket.recv_into")
+
+    dog._sample()
+
+    dumps = [r for r in caplog.records if "sampled stack" in r.getMessage()]
+    assert len(dumps) == 3
+    assert "stopped sampling this stall after 3 stacks" in caplog.text
+
+
+def test_a_stall_without_a_python_frame_says_so(caplog, mocker):
+    dog = EventLoopWatchdog(interval=1, dump_after=10)
+    dog._last_tick = 0
+    clock = mocker.Mock()
+    clock.monotonic.side_effect = [0, 20]
+    mocker.patch.object(watchdog, "time", clock)
+    mocker.patch.object(dog._sampler_stop, "wait", side_effect=[False, True])
+    mocker.patch.object(watchdog, "_thread_stack", return_value=None)
+
+    dog._sample()
+
+    assert "holds no Python frame" in caplog.text
+    assert "cannot be interrupted" in caplog.text
+
+
+def test_a_recovered_loop_resets_the_dump_budget(caplog, mocker):
+    dog = EventLoopWatchdog(interval=1, dump_after=10)
+    dog._last_tick = 0
+    clock = mocker.Mock()
+    # long stall, then a tick (loop healthy), then a second long stall
+    clock.monotonic.side_effect = [0, 20, 31, 60]
+    mocker.patch.object(watchdog, "time", clock)
+    # The loop's own ticks: stalled, caught up, stalled again.
+    ticks = mocker.patch.object(
+        EventLoopWatchdog,
+        "_last_tick",
+        new_callable=mocker.PropertyMock,
+        create=True,
+    )
+    ticks.side_effect = [0, 35, 50]
+    mocker.patch.object(watchdog, "RESAMPLE_SECONDS", 1.0)
+    mocker.patch.object(watchdog, "MAX_DUMPS_PER_STALL", 1)
+    mocker.patch.object(
+        dog._sampler_stop, "wait", side_effect=[False, False, False, True]
+    )
+    mocker.patch.object(watchdog, "_thread_stack", return_value="socket.recv_into")
+
+    dog._sample()
+
+    dumps = [r for r in caplog.records if "sampled stack" in r.getMessage()]
+    # One stack for the first stall, one for the second: the budget is per
+    # stall, not per process.
+    assert len(dumps) == 2
