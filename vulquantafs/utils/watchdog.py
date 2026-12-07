@@ -24,6 +24,13 @@ WARN_LAG_SECONDS = 5.0
 DUMP_LAG_SECONDS = 10.0
 STACK_FRAME_LIMIT = 15
 
+# A stall can last hours: the process may be suspended with the container, or
+# swapping so hard that a tick takes minutes. One stack per stall threw away
+# every chance to see what the loop was doing during it, so the sampler keeps
+# sampling at a slow, bounded rate.
+RESAMPLE_SECONDS = 30.0
+MAX_DUMPS_PER_STALL = 20
+
 # How many completed freezes are kept for the stall-tolerant bounds. A
 # bound only ever asks about the last few seconds, so a short history
 # is plenty and it cannot grow without end on a long-running process.
@@ -134,31 +141,61 @@ class EventLoopWatchdog:
                 logger.warning("The event loop did not run for %.1f seconds", frozen)
 
     def _sample(self) -> None:
-        while True:
-            deadline = time.monotonic() + self._interval
-            if self._sampler_stop.wait(self._interval):
-                return
+        dumps = 0
+        since_dump = 0.0
+        gave_up = False
+        previous = time.monotonic()
+        while not self._sampler_stop.wait(self._interval):
             now = time.monotonic()
-            late_by = now - deadline
-            stalled_for = now - self._last_tick
+            late_by = now - previous - self._interval
+            previous = now
             if late_by >= self._dump_after:
                 logger.warning(
                     "The watchdog sampler itself ran %.1f seconds late; "
                     "a stack sampled at recovery may not identify the blocker",
                     late_by,
                 )
+            stalled_for = now - self._last_tick
+            if stalled_for < self._interval:
+                # The loop is back. The next stall gets its own budget, so a
+                # server that freezes repeatedly is not silenced by the first.
+                dumps = 0
+                since_dump = 0.0
+                gave_up = False
+                continue
             if stalled_for < self._dump_after:
                 continue
+            since_dump += self._interval
+            if dumps and since_dump < RESAMPLE_SECONDS:
+                continue
+            since_dump = 0.0
+            if dumps >= MAX_DUMPS_PER_STALL:
+                if not gave_up:
+                    gave_up = True
+                    logger.warning(
+                        "The event loop has not run for %.1f seconds; stopped "
+                        "sampling this stall after %d stacks",
+                        stalled_for,
+                        dumps,
+                    )
+                continue
+            dumps += 1
             stack = _thread_stack(self._loop_thread)
-            if stack is not None:
+            if stack is None:
+                # No Python frame means the loop sits in a call the
+                # interpreter cannot interrupt, which is exactly the case a
+                # stack dump would otherwise misreport as "no evidence".
+                logger.warning(
+                    "The event-loop thread has not run for %.1f seconds and "
+                    "holds no Python frame; it is inside a call that cannot "
+                    "be interrupted",
+                    stalled_for,
+                )
+            else:
                 logger.warning(
                     "The event-loop thread has not run for %.1f seconds; "
-                    "sampled stack:\n%s",
+                    "sampled stack (#%d):\n%s",
                     stalled_for,
+                    dumps,
                     stack,
                 )
-            # One dump per stall: wait for the loop to tick again (or
-            # the shutdown) before the sampler may look at it next.
-            while time.monotonic() - self._last_tick >= self._interval:
-                if self._sampler_stop.wait(self._interval):
-                    return

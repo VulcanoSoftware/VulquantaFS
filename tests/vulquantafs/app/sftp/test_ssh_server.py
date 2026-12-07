@@ -5,6 +5,7 @@ import pytest
 from vulquantafs.app.sftp.server import (
     MAX_SESSIONS,
     USER_INFO_KEY,
+    RefusingSSHServer,
     SessionGate,
     TGFSSSHServer,
     make_server_factory,
@@ -26,6 +27,13 @@ def build_server(mocker, config):
     conn.get_extra_info = mocker.Mock(return_value=("10.0.0.1", 1234))
     server.connection_made(conn)
     return server, conn
+
+
+def build_gate(server):
+    """The gate a factory shares with every server it builds."""
+    assert isinstance(server, TGFSSSHServer)
+    assert server._gate is not None
+    return server._gate
 
 
 def remembered_user(conn):
@@ -252,21 +260,178 @@ class TestSessionGate:
     def test_the_factory_shares_one_gate_between_sessions(self, mocker):
         factory = make_server_factory(build_config(mocker))
 
-        first = factory()
-        second = factory()
+        first, second = factory(), factory()
 
+        assert isinstance(first, TGFSSSHServer)
+        assert isinstance(second, TGFSSSHServer)
         assert first._gate is second._gate
         assert first._gate is not None
         assert first._gate.active == 2
 
     def test_the_factory_refuses_beyond_the_cap(self, mocker):
         factory = make_server_factory(build_config(mocker))
-        gate = factory()._gate
-        assert gate is not None
+        gate = build_gate(factory())
         for _ in range(MAX_SESSIONS - 1):
             factory()
 
-        with pytest.raises(ConnectionRefusedError):
+        server = factory()
+
+        assert isinstance(server, RefusingSSHServer)
+        # A refusal costs no slot: the cap still counts live sessions only.
+        assert gate.active == MAX_SESSIONS
+
+
+class TestRefusingServer:
+    """A refusal has to close the connection, not raise into asyncssh.
+
+    ``asyncssh`` builds the server object inside ``connection_made``, so an
+    exception there is reported as an unhandled callback error and the
+    transport is left open. That is what a stall left behind: thirty-six
+    half-open connections that the clients waited out.
+    """
+
+    def test_connection_made_disconnects_with_a_reason(self, mocker):
+        server = RefusingSSHServer("At most 32 SFTP sessions may run at once")
+        conn = mocker.Mock()
+
+        server.connection_made(conn)
+
+        conn.disconnect.assert_called_once()
+        code, reason = conn.disconnect.call_args.args
+        assert code == 12  # SSH_DISCONNECT_TOO_MANY_CONNECTIONS
+        assert "At most 32 SFTP sessions" in reason
+
+    def test_a_refusal_is_logged_at_warning(self, mocker, caplog):
+        server = RefusingSSHServer("at the cap")
+
+        with caplog.at_level(logging.WARNING):
+            server.connection_made(mocker.Mock())
+
+        assert "Refused SFTP connection: at the cap" in caplog.text
+
+    def test_a_refusal_offers_no_authentication(self):
+        server = RefusingSSHServer("at the cap")
+
+        assert server.begin_auth("admin") is False
+
+    def test_a_refusal_keeps_no_reference_to_the_connection(self, mocker):
+        server = RefusingSSHServer("at the cap")
+        conn = mocker.Mock()
+        server.connection_made(conn)
+
+        server.connection_lost(None)
+
+        assert server._conn is None
+
+    def test_a_refusal_never_raises_out_of_the_factory(self, mocker):
+        factory = make_server_factory(build_config(mocker))
+        gate = build_gate(factory())
+        for _ in range(MAX_SESSIONS - 1):
             factory()
 
+        server = factory()
+
+        # The factory must hand asyncssh a server, not an exception.
+        assert isinstance(server, RefusingSSHServer)
         assert gate.active == MAX_SESSIONS
+
+
+class TestSessionKeepalive:
+    """A session whose client vanished must give its slot back.
+
+    A frozen process misses the client's own timeout; the client then sends
+    nothing more, no FIN arrives, and the session kept counting against
+    ``MAX_SESSIONS`` forever. The FileZilla test ended with 32 such
+    sessions, so every retry was refused by a server that looked full.
+    """
+
+    def test_connection_made_arms_the_keepalive(self, mocker):
+        server = TGFSSSHServer(build_config(mocker))
+        conn = mocker.Mock()
+
+        server.connection_made(conn)
+
+        conn.set_keepalive.assert_called_once()
+        interval, count_max = conn.set_keepalive.call_args.args
+        assert interval == 30.0
+        assert count_max == 4
+
+    def test_a_session_releases_its_slot_when_it_goes_away(self):
+        import asyncio
+
+        import asyncssh
+
+        async def scenario():
+            config = build_config_for_real_session()
+            factory = make_server_factory(config)
+            acceptor = await asyncssh.listen(
+                host="127.0.0.1",
+                port=0,
+                server_factory=factory,
+                server_host_keys=[asyncssh.generate_private_key("ssh-ed25519")],
+                encoding=None,
+            )
+            try:
+                conn = await asyncssh.connect(
+                    "127.0.0.1",
+                    port=acceptor.get_port(),
+                    known_hosts=None,
+                    username="anonymous",
+                )
+                gate = build_gate(factory())  # a second session's view
+
+                assert gate.active == 2
+                conn.close()
+                await conn.wait_closed()
+                await asyncio.sleep(0.5)
+                assert gate.active == 1
+            finally:
+                acceptor.close()
+                await acceptor.wait_closed()
+
+        asyncio.run(scenario())
+
+
+def build_config_for_real_session():
+    """A config object for a server that needs nothing but its user list."""
+    import types
+
+    return types.SimpleNamespace(
+        vulquantafs=types.SimpleNamespace(users={}),
+    )
+
+
+def test_a_refused_session_is_closed_for_the_client():
+    """End to end: FileZilla must see the refusal, not a silent socket."""
+    import asyncio
+
+    import asyncssh
+
+    async def scenario():
+        acceptor = await asyncssh.listen(
+            host="127.0.0.1",
+            port=0,
+            server_factory=lambda: RefusingSSHServer(
+                "At most 32 SFTP sessions may run at once; the server is at "
+                "its cap, retry when the others finish"
+            ),
+            server_host_keys=[asyncssh.generate_private_key("ssh-ed25519")],
+            encoding=None,
+        )
+        try:
+            with pytest.raises((asyncssh.Error, OSError)):
+                await asyncio.wait_for(
+                    asyncssh.connect(
+                        "127.0.0.1",
+                        port=acceptor.get_port(),
+                        known_hosts=None,
+                        username="admin",
+                        password="secret",
+                    ),
+                    timeout=5,
+                )
+        finally:
+            acceptor.close()
+            await acceptor.wait_closed()
+
+    asyncio.run(scenario())

@@ -132,6 +132,14 @@ the fact on the commits that shipped them.
 
 ### Changed
 
+- The watchdog samples a long stall repeatedly instead of once. A freeze
+  can outlast every client timeout -- the FileZilla test logged one of
+  nearly two hours during which the server wrote nothing at all -- and the
+  single stack dump it produced showed only where the loop was when it
+  resumed. The sampler now takes a stack every 30 seconds during a stall,
+  up to 20 per stall, and says so when the event-loop thread holds no
+  Python frame at all, which is the difference between a blocking call in
+  the interpreter and a process that was not scheduled.
 - Branches start with `preview/`. Every branch except `master` carries the
   prefix, which marks it as a candidate -- reviewed, built and deployed as a
   preview, never released as-is -- while `master` keeps carrying releases. The
@@ -142,6 +150,32 @@ the fact on the commits that shipped them.
 
 ### Fixed
 
+- A refused SFTP session is turned away instead of raising inside
+  asyncssh's factory. The 33rd simultaneous connection used to raise
+  `ConnectionRefusedError` from `connection_made`, which asyncssh reports
+  as an unhandled callback error and which left the transport open: the
+  client waited out its own timeout on a connection nobody would ever
+  answer, and the socket stayed allocated. The server now answers with an
+  SSH disconnect that carries the reason ("at most 32 SFTP sessions may
+  run at once, retry when the others finish") and closes the transport, so
+  a refused upload fails fast and FileZilla retries it instead of hanging.
+- An SSH session that goes silent no longer holds its slot forever. When
+  the process is frozen -- suspended with its container, or swapping --
+  the client gives up after its own timeout and sends nothing more, so the
+  kernel never reports the socket as closed and the session kept counting
+  against the cap. After one such freeze the server sat at its cap with 32
+  dead sessions and refused every new connection, including the retries
+  from the client that had just lost them. Every session now sets an SSH
+  keepalive (30 s interval, 4 missed replies), so a dead peer is noticed
+  and its slot comes back.
+- The log queue is bounded, so a console that stops draining can no longer
+  cost memory. The writer thread already kept a slow stdout off the event
+  loop, but the queue it fed was unbounded: a stalled console during a
+  ten-thousand-file upload buffered every record of it, which on a small
+  host means swapping instead of serving. The buffer now holds 20 000
+  records and drops what does not fit; the next record that does fit
+  reports how many lines went missing, so the loss is visible rather than
+  silent.
 - A stalled surface no longer surfaces as a burst of unrelated
   timeouts. Bounds that measured wall-clock time -- the general Telegram
   RPC bound, the mirror descriptor confirm, the file-descriptor read

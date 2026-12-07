@@ -21,6 +21,7 @@ from asyncssh.constants import (
     ACE4_APPEND_DATA,
     ACE4_READ_DATA,
     ACE4_WRITE_DATA,
+    DISC_TOO_MANY_CONNECTIONS,
     FXF_ACCESS_DISPOSITION,
     FXF_APPEND,
     FXF_APPEND_DATA,
@@ -112,6 +113,15 @@ def translate_errors(
 # refused immediately; the ones already up keep working.
 MAX_SESSIONS = 32
 
+# How long a silent session may hold its slot. A client that disappears --
+# a laptop lid closing, a frozen host, a crashed FileZilla -- sends nothing,
+# so the kernel never reports the socket as closed and the session sits in
+# the gate forever. After a stall every slot was held by a session whose
+# client had long given up, so the server refused all comers while the
+# uploads it was refusing came from the same client.
+KEEPALIVE_INTERVAL = 30.0
+KEEPALIVE_COUNT_MAX = 4
+
 
 class SessionGate:
     """Counts the live SSH sessions and refuses the ones beyond the cap.
@@ -140,6 +150,39 @@ class SessionGate:
         self._active = max(0, self._active - 1)
 
 
+class RefusingSSHServer(asyncssh.SSHServer):
+    """Turns away a connection beyond the cap without breaking the handshake.
+
+    ``asyncssh`` calls the server factory from ``connection_made``. Raising
+    there does not refuse the connection: the protocol logs "Exception in
+    callback SSHConnection.connection_made()", the transport is never
+    closed, and the client sits in its own timeout while the socket and
+    its buffers stay allocated. After a stall the refusals alone were
+    enough to keep a host busy.
+
+    Closing in ``connection_made`` tells the client what happened (a
+    disconnect message with a reason) and always tears the transport down.
+    The refusal takes no slot in the gate, so the cap keeps meaning what
+    it says.
+    """
+
+    def __init__(self, reason: str):
+        self._reason = reason
+        self._conn: Optional[asyncssh.SSHServerConnection] = None
+
+    def connection_made(self, conn: asyncssh.SSHServerConnection) -> None:
+        self._conn = conn
+        logging.getLogger(__name__).warning("Refused SFTP connection: %s", self._reason)
+        conn.disconnect(DISC_TOO_MANY_CONNECTIONS, self._reason)
+
+    def begin_auth(self, username: str) -> bool:
+        # No authentication is offered; the connection is already closing.
+        return False
+
+    def connection_lost(self, exc: Optional[Exception]) -> None:
+        self._conn = None
+
+
 class TGFSSSHServer(asyncssh.SSHServer):
     """Authenticates SSH connections against the very same users as WebDAV.
 
@@ -158,6 +201,10 @@ class TGFSSSHServer(asyncssh.SSHServer):
 
     def connection_made(self, conn: asyncssh.SSHServerConnection) -> None:
         self._conn = conn
+        # Probe the session so a dead client is noticed and its slot comes
+        # back. Without this a half-open connection counted against the cap
+        # until the TCP stack gave up, which for a silent peer is never.
+        conn.set_keepalive(KEEPALIVE_INTERVAL, KEEPALIVE_COUNT_MAX)
 
     def connection_lost(self, exc: Optional[Exception]) -> None:
         self._release_gate()
@@ -805,13 +852,18 @@ def make_sftp_factory(
     return factory
 
 
-def make_server_factory(config: Config) -> Callable[[], TGFSSSHServer]:
+def make_server_factory(config: Config) -> Callable[[], asyncssh.SSHServer]:
     gate = SessionGate()
 
-    def factory() -> TGFSSSHServer:
+    def factory() -> asyncssh.SSHServer:
         # Counting happens here, not in connection_made: the slot must be
         # taken before the handshake starts, which is the expensive part.
-        gate.enter()
+        # A refusal returns a server that closes the connection itself;
+        # raising here would leave asyncssh holding an open transport.
+        try:
+            gate.enter()
+        except ConnectionRefusedError as ex:
+            return RefusingSSHServer(str(ex))
         return TGFSSSHServer(config, gate)
 
     return factory
@@ -819,6 +871,7 @@ def make_server_factory(config: Config) -> Callable[[], TGFSSSHServer]:
 
 __all__ = [
     "MAX_SESSIONS",
+    "RefusingSSHServer",
     "TGFSSFTPServer",
     "TGFSSSHServer",
     "SessionGate",
