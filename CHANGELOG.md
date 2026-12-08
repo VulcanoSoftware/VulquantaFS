@@ -275,6 +275,25 @@ the fact on the commits that shipped them.
   the bots do not hammer Telegram's auth endpoint together. A bot that
   still cannot log in is excluded from startup as before; only a
   permanent error (broken session, bad credentials) aborts the boot.
+- A tunnel that cannot reach a platform for a moment no longer aborts the
+  boot, and a boot that does fail says why in one line instead of dumping
+  an `ExceptionGroup`. During a test run the WARP tunnel dropped for about
+  thirty seconds: the public-ip probes timed out, then all ten Discord bots
+  failed to log in with `aiohttp_socks.ProxyError: Host unreachable` and
+  the container exited. The SOCKS5 reply arrives as a `ProxyError`, which
+  is neither an `OSError` nor a `TimeoutError`, so the Discord login's own
+  retry loop read "the exit node cannot reach Discord right now" as
+  permanent and gave up on the first attempt; Telegram's login classifier
+  had the same gap. Both now treat a proxy reply as transient through
+  `vulquantafs.utils.proxy.is_transient_proxy_failure`, the same
+  classification for both socks libraries, while a reply the proxy itself
+  rules out -- connection not allowed by ruleset, command or address type
+  not supported -- stays permanent, as does an invalid proxy url. The
+  login's existing five attempts with backoff ride out a hiccup of that
+  length. When the boot does fail, `main.run` now unwraps the task group,
+  logs `VulquantaFS could not start: <error>` for each real reason and
+  exits non-zero; a Ctrl+C that arrives inside the group still ends with
+  the usual goodbye.
 - An SFTP close no longer waits for the reference commit indefinitely. A
   GitHub read timeout plus the write thread's inline retries held the
   shared commit batch for over 27 s during the second bulk retest

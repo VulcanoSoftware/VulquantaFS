@@ -57,7 +57,7 @@ from vulquantafs.reqres import (
 from vulquantafs.utils.chunk_cache import chunk_cache
 from vulquantafs.utils.message_cache import channel_cache
 from vulquantafs.utils.others import exclude_none
-from vulquantafs.utils.proxy import telethon_proxy
+from vulquantafs.utils.proxy import is_transient_proxy_failure, telethon_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -629,6 +629,10 @@ class Session:
 
 
 def _is_transient_telegram_login_error(ex: BaseException) -> bool:
+    # The tunnel is up but its exit node cannot reach Telegram right now;
+    # the same proxy reply that is transient everywhere else.
+    if is_transient_proxy_failure(ex):
+        return True
     if isinstance(
         ex,
         (

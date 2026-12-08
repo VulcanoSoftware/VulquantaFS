@@ -622,6 +622,17 @@ class TestTransientClassification:
         assert is_transient(ConnectionError())
         assert not is_transient(ValueError())
 
+    def test_a_proxy_reply_is_transient_unless_the_proxy_rules_it_out(self):
+        from aiohttp_socks import ProxyError
+
+        from vulquantafs.backends.discord.client import is_transient
+
+        assert is_transient(ProxyError("Host unreachable", error_code=4))
+        assert is_transient(ProxyError("read timeout"))
+        assert not is_transient(
+            ProxyError("Connection not allowed by ruleset", error_code=2)
+        )
+
 
 class TestEndToEnd:
     """The store under the real repositories: a Discord-only file system."""

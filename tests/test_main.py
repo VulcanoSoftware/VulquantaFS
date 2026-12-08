@@ -21,6 +21,7 @@ from main import (
 )
 from vulquantafs.config import Config
 from vulquantafs.core.replication import ReplicationQueue
+from vulquantafs.errors import TechnicalError
 
 CONFIG: Dict[str, Any] = {
     "backends": {
@@ -543,3 +544,54 @@ class TestLoggedServer:
             beat.stop()
 
         assert caplog.text.count("Still shutting down...") >= 2
+
+
+class TestStartupFailure:
+    """A boot that cannot finish says why, instead of dumping the wrapper.
+
+    The start-up work runs in task groups, so the reason it failed arrives
+    as an ``ExceptionGroup`` whose traceback shows ``main.py:61 async with
+    asyncio.TaskGroup()`` rather than the backend that could not log in.
+    """
+
+    def test_the_reasons_are_unwrapped_from_nested_groups(self):
+        inner = ExceptionGroup("login", [TechnicalError("Discord login failed")])
+        outer = BaseExceptionGroup("boot", [inner, ValueError("bad config")])
+
+        failures = main_module._failures_in(outer)
+
+        assert [type(failure) for failure in failures] == [
+            TechnicalError,
+            ValueError,
+        ]
+
+    def test_a_plain_error_is_its_own_reason(self):
+        error = ValueError("bad config")
+        assert main_module._failures_in(error) == [error]
+
+    def test_run_reports_the_failure_and_exits_non_zero(self, mocker, caplog):
+        mocker.patch(
+            "main.asyncio.run",
+            side_effect=BaseExceptionGroup(
+                "boot",
+                [TechnicalError("Discord login failed after 5 attempts")],
+            ),
+        )
+
+        with caplog.at_level(logging.ERROR), pytest.raises(SystemExit) as raised:
+            run()
+
+        assert raised.value.code == 1
+        assert "VulquantaFS could not start" in caplog.text
+        assert "Discord login failed after 5 attempts" in caplog.text
+
+    def test_a_cancelled_boot_still_says_goodbye(self, mocker, caplog):
+        mocker.patch(
+            "main.asyncio.run",
+            side_effect=BaseExceptionGroup("boot", [KeyboardInterrupt()]),
+        )
+
+        with caplog.at_level(logging.INFO):
+            run()
+
+        assert "VulquantaFS stopped. Goodbye!" in caplog.text

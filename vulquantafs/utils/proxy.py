@@ -162,6 +162,38 @@ def urllib3_proxy_manager(
     return urllib3.ProxyManager(proxy.url)
 
 
+# SOCKS5 replies that no retry can fix: the proxy's own rules forbid the
+# target (0x02), it does not implement the command (0x07) or it cannot
+# address that kind of host (0x08). Every other reply -- 0x01 general
+# failure, 0x03 network unreachable, 0x04 host unreachable, 0x05
+# connection refused, 0x06 TTL expired -- is the exit node failing to
+# reach the target right now, which the next attempt usually finds fixed.
+PERMANENT_SOCKS_REPLIES = frozenset({0x02, 0x07, 0x08})
+
+
+def is_transient_proxy_failure(ex: BaseException) -> bool:
+    """Whether a proxy failure may clear on the next attempt.
+
+    A tunnel that is up but cannot reach the target answers a SOCKS5
+    reply, and both ``python_socks`` (Telethon) and ``aiohttp_socks``
+    (Discord and the metadata backends) turn that reply into a
+    ``ProxyError`` that is not an ``OSError``. Callers that retry on
+    ``ConnectionError`` and ``TimeoutError`` therefore treated "the exit
+    node cannot reach Discord right now" as permanent: during a WARP
+    hiccup ten Discord bots failed with "Host unreachable" and the boot
+    was abandoned instead of retried. Only a reply the proxy itself rules
+    out stays permanent.
+
+    ``ProxyConnectionError`` and ``ProxyTimeoutError`` need no entry
+    here: they are an ``OSError`` and a ``TimeoutError``, which the
+    callers already retry.
+    """
+    if "ProxyError" not in {cls.__name__ for cls in type(ex).__mro__}:
+        return False
+    code = getattr(ex, "error_code", None)
+    return code is None or code not in PERMANENT_SOCKS_REPLIES
+
+
 def _on_loopback(host: str) -> bool:
     if host.lower() == "localhost":
         return True
