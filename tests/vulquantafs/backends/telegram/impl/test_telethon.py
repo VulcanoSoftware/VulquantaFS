@@ -1465,6 +1465,17 @@ class TestLoginAsBots:
         for other in permanent:
             assert not _is_transient_telegram_login_error(other)
 
+    def test_a_socks_proxy_error_is_transient_unless_it_forbids_the_connection(self):
+        from python_socks import ProxyConnectionError, ProxyError
+
+        assert _is_transient_telegram_login_error(ProxyError("Host unreachable", 4))
+        assert _is_transient_telegram_login_error(ProxyError("TTL expired", 6))
+        assert _is_transient_telegram_login_error(ProxyError("no code"))
+        for code in (0x02, 0x07, 0x08):
+            assert not _is_transient_telegram_login_error(ProxyError("no", code))
+        # Not a SOCKS reply: handled as the OSError it is by the callers.
+        assert not _is_transient_telegram_login_error(ProxyConnectionError("down"))
+
     async def test_telegram_internal_errors_are_retried(
         self, mock_config_single_token, mocker, caplog
     ):

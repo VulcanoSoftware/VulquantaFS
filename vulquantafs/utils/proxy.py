@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 import aiohttp
 import requests
 from aiohttp_socks import ProxyConnector, ProxyType
+from python_socks import ProxyError as SocksProxyError
 from python_socks import ProxyType as TunnelType
 from python_socks.async_.asyncio.v2 import Proxy as Tunnel
 
@@ -24,6 +25,25 @@ from vulquantafs.config import Config, MetadataType, ProxyConfig
 from vulquantafs.utils.redact import redact_text
 
 logger = logging.getLogger(__name__)
+
+# SOCKS5 replies that retrying cannot change: 0x02 the ruleset forbids the
+# connection, 0x07 command not supported, 0x08 address type not supported.
+# Every other reply (host or network unreachable, refused, TTL expired, a
+# general failure) can pass, and so can a proxy that is not up yet.
+PERMANENT_SOCKS_CODES = frozenset({0x02, 0x07, 0x08})
+
+
+def is_transient_proxy_error(ex: BaseException) -> bool:
+    """Whether ``ex`` is a SOCKS proxy failure that a retry may get past.
+
+    ``False`` also for errors that are not the proxy's at all.
+    """
+    if isinstance(ex, SocksProxyError):
+        return ex.error_code not in PERMANENT_SOCKS_CODES
+    # python_socks' ProxyConnectionError / ProxyTimeoutError are OSError and
+    # TimeoutError, which the callers already treat as transient.
+    return False
+
 
 VERIFY_TIMEOUT_SECONDS = 10.0
 

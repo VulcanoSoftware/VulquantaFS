@@ -14,6 +14,7 @@ from typing import (
     TypeVar,
 )
 
+from python_socks import ProxyError
 from telethon import TelegramClient
 from telethon import errors as tle
 from telethon import functions as tlf
@@ -61,7 +62,7 @@ from vulquantafs.utils.chunk_cache import chunk_cache
 from vulquantafs.utils.lifecycle import interruptible_prompt
 from vulquantafs.utils.message_cache import channel_cache
 from vulquantafs.utils.others import exclude_none
-from vulquantafs.utils.proxy import telethon_proxy
+from vulquantafs.utils.proxy import is_transient_proxy_error, telethon_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -618,6 +619,8 @@ class Session:
 
 
 def _is_transient_telegram_login_error(ex: BaseException) -> bool:
+    if isinstance(ex, ProxyError):
+        return is_transient_proxy_error(ex)
     if isinstance(
         ex,
         (

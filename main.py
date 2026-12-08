@@ -246,6 +246,22 @@ async def run_server(
     await server.serve()
 
 
+def _causes_of(group: BaseExceptionGroup) -> List[BaseException]:
+    """The exceptions at the leaves of a (nested) exception group."""
+    causes: List[BaseException] = []
+    for member in group.exceptions:
+        if isinstance(member, BaseExceptionGroup):
+            causes.extend(_causes_of(member))
+        else:
+            causes.append(member)
+    return causes
+
+
+def describe_cause(cause: BaseException) -> str:
+    text = str(cause)
+    return f"{type(cause).__name__}: {text}" if text else type(cause).__name__
+
+
 async def main(shutdown: Optional[Shutdown] = None):
     logger = logging.getLogger(__name__)
     shutdown = shutdown or Shutdown()
@@ -321,6 +337,15 @@ async def main(shutdown: Optional[Shutdown] = None):
             raise
         if task := asyncio.current_task():
             task.uncancel()
+    except BaseExceptionGroup as group:
+        exit_code = 1
+        causes = _causes_of(group)
+        if not all(isinstance(cause, Exception) for cause in causes):
+            raise
+        for cause in causes:
+            logger.error("VulquantaFS could not start: %s", describe_cause(cause))
+        # Not the group: its traceback names the task group, not the cause.
+        raise SystemExit(1) from None
     except BaseException:
         exit_code = 1
         raise

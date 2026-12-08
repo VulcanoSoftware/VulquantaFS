@@ -3,6 +3,7 @@ import sys
 from typing import Any, Dict
 
 import pytest
+from python_socks import ProxyError
 
 from main import (
     create_clients,
@@ -237,6 +238,33 @@ class TestMain:
         )
         mock_server_class.assert_called_once_with(config=mock_config)
         mock_server.serve.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_start_logs_each_cause_and_exits_with_1(
+        self, mocker, caplog
+    ):
+        config = Config.from_dict(CONFIG)
+        mocker.patch("main.get_config", return_value=config)
+        mocker.patch("main.log_startup_report")
+
+        async def failing_logins(*args, **kwargs):
+            raise ExceptionGroup(
+                "unhandled errors in a TaskGroup",
+                [
+                    ProxyError("Host unreachable", 4),
+                    ExceptionGroup("inner", [ValueError("bad token")]),
+                ],
+            )
+
+        mocker.patch("main.create_store_factory", side_effect=failing_logins)
+
+        with pytest.raises(SystemExit) as exit_info:
+            await main()
+
+        assert exit_info.value.code == 1
+        messages = [r.getMessage() for r in caplog.records]
+        assert "VulquantaFS could not start: ProxyError: Host unreachable" in messages
+        assert "VulquantaFS could not start: ValueError: bad token" in messages
 
     @pytest.mark.asyncio
     async def test_main(self, mocker):

@@ -27,6 +27,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Sequence
 import aiohttp
 import discord
 from discord.utils import snowflake_time
+from python_socks import ProxyError
 
 from vulquantafs.config import ProxyConfig
 from vulquantafs.errors import MessageNotFound, TechnicalError
@@ -36,6 +37,7 @@ from vulquantafs.utils.proxy import (
     aiohttp_connector,
     aiohttp_request_proxy,
     discord_client_options,
+    is_transient_proxy_error,
 )
 
 logger = logging.getLogger(__name__)
@@ -83,6 +85,10 @@ def is_transient(ex: Exception) -> bool:
     """
     if isinstance(ex, discord.RateLimited):
         return True
+    if isinstance(ex, ProxyError):
+        # The SOCKS proxy refused or could not reach Discord ("Host
+        # unreachable"): usually a moment, unless it forbids the connection.
+        return is_transient_proxy_error(ex)
     status: Any = getattr(ex, "status", None)
     if status is not None:
         if status == 429 or 500 <= status < 600:

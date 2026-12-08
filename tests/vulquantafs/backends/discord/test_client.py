@@ -392,3 +392,40 @@ class TestLogin:
         with pytest.raises(discord.LoginFailure):
             await login_as_bot("token")
         failing.close.assert_awaited_once()
+
+
+class TestProxyErrorsAtLogin:
+    def test_socks_failures_are_transient_except_the_permanent_codes(self):
+        from python_socks import ProxyError
+
+        from vulquantafs.backends.discord.client import is_transient
+
+        assert is_transient(ProxyError("Host unreachable", 4))
+        assert is_transient(ProxyError("Connection refused", 5))
+        for code in (0x02, 0x07, 0x08):
+            assert not is_transient(ProxyError("refused", code))
+
+    async def test_a_login_retries_through_a_socks_error(self, mocker):
+        from python_socks import ProxyError
+
+        from vulquantafs.backends.discord import client as dc
+
+        calls = []
+
+        class Bot:
+            async def login(self, token):
+                calls.append(token)
+                if len(calls) == 1:
+                    raise ProxyError("Host unreachable", 4)
+
+            async def close(self):
+                pass
+
+        mocker.patch.object(dc, "_new_bot", lambda proxy=None: Bot())
+        mocker.patch.object(dc, "_connect", mocker.AsyncMock())
+        sleep = mocker.patch.object(dc.asyncio, "sleep", mocker.AsyncMock())
+
+        bot = await dc.login_as_bot("t", max_attempts=3, retry_interval=1)
+
+        assert isinstance(bot, Bot) and len(calls) == 2
+        sleep.assert_awaited_once()
