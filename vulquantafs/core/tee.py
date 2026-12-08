@@ -21,12 +21,7 @@ The pieces:
   stream's own EOF when it is not, never by ``close``: the Telegram
   uploader closes the message after every part.
 * :class:`TeeUpload` coordinates the producer and store tasks, then
-  returns each store's outcome. A primary that stops consuming its branch
-  or never confirms its upload is cut off instead of holding the upload
-  hostage: once the mirrors can carry the stream (or the primary has
-  ignored its branch for a while), a wall-clock backstop detaches the
-  primary's branch and cancels its upload, and the write fails over to a
-  complete mirror copy.
+  returns each store's outcome.
 
 Encryption sits above the repository, so the branches carry exactly
 what the primary receives: ciphertext when encryption is on.
@@ -36,7 +31,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, AsyncGenerator, Awaitable, Callable, Deque, Dict, List
@@ -56,25 +50,6 @@ logger = logging.getLogger(__name__)
 # those extra buffers small on live streams as well as bounding the branch.
 LIVE_FEED_CHUNK_BYTES = 64 * 1024
 
-# A tee primary that stops taking bytes from its branch holds the whole
-# upload hostage: the producer waits on the full branch and the mirrors
-# starve behind it. When its branch holds bytes and it has consumed
-# nothing for this long (wall clock), it is cut off and the mirrors carry
-# the upload. Short enough to sit well inside the roughly 20 s a client
-# such as FileZilla waits for the answer, longer than a store's ordinary
-# part-send pause between two reads.
-PRIMARY_CONSUME_STALL_SECONDS = 8.0
-
-# Once every byte has been handed out (or a mirror has already taken the
-# complete stream), the primary only owes a confirmation. It gets this
-# much longer -- wall clock -- before it is cut off and the write fails
-# over to a mirror, so the client's CLOSE is always answered by the tee
-# before the client's own patience runs out.
-PRIMARY_CONFIRM_GRACE_SECONDS = 10.0
-
-# How often the supervisor wakes up to apply the bounds above.
-SUPERVISOR_TICK_SECONDS = 0.25
-
 
 class TeeBranch:
     """A bounded byte queue between the source and one store."""
@@ -86,7 +61,6 @@ class TeeBranch:
         self._buffered = 0
         self._eof = False
         self._detached = False
-        self._consumed = 0
         self._changed = asyncio.Condition()
         self.has_alternative = False
 
@@ -97,11 +71,6 @@ class TeeBranch:
     @property
     def detached(self) -> bool:
         return self._detached
-
-    @property
-    def consumed(self) -> int:
-        """Bytes the consumer has taken off the branch so far."""
-        return self._consumed
 
     async def feed(self, data: bytes) -> None:
         """Queue ``data``; waits while the branch is full.
@@ -151,7 +120,6 @@ class TeeBranch:
                     return
                 data = self._chunks.popleft()
                 self._buffered -= len(data)
-                self._consumed += len(data)
                 self._changed.notify_all()
             yield data
 
@@ -264,6 +232,7 @@ class TeeUpload:
         """Feed all stores independently from a single, forward-only source."""
         primary_branch = TeeBranch(primary_key, capacity)
         size = self.message.get_size()
+        source_finished = False
         if upload_primary is not None:
             self.message.branches.insert(0, primary_branch)
         # The mirror tasks start on the next event-loop turn. Tell each
@@ -288,6 +257,7 @@ class TeeUpload:
                 await stream.aclose()
 
         async def produce() -> int:
+            nonlocal source_finished
             await self.message.open()
             try:
                 # This task alone reads and encrypts the source. Cancelling
@@ -305,6 +275,7 @@ class TeeUpload:
                 if size >= 0 and self.message.fed != size:
                     raise TechnicalError("Upload stream ended before its declared size")
                 await self.message.finish()
+                source_finished = True
                 return self.message.fed
             finally:
                 await self.message.close()
@@ -316,11 +287,10 @@ class TeeUpload:
         )
         in_flight: set[asyncio.Future[Any]] = {producer, consumers}
         try:
-            await self._supervise_primary(
-                producer, consumers, primary_task, primary_branch
-            )
             done, _ = await asyncio.wait(in_flight, return_when=asyncio.FIRST_COMPLETED)
-            total = await producer if producer in done else None
+            # If every store stopped, don't leave the producer blocked
+            # waiting for the client to send more data.
+            total = await producer if producer in done or source_finished else None
             await consumers
             if primary_task.cancelled():
                 outcome: BaseException | None = TechnicalError(
@@ -340,91 +310,6 @@ class TeeUpload:
             consumers.cancel()
             await asyncio.gather(producer, consumers, return_exceptions=True)
             await self.abort()
-
-    async def _supervise_primary(
-        self,
-        producer: asyncio.Task,
-        consumers: asyncio.Future,
-        primary_task: asyncio.Task,
-        primary_branch: TeeBranch,
-    ) -> None:
-        """Cut the primary off when it stops carrying its share of the upload.
-
-        Two bounds, both wall-clock (``time.time``), so event-loop freezes
-        can never keep them from aging out the way a stall-tolerant grace
-        would: a branch that holds bytes the primary has not consumed for
-        :data:`PRIMARY_CONSUME_STALL_SECONDS` means it stopped reading (the
-        producer is stuck on it and the mirrors starve behind it), and a
-        primary that has not confirmed within
-        :data:`PRIMARY_CONFIRM_GRACE_SECONDS` after the mirrors could carry
-        the stream anyway is dropped in favour of them.
-        """
-        consumed = 0
-        idle_since = time.time()
-        confirm_deadline: float | None = None
-        while not primary_task.done():
-            done, _ = await asyncio.wait(
-                {producer, consumers},
-                timeout=SUPERVISOR_TICK_SECONDS,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            if consumers in done:
-                return
-            now = time.time()
-            if confirm_deadline is None and (
-                producer.done() or self._mirror_can_carry()
-            ):
-                confirm_deadline = now + PRIMARY_CONFIRM_GRACE_SECONDS
-            progress = primary_branch.consumed
-            if progress != consumed:
-                consumed = progress
-                idle_since = now
-            if (
-                primary_branch.buffered > 0
-                and now - idle_since >= PRIMARY_CONSUME_STALL_SECONDS
-            ):
-                await self._cut_primary_off(
-                    primary_task,
-                    primary_branch,
-                    "stopped consuming its branch",
-                    PRIMARY_CONSUME_STALL_SECONDS,
-                )
-                return
-            if confirm_deadline is not None and now >= confirm_deadline:
-                await self._cut_primary_off(
-                    primary_task,
-                    primary_branch,
-                    "did not confirm its upload",
-                    PRIMARY_CONFIRM_GRACE_SECONDS,
-                )
-                return
-
-    def _mirror_can_carry(self) -> bool:
-        """Whether a mirror upload has taken the complete stream."""
-        return any(
-            task.done() and not task.cancelled() and task.exception() is None
-            for task in self._tasks.values()
-        )
-
-    async def _cut_primary_off(
-        self,
-        primary_task: asyncio.Task,
-        primary_branch: TeeBranch,
-        why: str,
-        bound: float,
-    ) -> None:
-        logger.warning(
-            "Primary store %s %s within %.0fs of wall-clock time; cutting its "
-            "tee branch off so the mirrors carry the upload of %s",
-            primary_branch.key,
-            why,
-            bound,
-            self.message.file_name(),
-        )
-        # Detaching first releases a producer stuck on the full branch; the
-        # primary's reader gets an error and its task is cancelled on top.
-        await primary_branch.detach()
-        primary_task.cancel()
 
     async def collect(self) -> Dict[str, Replica | Exception]:
         """Wait for every mirror; a failed one is returned as its error."""

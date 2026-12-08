@@ -2,7 +2,6 @@ import asyncio
 import time
 
 import pytest
-from python_socks import ProxyError
 from unittest.mock import AsyncMock, Mock
 
 from telethon import TelegramClient, functions as tlf
@@ -1471,28 +1470,6 @@ class TestLoginAsBots:
             ValueError("invalid session"),
             ConnectionError("handshake failed"),
             TimeoutError(),
-        )
-        for error in transient:
-            assert _is_transient_telegram_login_error(error)
-        for other in permanent:
-            assert not _is_transient_telegram_login_error(other)
-
-    def test_a_socks_proxy_failure_reply_is_transient(self):
-        """A proxy outage (host unreachable, refused, general failure) is
-        retried at login; only the replies no retry can fix (ruleset
-        refusal, unsupported command or address type) stay fatal."""
-        transient = (
-            ProxyError("Host unreachable", error_code=0x04),
-            ProxyError("Network unreachable", error_code=0x03),
-            ProxyError("Connection refused", error_code=0x05),
-            ProxyError("General SOCKS failure", error_code=0x01),
-            ProxyError("TTL expired", error_code=0x06),
-            ProxyError("no reply code attached"),
-        )
-        permanent = (
-            ProxyError("not allowed by ruleset", error_code=0x02),
-            ProxyError("Command not supported", error_code=0x07),
-            ProxyError("Address type not supported", error_code=0x08),
         )
         for error in transient:
             assert _is_transient_telegram_login_error(error)

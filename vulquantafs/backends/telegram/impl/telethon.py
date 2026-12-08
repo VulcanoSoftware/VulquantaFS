@@ -58,7 +58,7 @@ from vulquantafs.utils.chunk_cache import chunk_cache
 from vulquantafs.utils.message_cache import channel_cache
 from vulquantafs.utils.others import exclude_none
 from vulquantafs.utils.outage import check_outage
-from vulquantafs.utils.proxy import is_transient_proxy_error, telethon_proxy
+from vulquantafs.utils.proxy import telethon_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -643,12 +643,6 @@ def _is_transient_telegram_login_error(ex: BaseException) -> bool:
             tle.SlowModeWaitError,
         ),
     ):
-        return True
-    # A SOCKS proxy that answers a failure reply such as "Host
-    # unreachable" is an outage the retry loop may outlive; a ruleset
-    # refusal or an unsupported command/address type (0x02, 0x07, 0x08)
-    # is a config error no retry can fix.
-    if is_transient_proxy_error(ex):
         return True
     # Telethon raises this plain ValueError once its own retries against
     # Telegram's flaky internal errors (RPC_CALL_FAIL and friends) run

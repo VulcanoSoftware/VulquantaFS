@@ -1,42 +1,13 @@
 import logging
 import logging.handlers
 import queue
-import re
 import threading
 
 _FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 _DATEFMT = "%Y-%m-%d %H:%M:%S"
 
-# Credentials never belong in a log line, whatever library or handler
-# wrote it. Two shapes cover the leaks seen in practice: a proxy url
-# with its userinfo (``socks5://user:pass@host``) and a query parameter
-# that carries a secret (``...?token=...``). The userinfo goes whole:
-# a username is half of a credential, not something to keep.
-_CREDENTIALLED_URL_USERINFO = re.compile(
-    r"([a-z][a-z0-9+.-]*://)[^@/\s]+@", re.IGNORECASE
-)
-_QUERY_CREDENTIALS = re.compile(
-    r"((?:access_)?token|password|api_key|secret)=([^&\s]+)", re.IGNORECASE
-)
-
 _lock = threading.Lock()
 _installed = False
-
-
-class SecretRedactingFilter(logging.Filter):
-    """Strips credentials from every record's message before it is written.
-
-    It sits on the queue handler every logger call goes through, so the
-    redaction happens before the record is shared with any handler --
-    and before the listener thread writes it anywhere."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        message = record.getMessage()
-        redacted = _QUERY_CREDENTIALS.sub(r"\1=<redacted>", message)
-        redacted = _CREDENTIALLED_URL_USERINFO.sub(r"\g<1><redacted>@", redacted)
-        if redacted != message:
-            record.msg, record.args = redacted, None
-        return True
 
 
 def setup_logging(
@@ -72,9 +43,7 @@ def setup_logging(
         # ``basicConfig`` would silently do nothing once any library has
         # configured the root logger; the queue handler has to be there.
         root.setLevel(level)
-        queue_handler = logging.handlers.QueueHandler(records)
-        queue_handler.addFilter(SecretRedactingFilter())
-        root.addHandler(queue_handler)
+        root.addHandler(logging.handlers.QueueHandler(records))
         # One INFO line per 512 KiB chunk request: 80 000 lines in a day
         # of testing, burying every real message.
         for noisy in ("telethon.client.downloads", "telethon.client.uploads"):

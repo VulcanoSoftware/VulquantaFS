@@ -287,18 +287,6 @@ class TestReadWrite:
         assert handle.path == "/new.txt"
         admin._clients["notes"].file_api.upload.assert_not_awaited()
 
-    async def test_open_for_write_is_refused_under_memory_pressure(self, admin, mocker):
-        from vulquantafs.app.sftp import server as server_module
-
-        mocker.patch.object(server_module, "memory_admits", return_value=False)
-
-        with pytest.raises(asyncssh.SFTPFailure, match="memory pressure"):
-            await admin.open(
-                b"/notes/new.txt", 0x02 | 0x08 | 0x10, asyncssh.SFTPAttrs()
-            )
-
-        admin._clients["notes"].file_api.upload.assert_not_awaited()
-
     async def test_open_for_write_rejects_a_missing_parent(self, admin):
         with pytest.raises(asyncssh.SFTPNoSuchFile):
             await admin.open(

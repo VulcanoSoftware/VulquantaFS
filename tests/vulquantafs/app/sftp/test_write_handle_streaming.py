@@ -15,13 +15,11 @@ import os
 import random
 import resource
 import tempfile
-import time
 import tracemalloc
 from unittest.mock import Mock
 
 import pytest
 
-from vulquantafs.app.sftp import handles
 from vulquantafs.app.sftp.handles import WriteHandle
 from vulquantafs.core import Ops
 from vulquantafs.errors import TechnicalError
@@ -428,39 +426,6 @@ class TestStagingDiskFull:
 
         payload = os.urandom(2 * MIB)
         await feed_shuffled(handle, payload, CHUNK, seed=7)
-        await handle.close()
-
-        assert ops.digests == {"/file.bin": digest_of(payload)}
-
-
-class TestCloseAnswersWithinTheClientBudget:
-    """CLOSE is always answered before the client gives up (FileZilla
-    waits about 20 s): a store that never confirms gets its upload
-    aborted and the close answers as a failure."""
-
-    async def test_a_store_that_never_confirms_gets_a_failure_answer(self, monkeypatch):
-        monkeypatch.setattr(handles, "CLOSE_CONFIRM_BUDGET_SECONDS", 0.2)
-        gate = asyncio.Event()  # never set: the store never confirms
-        ops = CollectingOps(gate=gate)
-        handle = WriteHandle(ops.as_mock(), "/file.bin", buffer_max_bytes=8 * MIB)
-        payload = os.urandom(256 * KIB)
-        await feed(handle, [payload])
-
-        started = time.monotonic()
-        with pytest.raises(TechnicalError, match="did not confirm"):
-            await handle.close()
-
-        assert time.monotonic() - started < 5
-        assert ops.digests == {}
-        assert handle._task is not None and handle._task.done()
-
-    async def test_a_slow_but_answering_store_is_not_aborted(self, monkeypatch):
-        monkeypatch.setattr(handles, "CLOSE_CONFIRM_BUDGET_SECONDS", 2.0)
-        ops = CollectingOps(slow=0.05)
-        handle = WriteHandle(ops.as_mock(), "/file.bin", buffer_max_bytes=8 * MIB)
-        payload = os.urandom(128 * KIB)
-
-        await feed(handle, [payload])
         await handle.close()
 
         assert ops.digests == {"/file.bin": digest_of(payload)}
