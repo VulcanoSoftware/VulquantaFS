@@ -1864,20 +1864,23 @@ export default function ConfigGenerator() {
               </FieldRow>
             </FormSection>
 
-            <FormSection title="Memory Limit (Optional)">
+            <FormSection title="Maximum RAM (Optional)">
               <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-                How much RAM VulquantaFS aims to stay under. It is a soft limit:
-                near it the server frees memory and holds back new uploads and
-                SFTP sessions, but never cuts off work that is already running.
-                Leave it at 0 for no limit. Count on at least 1,500 MB with
-                many bots (each Telegram or Discord bot costs memory); a limit
-                below what the server needs only keeps it in this state. The
-                upload buffer is capped at an eighth of the limit. Also leave
-                room for the operating system when you size the VM.
+                The most RAM VulquantaFS may use. It is a soft limit inside the
+                server: near it the server frees memory and holds back new
+                uploads and SFTP sessions, but never cuts off work that is
+                already running. The Docker and Podman commands below turn the
+                same number into a hard cap on the container, so this is what
+                the server can actually reach. Leave it at 0 for no limit.
+                Count on at least 1,500 MB with many bots (each Telegram or
+                Discord bot costs memory); a limit below what the server needs
+                only keeps it in that state. The upload buffer is capped at an
+                eighth of the limit. Also leave room for the operating system
+                when you size the VM.
               </Typography>
               <FieldRow>
                 <ConfigTextField
-                  label="Maximum memory (MB, 0 = no limit)"
+                  label="Maximum RAM (MB, 0 = no limit)"
                   type="number"
                   value={config.vulquantafs.memory.max_mb}
                   onChange={(e) =>
@@ -2324,6 +2327,7 @@ export default function ConfigGenerator() {
                   : []
               }
               needsHostGateway={needsHostGateway(config.network)}
+              memoryLimitMb={config.vulquantafs.memory.max_mb}
             />
           </Paper>
         </Box>
