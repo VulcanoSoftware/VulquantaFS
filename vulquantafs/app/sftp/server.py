@@ -610,7 +610,19 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
                 return
             await file_obj.close()
         finally:
-            self._release_write(file_obj)
+            background = (
+                file_obj.background_upload
+                if isinstance(file_obj, WriteHandle)
+                else None
+            )
+            if background is not None and not background.done():
+                # The path stays claimed until the upload ends: a retry of
+                # the same file must not start a second one beside it.
+                background.add_done_callback(
+                    functools.partial(self._release_after_upload, file_obj)
+                )
+            else:
+                self._release_write(file_obj)
             if file_obj in self._handles:
                 self._handles.remove(file_obj)
 
@@ -758,6 +770,11 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
                 logger.debug("Failed to clean up an SFTP handle: %s", ex)
             finally:
                 self._release_write(handle)
+
+    def _release_after_upload(
+        self, handle: Union[ReadHandle, WriteHandle], _upload: "asyncio.Task[None]"
+    ) -> None:
+        self._release_write(handle)
 
     def _release_write(self, handle: Union[ReadHandle, WriteHandle]) -> None:
         if isinstance(handle, WriteHandle):

@@ -9,7 +9,11 @@ from typing import AsyncIterator, Awaitable, Callable, List, Optional
 
 from vulquantafs.core import Ops
 from vulquantafs.errors import TechnicalError
-from vulquantafs.utils.limits import UPLOAD_SLOT_WAIT_SECONDS, upload_slots
+from vulquantafs.utils.limits import (
+    CLOSE_ANSWER_SECONDS,
+    UPLOAD_SLOT_WAIT_SECONDS,
+    upload_slots,
+)
 from vulquantafs.utils.memory import governor
 
 logger = logging.getLogger(__name__)
@@ -231,6 +235,8 @@ class WriteHandle(Handle):
 
         self._dirty = False
         self._closed = False
+        # Set when CLOSE was answered before the stores confirmed.
+        self.background_upload: Optional["asyncio.Task[None]"] = None
         self._error: Optional[Exception] = None
         self._lock = asyncio.Lock()
 
@@ -302,20 +308,71 @@ class WriteHandle(Handle):
                         self._queued_bytes,
                         len(self._staged),
                     )
-                    await self._flush_staged()
-                    self._raise_if_failed()
-                    _, task = self._ensure_task()
-                    await self._enqueue(None)
-                    await task
-                    self._raise_if_failed()
+                    finishing = asyncio.create_task(
+                        self._finish_upload(), name=f"sftp-close-{self._path}"
+                    )
+                    try:
+                        done, _ = await asyncio.wait(
+                            {finishing}, timeout=CLOSE_ANSWER_SECONDS
+                        )
+                    except asyncio.CancelledError:
+                        finishing.cancel()
+                        await asyncio.gather(finishing, return_exceptions=True)
+                        raise
+                    if not done:
+                        # Everything the client sent is with the stores; only
+                        # their confirmation is outstanding. Answer now, so
+                        # the client does not give up on a complete file,
+                        # and let it finish on its own.
+                        self.background_upload = finishing
+                        finishing.add_done_callback(self._background_finished)
+                        logger.warning(
+                            "The stores have not confirmed %s within %g s; "
+                            "answering the SFTP CLOSE and finishing the "
+                            "upload in the background",
+                            self._path,
+                            CLOSE_ANSWER_SECONDS,
+                        )
+                        return
+                    finishing.result()
                 finally:
-                    await self._close_staging()
+                    if self.background_upload is None:
+                        await self._close_staging()
         except asyncio.CancelledError:
             # The close itself was torn down (session teardown, loop
             # shutdown). Stop the stream directly: ``_abort_locked`` would
             # return early because the close already set ``_closed``.
             await self._cancel_task()
             raise
+
+    async def _finish_upload(self) -> None:
+        """Hand over what is left of the file and wait for the stores."""
+        try:
+            await self._flush_staged()
+            self._raise_if_failed()
+            _, task = self._ensure_task()
+            await self._enqueue(None)
+            await task
+            self._raise_if_failed()
+        finally:
+            await self._close_staging()
+
+    def _background_finished(self, finishing: "asyncio.Task[None]") -> None:
+        if finishing.cancelled():
+            logger.error(
+                "The upload of %s was cancelled after its SFTP CLOSE was "
+                "answered; the file was not stored",
+                self._path,
+            )
+        elif (error := finishing.exception()) is not None:
+            logger.error(
+                "The upload of %s failed after its SFTP CLOSE was answered "
+                "(the client was told it was complete): %s",
+                self._path,
+                error,
+            )
+        else:
+            logger.info("The upload of %s finished in the background", self._path)
 
     async def abort(self) -> None:
         """Drop the upload without creating or removing a stored file."""

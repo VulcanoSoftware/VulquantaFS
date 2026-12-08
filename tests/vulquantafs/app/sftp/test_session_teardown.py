@@ -18,6 +18,7 @@ import pytest
 
 from tests.vulquantafs.app.sftp.test_sftp_server import build_client
 from vulquantafs.app.sftp import server as sftp_server
+from vulquantafs.app.sftp import handles
 from vulquantafs.app.sftp.handles import WriteHandle
 from vulquantafs.app.sftp.server import TGFSSFTPServer
 from vulquantafs.auth.user import AdminUser
@@ -188,3 +189,55 @@ async def test_disconnect_unblocks_a_request_waiting_on_a_full_queue(
     finally:
         pending.cancel()
         await asyncio.gather(pending, return_exceptions=True)
+
+
+async def test_close_is_answered_before_the_stores_confirm(
+    session, monkeypatch, caplog
+):
+    """FileZilla gives up after 20 s: a complete file must not be failed."""
+    monkeypatch.setattr(handles, "CLOSE_ANSWER_SECONDS", 0.3)
+    recorder, conn = session
+    confirm = asyncio.Event()
+
+    async def slow_confirmation(self, stream):
+        received = 0
+        async for chunk in stream:
+            received += len(chunk)
+        await confirm.wait()
+        recorder.committed.append(received)
+
+    monkeypatch.setattr(WriteHandle, "_store_upload", slow_confirmation)
+    sftp = await conn.start_sftp_client()
+    handle = await sftp.open("/notes/late.bin", "wb")
+    await handle.write(b"x" * 50_000, 0)
+
+    await asyncio.wait_for(handle.close(), 3)  # answered although unconfirmed
+
+    assert recorder.committed == []
+    assert "finishing the upload in the background" in caplog.text
+    confirm.set()
+    await settle()
+    assert recorder.committed == [50_000]
+    assert recorder.cancelled == 0
+
+
+async def test_a_failure_after_the_early_answer_is_logged_as_an_error(
+    session, monkeypatch, caplog
+):
+    monkeypatch.setattr(handles, "CLOSE_ANSWER_SECONDS", 0.2)
+    recorder, conn = session
+
+    async def failing_confirmation(self, stream):
+        async for _ in stream:
+            pass
+        await asyncio.sleep(0.5)
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(WriteHandle, "_store_upload", failing_confirmation)
+    sftp = await conn.start_sftp_client()
+    handle = await sftp.open("/notes/lost.bin", "wb")
+    await handle.write(b"x" * 1000, 0)
+    await asyncio.wait_for(handle.close(), 3)
+    await settle(1.0)
+
+    assert "failed after its SFTP CLOSE was answered" in caplog.text
