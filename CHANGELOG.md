@@ -154,6 +154,17 @@ the fact on the commits that shipped them.
 
 ### Fixed
 
+- A slow store no longer leaves a file behind a transfer the client has
+  already retried, which FileZilla reported as "The target file already
+  exists" for a file the operator had only uploaded once. An SFTP client
+  counts only SFTP replies as activity, so its 20-second inactivity
+  timeout ran while the server was still waiting for the store to confirm
+  the upload; when the store confirmed a moment later, the client had
+  failed the transfer but the file was there, and its automatic retry
+  found its own work in place and asked whether to overwrite it. The
+  CLOSE now waits 15 seconds at most and drops the upload past that
+  instead of committing it, so the two answers agree: the retry is an
+  ordinary upload of a file that does not exist yet.
 - A refused SFTP session is turned away instead of raising inside
   asyncssh's factory. The 33rd simultaneous connection used to raise
   `ConnectionRefusedError` from `connection_made`, which asyncssh reports

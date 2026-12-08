@@ -160,6 +160,19 @@ upload failure. An interrupted upload does not leave an empty placeholder,
 but a disconnect after persistence and before the reply can still leave a
 valid destination.
 
+A store that is slow to confirm is waited for, but not longer than the client
+will: CLOSE gives the stores 15 seconds and drops the upload past that
+instead of committing it. An SFTP client counts only SFTP replies as
+activity -- FileZilla tracks its 20-second inactivity timeout from the last
+one, and its keepalive option exists for FTP only -- so a confirmation that
+lands after the client has given up leaves a file behind a transfer the
+client has already queued again, and the retry then finds its own upload in
+place and asks the operator whether to overwrite it. Dropping the upload
+past the deadline keeps both answers in agreement: no file, and a retry that
+is an ordinary upload. The clock is wall clock rather than runnable time,
+because the client's timeout runs on a machine that knows nothing of our
+freezes.
+
 ## Lifecycle
 
 `start_sftp_server()` returns `None` when disabled and otherwise an

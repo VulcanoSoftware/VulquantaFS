@@ -44,6 +44,16 @@ class NoSpaceInBufferDir(TechnicalError):
     """The disk behind ``upload_buffer_dir`` cannot take the staged bytes."""
 
 
+class UploadNotConfirmed(TechnicalError, TimeoutError):
+    """The store did not confirm an upload within the client's patience.
+
+    The upload is cancelled rather than committed: a file that appears
+    after the client has already given up is a file the client will
+    upload a second time, and it cannot tell that the first attempt
+    worked.
+    """
+
+
 class HandleClosedError(TechnicalError, ValueError):
     """A request reached a handle that was already closed or aborted.
 
@@ -56,6 +66,19 @@ class HandleClosedError(TechnicalError, ValueError):
 
 SEEK_DATA = getattr(os, "SEEK_DATA", 3)
 SEEK_HOLE = getattr(os, "SEEK_HOLE", 4)
+
+# How long a CLOSE may wait for the store to confirm the upload. An SFTP
+# client counts only SFTP replies as activity -- FileZilla tracks its
+# 20-second inactivity timeout from the last one, and its keepalive option
+# is FTP-only -- so a client that hears nothing for that long fails the
+# transfer and puts the file back in its queue. A store that confirms a
+# moment later than that leaves the client with two disagreeing answers:
+# the transfer it marked failed, and a file that is now there. The retry
+# then finds its own work in place and asks the operator to overwrite it.
+# Answering before the client gives up keeps the two in agreement: the
+# upload is dropped instead of committed, and the retry is an ordinary
+# upload of a file that does not exist yet.
+CLOSE_CONFIRMATION_DEADLINE_S = 15.0
 
 # A forward jump shorter than this is bridged by reading through the open
 # stream. Re-opening costs a Telegram round trip, reading through costs
@@ -329,7 +352,7 @@ class WriteHandle(Handle):
                     self._raise_if_failed()
                     _, task = self._ensure_task()
                     await self._enqueue(None)
-                    await task
+                    await self._wait_for_confirmation(task)
                     self._raise_if_failed()
                 finally:
                     await self._close_staging()
@@ -351,6 +374,30 @@ class WriteHandle(Handle):
             return
         self._closed = True
         await self._cancel_task()
+
+    async def _wait_for_confirmation(self, task: "asyncio.Task[None]") -> None:
+        """Wait for the store, but no longer than the client will.
+
+        Wall clock on purpose: the client's timeout runs on the client's
+        clock, so a freeze here spends its patience even though it costs
+        this process nothing. A store that has not confirmed by then gets
+        the upload cancelled -- a long wait that ends in a commit is what
+        puts a file behind a transfer the client has already retried.
+        """
+        try:
+            await asyncio.wait_for(task, CLOSE_CONFIRMATION_DEADLINE_S)
+        except asyncio.TimeoutError:
+            logger.warning(
+                "SFTP upload of %s was dropped after %gs: the store had not "
+                "confirmed it and the client would have given up on it",
+                self._path,
+                CLOSE_CONFIRMATION_DEADLINE_S,
+            )
+            raise UploadNotConfirmed(
+                f"The store did not confirm the upload of {self._path} within "
+                f"{CLOSE_CONFIRMATION_DEADLINE_S:g}s; the upload is dropped "
+                f"instead of committed after the client has given up on it"
+            ) from None
 
     async def _cancel_task(self) -> None:
         """Stop the upload task, waiting for it to unwind."""

@@ -19,6 +19,7 @@ import pytest
 from github import GithubException
 
 from tests.vulquantafs.app.sftp.mocked_stats import mocked_stats
+from vulquantafs.app.sftp import handles
 from vulquantafs.app.sftp.server import make_server_factory, make_sftp_factory
 from vulquantafs.config import GithubRepoConfig, SFTPConfig
 from vulquantafs.core import Client
@@ -714,6 +715,38 @@ class TestTransfers:
             async with sftp.open(path, "xb") as fh:
                 await fh.write(b"second attempt")
         assert channel.contents["retry.bin"] == b"second attempt"
+
+    async def test_a_store_that_confirms_too_late_fails_the_close(
+        self, mocker, server, channel
+    ):
+        """A wait past the client's patience is a failure, not a late file.
+
+        The client has already given up on such a transfer and queues it
+        again; a file that appears after that is a file it uploads twice,
+        and the second attempt is stopped by an overwrite prompt.
+        """
+        mocker.patch.object(handles, "CLOSE_CONFIRMATION_DEADLINE_S", 0.2)
+        released = asyncio.Event()
+
+        async def stalled_store(name, payload):
+            await released.wait()
+
+        channel.before_commit = stalled_store
+        path = "/notes/late.bin"
+        async with await connect(server) as conn, conn.start_sftp_client() as sftp:
+            with pytest.raises(asyncssh.SFTPFailure, match="did not confirm"):
+                async with sftp.open(path, "wb") as fh:
+                    await fh.write(b"late attempt")
+            # Nothing committed behind the client's back, so the retry the
+            # client queues is an ordinary upload of a file that is not
+            # there -- not an overwrite prompt.
+            assert "late.bin" not in await sftp.listdir("/notes")
+            channel.before_commit = None
+            released.set()
+            async with sftp.open(path, "xb") as fh:
+                await fh.write(b"second attempt")
+
+        assert channel.contents["late.bin"] == b"second attempt"
 
     async def test_upload_20k_files_from_two_sessions(self, server, channel, caplog):
         caplog.set_level(logging.WARNING)

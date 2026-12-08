@@ -20,7 +20,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from vulquantafs.app.sftp.handles import WriteHandle
+from vulquantafs.app.sftp import handles
+from vulquantafs.app.sftp.handles import UploadNotConfirmed, WriteHandle
 from vulquantafs.core import Ops
 from vulquantafs.errors import TechnicalError
 
@@ -429,3 +430,59 @@ class TestStagingDiskFull:
         await handle.close()
 
         assert ops.digests == {"/file.bin": digest_of(payload)}
+
+
+class TestCloseConfirmationDeadline:
+    """A CLOSE answers before the client's own timeout does.
+
+    An SFTP client counts only SFTP replies as activity, so a store that
+    confirms after the client's timeout leaves the client with a failed
+    transfer and a file that is nevertheless there. The retry then finds
+    its own upload and prompts the operator to overwrite it.
+    """
+
+    async def test_a_store_that_never_confirms_is_dropped(self, mocker, caplog):
+        mocker.patch.object(handles, "CLOSE_CONFIRMATION_DEADLINE_S", 0.2)
+        state = {"committed": False, "cancelled": False}
+        ops = Mock(spec=Ops)
+
+        async def upload_from_stream(stream, size, remote):
+            try:
+                async for _ in stream:  # the store takes every byte ...
+                    pass
+                await asyncio.Event().wait()  # ... and then never confirms
+                state["committed"] = True
+            finally:
+                state["cancelled"] = True
+
+        ops.upload_from_stream = upload_from_stream
+        handle = WriteHandle(ops, "/file.bin", buffer_max_bytes=8 * MIB)
+        await handle.write(0, os.urandom(CHUNK))
+
+        with caplog.at_level(logging.WARNING):
+            with pytest.raises(UploadNotConfirmed, match="/file.bin"):
+                await handle.close()
+
+        # Nothing is committed behind the client's back, and the store's
+        # write is cancelled instead of left running unobserved.
+        assert state == {"committed": False, "cancelled": True}
+        assert any(
+            "dropped" in record.getMessage() and "/file.bin" in record.getMessage()
+            for record in caplog.records
+        )
+
+    async def test_a_store_that_confirms_in_time_is_committed(self, mocker):
+        mocker.patch.object(handles, "CLOSE_CONFIRMATION_DEADLINE_S", 2.0)
+        payload = os.urandom(2 * MIB)
+        ops = CollectingOps()
+        handle = WriteHandle(ops.as_mock(), "/file.bin", buffer_max_bytes=8 * MIB)
+        await handle.write(0, payload)
+
+        await handle.close()
+
+        assert ops.digests == {"/file.bin": digest_of(payload)}
+
+    async def test_the_deadline_leaves_room_under_the_shortest_client_timeout(self):
+        # FileZilla's default is 20 seconds of no SFTP reply; a bound at or
+        # above it would answer into a connection that is already gone.
+        assert handles.CLOSE_CONFIRMATION_DEADLINE_S <= 15.0
