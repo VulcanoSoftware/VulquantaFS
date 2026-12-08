@@ -21,12 +21,6 @@ the fact on the commits that shipped them.
 - `memory.max_mb` (and a field in the config generator): a soft memory limit.
   Near it the server frees memory and holds back new SFTP uploads and sessions
   until the process is below the limit again.
-- The config generator turns that limit into a hard cap on the deployment too:
-  the `docker run`/`podman run` command it writes carries
-  `--memory=<n>m --memory-swap=<n>m` and the compose file
-  `mem_limit`/`memswap_limit`, so the number the visitor picks is the memory
-  the container can actually reach. No swap for the container, so the server
-  frees memory instead of swapping.
 - The warning for a late watchdog sampler (the whole process stood still)
   now reports the CPU time and major page faults over the stall and the
   process's peak memory, and its current resident and swapped memory next to what

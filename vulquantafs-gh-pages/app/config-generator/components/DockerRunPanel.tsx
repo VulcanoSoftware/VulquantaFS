@@ -33,10 +33,6 @@ interface DockerRunPanelProps {
   // A proxy in the config is addressed as host.docker.internal: map that
   // name to the host.
   needsHostGateway?: boolean;
-  // ``memory.max_mb`` from the config: the container is capped at it, so the
-  // number the visitor picked is the memory the server can actually use.
-  // 0 leaves the container uncapped.
-  memoryLimitMb?: number;
 }
 
 const defaultHostPath = (style: PathStyle, dirName: string): string =>
@@ -68,7 +64,6 @@ export function DockerRunPanel({
   ports,
   envVars,
   needsHostGateway = false,
-  memoryLimitMb = 0,
 }: DockerRunPanelProps) {
   const [variant, setVariant] = useState<Variant>("run");
   const [registry, setRegistry] = useState<Registry>("dockerhub");
@@ -114,11 +109,6 @@ export function DockerRunPanel({
     ...(needsHostGateway
       ? ["--add-host=host.docker.internal:host-gateway"]
       : []),
-    // The cap the visitor chose in the config, with the same amount of swap:
-    // a server that has to swap serves slower than one that frees memory.
-    ...(memoryLimitMb > 0
-      ? [`--memory=${memoryLimitMb}m`, `--memory-swap=${memoryLimitMb}m`]
-      : []),
     ...uniquePorts.map((p) => `-p ${p}:${p}`),
     ...envVars.map((name) => `-e ${name}`),
     `-v "${hostPath}:${dataDir}"`,
@@ -139,12 +129,6 @@ export function DockerRunPanel({
     "    stop_grace_period: 90s",
     ...(needsHostGateway
       ? ["    extra_hosts:", '      - "host.docker.internal:host-gateway"']
-      : []),
-    ...(memoryLimitMb > 0
-      ? [
-          `    mem_limit: ${memoryLimitMb}m`,
-          `    memswap_limit: ${memoryLimitMb}m`,
-        ]
       : []),
     ...(uniquePorts.length > 0
       ? ["    ports:", ...uniquePorts.map((p) => `      - "${p}:${p}"`)]
@@ -181,14 +165,6 @@ export function DockerRunPanel({
         Put the downloaded config.yaml into the directory below; the
         sessions, the salt and the cache are written next to it.
       </Typography>
-      {memoryLimitMb > 0 && (
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          The container is capped at {memoryLimitMb} MB of memory and the same
-          amount of swap, so the server frees memory instead of swapping. The
-          config&apos;s <code>memory.max_mb</code> is the same number and keeps
-          it below that cap; the log says so when the server needs more.
-        </Typography>
-      )}
       {needsHostGateway && (
         <Typography variant="body2" color="warning.main" sx={{ mb: 2 }}>
           A proxy in the config runs on the Docker host, so the commands map{" "}
