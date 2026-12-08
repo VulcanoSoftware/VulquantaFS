@@ -64,6 +64,9 @@ from .tree_snapshot import TreeSnapshot, snapshot_file_name
 
 logger = logging.getLogger(__name__)
 
+# Entries a full-tree walk visits before it lets the event loop run.
+TREE_WALK_YIELD_EVERY = 200
+
 
 class _TreeEntry(NamedTuple):
     """The part of a git tree entry the tree builder reads: a full storage
@@ -461,7 +464,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         # The tree is read on the event loop (it is mutated there); only the
         # GitHub round trips run on the writer thread.
         async with self._ghc.lock:
-            desired_blobs = self._desired_blobs()
+            desired_blobs = await self._desired_blobs()
             await self._ghc.write(self._full_sync_writer(), desired_blobs)
             # The sync reconciled the whole tree; every pending blob delete
             # it covered is durable now -- and a tree a file reference was
@@ -605,27 +608,42 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             )
         return base64.b64decode(committed)
 
-    def _desired_blobs(self) -> Set[str]:
-        """The blob paths the in-memory tree implies."""
+    async def _desired_blobs(self) -> Set[str]:
+        """The blob paths the in-memory tree implies.
+
+        Walked on the event loop (the tree is mutated there) but handing the
+        loop back every ``TREE_WALK_YIELD_EVERY`` entries: a tree of tens of
+        thousands of files otherwise stalls every SFTP session for as long
+        as the walk takes. A concurrent mutation is safe: each directory's
+        files and sub-directories are listed in one go, and the sync is
+        under the write lock that incremental writes take as well.
+        """
         if self.metadata is None:
             raise MetadataNotInitialized()
         metadata = self.metadata
         blob_paths: Set[str] = set()
         dir_paths: Set[str] = set()
-
-        def walk(directory: TGFSDirectory) -> None:
+        seen = 0
+        pending = [metadata.dir]
+        while pending:
+            directory = pending.pop()
             path = self._dir_storage_path(directory)
             dir_paths.add(path)
             for fr in directory.find_files():
                 blob_paths.add(self._ref_blob_path(directory, path, fr))
-            for child in directory.find_dirs():
-                walk(child)
-
-        walk(metadata.dir)
+                seen += 1
+                if seen % TREE_WALK_YIELD_EVERY == 0:
+                    await asyncio.sleep(0)
+            pending.extend(directory.find_dirs())
+            seen += 1
+            if seen % TREE_WALK_YIELD_EVERY == 0:
+                await asyncio.sleep(0)
         # Git cannot represent an empty directory: every directory without
         # a blob beneath it gets a ``.gitkeep``, like ``create_dir`` makes.
         sorted_blobs = sorted(blob_paths)
-        for path in dir_paths:
+        for n, path in enumerate(dir_paths, 1):
+            if n % TREE_WALK_YIELD_EVERY == 0:
+                await asyncio.sleep(0)
             if not path:
                 continue
             marker = f"{path}/"

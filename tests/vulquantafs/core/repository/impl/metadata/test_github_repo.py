@@ -1,4 +1,5 @@
 import asyncio
+import asyncio
 import base64
 import datetime
 import json
@@ -1631,6 +1632,39 @@ class TestPushFullSync:
             e.sha = e.path + "-sha"
             e.mode = "100644"
         return tree
+
+    @patch("vulquantafs.core.repository.impl.metadata.github_repo.Github")
+    @pytest.mark.asyncio
+    async def test_the_tree_walk_hands_the_event_loop_back(
+        self, mock_github_class, mock_github_config, mock_ghc
+    ):
+        repository = self.build_repository(
+            mock_github_class, mock_github_config, mock_ghc
+        )
+        root = TGFSDirectory.root_dir()
+        for d in range(20):
+            sub = root.create_dir(f"d{d}")
+            for i in range(500):
+                sub.files.append(TGFSFileRef(message_id=i, name=f"f{i}", location=sub))
+        repository.metadata = TGFSMetadata(root)
+
+        ticks = 0
+        done = False
+
+        async def ticker():
+            nonlocal ticks
+            while not done:
+                ticks += 1
+                await asyncio.sleep(0)
+
+        task = asyncio.create_task(ticker())
+        blobs = await repository._desired_blobs()
+        done = True
+        await task
+
+        assert len(blobs) == 10_000
+        # 10,000 files, a yield every 200 entries.
+        assert ticks >= 10_000 // 200
 
     @patch("vulquantafs.core.repository.impl.metadata.github_repo.Github")
     @pytest.mark.asyncio
