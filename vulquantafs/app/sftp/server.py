@@ -506,7 +506,7 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
         client = self._client(resolved.client_name)
         ops = Ops(client)
         fr = ops.stat_file(resolved.relative)
-        fd = await client.file_api.desc(fr)
+        fd = await client.file_api.desc_for_download(fr)
         # A descriptor that could not be read must fail the open: a handle
         # of size zero answers every read with EOF, which turned a store
         # outage into successful downloads of empty files.

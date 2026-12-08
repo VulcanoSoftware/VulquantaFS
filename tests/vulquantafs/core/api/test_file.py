@@ -607,9 +607,48 @@ class TestFileApi:
         assert chunks == [b""]
         mock_file_desc_api.get_file_desc.assert_called_once_with(sample_file_ref, False)
 
+    @pytest.fixture
+    def quick_patience(self, mocker):
+        mocker.patch("vulquantafs.core.api.file.DESCRIPTOR_PATIENCE_SECONDS", 0.3)
+        mocker.patch(
+            "vulquantafs.core.api.file.DESCRIPTOR_RETRY_FIRST_PAUSE_SECONDS", 0.05
+        )
+
+    @pytest.mark.asyncio
+    async def test_retrieve_outlasts_a_brief_store_outage(
+        self, quick_patience, file_api, mock_file_desc_api, sample_file_ref
+    ):
+        """The descriptor read failing twice does not fail the download."""
+        unreadable = TGFSFileDesc.empty("flaky.txt")
+        unreadable.complete = False
+        readable = TGFSFileDesc(name="flaky.txt")
+        readable.add_version(
+            TGFSFileVersion(
+                id="v1",
+                updated_at=datetime.datetime.now(),
+                message_ids=[1],
+                part_sizes=[3],
+            )
+        )
+        mock_file_desc_api.get_file_desc.side_effect = [
+            unreadable,
+            unreadable,
+            readable,
+        ]
+
+        async def content(*a, **k):
+            yield b"abc"
+
+        mock_file_desc_api.download_file_at_version.side_effect = lambda *a: content()
+
+        chunks = [c async for c in await file_api.retrieve(sample_file_ref, 0, -1, "f")]
+
+        assert chunks == [b"abc"]
+        assert mock_file_desc_api.get_file_desc.call_count == 3
+
     @pytest.mark.asyncio
     async def test_retrieve_refuses_to_serve_an_unreadable_descriptor(
-        self, file_api, mock_file_desc_api, sample_file_ref
+        self, quick_patience, file_api, mock_file_desc_api, sample_file_ref
     ):
         """A descriptor that could not be read is an error, not an empty file.
 

@@ -1,6 +1,7 @@
 import asyncio
 import datetime
 import logging
+import time
 from typing import (
     Awaitable,
     Callable,
@@ -40,6 +41,10 @@ from .metadata import MetaDataApi
 from .stat import FileStatApi
 
 logger = logging.getLogger(__name__)
+
+# How long a download waits for an unreadable file descriptor to come back.
+DESCRIPTOR_PATIENCE_SECONDS = 12.0
+DESCRIPTOR_RETRY_FIRST_PAUSE_SECONDS = 1.0
 
 # {mirror store key -> message ids to delete there}
 MirrorMessageIds = Dict[str, List[int]]
@@ -620,6 +625,32 @@ class FileApi:
     ) -> TGFSFileDesc:
         return await self._file_desc_api.get_file_desc(fr, include_all_versions)
 
+    async def desc_for_download(self, fr: TGFSFileRef) -> TGFSFileDesc:
+        """The descriptor of ``fr``, outlasting a brief store outage.
+
+        A descriptor that could not be read (the store did not answer) is
+        asked for again, with a growing pause, for up to
+        ``DESCRIPTOR_PATIENCE_SECONDS``: below the 20 s after which
+        FileZilla gives up on a download that has not started, and enough
+        for a reconnect or a rate limit to pass. Past it the incomplete
+        descriptor is returned and ``ensure_readable`` raises as before.
+        """
+        deadline = time.monotonic() + DESCRIPTOR_PATIENCE_SECONDS
+        pause = DESCRIPTOR_RETRY_FIRST_PAUSE_SECONDS
+        fd = await self.desc(fr)
+        while not isinstance(fd, FileMessageEmpty) and not fd.complete:
+            if time.monotonic() + pause >= deadline:
+                break
+            logger.warning(
+                "The file descriptor of %s could not be read; trying again in %.1f s",
+                fr.name,
+                pause,
+            )
+            await asyncio.sleep(pause)
+            pause *= 2
+            fd = await self.desc(fr)
+        return fd
+
     def ensure_readable(self, fr: TGFSFileRef, fd: TGFSFileDesc) -> None:
         """Raise unless ``fd`` can serve a download of ``fr``.
 
@@ -654,7 +685,7 @@ class FileApi:
         end: int,
         as_name: str,
     ) -> FileContent:
-        fd = await self.desc(fr)
+        fd = await self.desc_for_download(fr)
         if isinstance(fd, FileMessageEmpty):
 
             async def empty_file() -> FileContent:

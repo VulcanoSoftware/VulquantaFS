@@ -123,6 +123,7 @@ def build_client(mocker, name: str, channel: FakeChannel) -> Client:
 
     client.file_api = mocker.Mock()
     client.file_api.desc = mocker.AsyncMock(side_effect=desc)
+    client.file_api.desc_for_download = client.file_api.desc
     client.file_api.retrieve = mocker.AsyncMock(side_effect=retrieve)
     client.file_api.upload = mocker.AsyncMock(side_effect=upload)
     client.file_api.rm = mocker.AsyncMock(side_effect=rm)
