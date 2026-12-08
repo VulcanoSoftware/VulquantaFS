@@ -215,6 +215,16 @@ system on top: a container that goes over its cap is killed, and that ceiling
 belongs above what the server needs, not on it. The config generator has a
 **Maximum RAM** field that writes both flags and both compose settings.
 
+The server keeps its own footprint flat under a sustained upload load: the
+buffers a transfer moves are handed back to the kernel as soon as they are
+freed, instead of being kept in the allocator for the next file. From
+`memory.max_mb` (or the container limit, whichever is lower) it also writes
+one `Memory:` line every five minutes -- the resident size next to the
+Python heap block count. A block count that climbs with the resident size
+points at a leak in the code; a flat count under a climbing resident size
+means the allocator is keeping pages it could give back, which the server
+trims from a quarter of the ceiling on.
+
 ---
 
 ## Data Directory Structure

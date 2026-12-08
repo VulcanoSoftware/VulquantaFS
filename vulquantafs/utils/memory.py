@@ -9,8 +9,15 @@ stays in those lists rather than going back to the kernel; a process with
 dozens of threads therefore keeps a little slack per thread forever, and
 the trimming the allocator does on its own is rare and conservative.
 
-Three things, all cheap enough to run for the life of the process:
+Four things, all cheap enough to run for the life of the process:
 
+* keep every buffer a transfer moves (512 KiB upload chunks, 1 MiB staged
+  pieces) on the mmap path (``mallopt(M_MMAP_THRESHOLD, 256 KiB)``), so it
+  leaves the process when it is freed instead of staying in a free list
+  for the next upload. glibc raises that threshold on its own after the
+  first large block is freed, and from then on the buffers come out of the
+  arenas -- which is why a ten-thousand-file test run grew by about a
+  third of a megabyte per file and was killed at the 2 GiB ceiling;
 * bound the arenas (``mallopt(M_ARENA_MAX, 2)``), so dozens of threads do
   not mean dozens of heaps each holding their own slack;
 * hand the free lists back to the kernel now and then (``malloc_trim``),
@@ -30,6 +37,7 @@ import asyncio
 import ctypes
 import logging
 import os
+import sys
 import time
 import tracemalloc
 from typing import List, Optional
@@ -43,18 +51,36 @@ MIB = 1024 * 1024
 # glibc's malloc.h: negative option codes for mallopt, in hex.
 M_ARENA_MAX = -8
 M_TRIM_THRESHOLD = -1
+M_MMAP_THRESHOLD = -3
 
 # Two arenas is enough for the request/response shape of this server: the
 # sender, the reader and the metadata writer all allocate, but they do not
 # allocate hard at the same time often enough to contend for two locks.
 ARENA_MAX = 2
 
+# Every block at least this large is mmapped and unmapped again, whatever
+# the allocator would have decided on its own. It has to sit below the
+# smallest buffer a transfer allocates (``sftp.upload_buffer_size_mb`` is
+# read in 512 KiB pieces, staged data moves in 1 MiB pieces), so a freed
+# piece costs the process nothing until the next one. Setting the option
+# also turns glibc's dynamic adjustment off: from then on the threshold
+# stays where this puts it instead of climbing after the first free.
+MMAP_THRESHOLD_BYTES = 256 * 1024
+
 # The free-lists hand-back: run it every so often, and only once the
-# process is using more than half of its ceiling -- below that the kernel
-# is not under pressure and the syscall would be noise.
+# process is using more than a quarter of its ceiling -- below that the
+# kernel is not under pressure and the syscall would be noise. A quarter
+# rather than a half, because a run that grows does so long before the
+# ceiling: the FileZilla test was at 44% when it started climbing.
 MEMORY_POLL_SECONDS = 5.0
 TRIM_INTERVAL_SECONDS = 30.0
-TRIM_ABOVE = 0.5
+TRIM_ABOVE = 0.25
+
+# One line about what the process costs, every few minutes and at INFO:
+# the trend over thousands of transfers is what tells a leak (the Python
+# heap grows) from retained allocator memory (only the resident size
+# does), and a test run that ends in a kill leaves that trend in its log.
+MEMORY_LOG_SECONDS = 300.0
 
 # tracemalloc at four fifths of the ceiling. Below that the ceiling is far
 # away; above it, the next allocation is the interesting one.
@@ -152,10 +178,15 @@ def _libc() -> Optional[ctypes.CDLL]:
 
 
 def tune_allocator(arena_max: int = ARENA_MAX) -> bool:
-    """Bound the heap arenas; ``False`` where the allocator cannot be told.
+    """Keep large buffers out of the arenas; ``False`` when it cannot be told.
 
     ``M_ARENA_MAX`` only limits arenas created from now on, so this runs at
     startup, before the backend sessions and the store writers exist.
+    ``M_MMAP_THRESHOLD`` is the knob that matters for a transfer-heavy
+    process: without it glibc raises the threshold after the first large
+    free and serves every following buffer from an arena, where a freed
+    block waits for reuse instead of going back to the kernel -- a test run
+    of 7 000 files grew to the 2 GiB ceiling that way and was killed.
     ``M_TRIM_THRESHOLD`` is lowered as well: it is the size at which the
     allocator itself decides to hand a freed block back, and the default
     (128 KiB) leaves every smaller hole in the heap for good.
@@ -169,9 +200,12 @@ def tune_allocator(arena_max: int = ARENA_MAX) -> bool:
         return False
     mallopt.argtypes = [ctypes.c_int, ctypes.c_int]
     mallopt.restype = ctypes.c_int
-    tuned = mallopt(M_ARENA_MAX, arena_max) == 1
-    mallopt(M_TRIM_THRESHOLD, 64 * 1024)
-    return tuned
+    options = (
+        (M_MMAP_THRESHOLD, MMAP_THRESHOLD_BYTES),
+        (M_ARENA_MAX, arena_max),
+        (M_TRIM_THRESHOLD, 64 * 1024),
+    )
+    return all(mallopt(option, value) == 1 for option, value in options)
 
 
 def trim() -> bool:
@@ -299,12 +333,15 @@ class MemoryKeeper:
         guard_: Optional[MemoryGuard] = None,
         poll_seconds: float = MEMORY_POLL_SECONDS,
         trim_interval: float = TRIM_INTERVAL_SECONDS,
+        memory_log_interval: float = MEMORY_LOG_SECONDS,
     ):
         self._guard = guard_ or guard()
         self._poll = poll_seconds
         self._trim_interval = trim_interval
+        self._memory_log_interval = memory_log_interval
         self._task: Optional[asyncio.Task] = None
         self._last_trim = 0.0
+        self._last_memory_log = 0.0
         self._tracemalloc_since: Optional[float] = None
         self._last_tracemalloc: Optional[float] = None
         self._last_pressure: Optional[float] = None
@@ -354,12 +391,40 @@ class MemoryKeeper:
                             gained / MIB,
                         )
 
+        if now - self._last_memory_log >= self._memory_log_interval:
+            self._last_memory_log = now
+            self._log_usage()
+
         if pressure is not None and pressure >= TRACEMALLOC_AT:
             await self._watch_tracemalloc(now, pressure)
         elif self._tracemalloc_since is not None and (
             now - self._tracemalloc_since >= TRACEMALLOC_WINDOW_SECONDS
         ):
             self._stop_tracemalloc(now)
+
+    def _log_usage(self) -> None:
+        """One line with what the process costs right now.
+
+        The Python heap block count next to the resident size is what
+        separates the two ways this process can grow: a block count that
+        climbs with the RSS is a leak in the code, a flat count under a
+        climbing RSS is the allocator keeping memory it could hand back.
+        """
+        usage = self._guard.usage_bytes
+        limit = self._guard.limit_bytes
+        pressure = self._guard.pressure
+        if usage is None:
+            return
+        if limit is None or pressure is None:
+            where = f"{MemoryGuard._mib(usage)} used, no ceiling"
+        else:
+            where = (
+                f"{MemoryGuard._mib(usage)} of {MemoryGuard._mib(limit)} "
+                f"({pressure * 100:.0f}%)"
+            )
+        logger.info(
+            "Memory: %s, %d Python heap blocks", where, sys.getallocatedblocks()
+        )
 
     async def _watch_tracemalloc(self, now: float, pressure: float) -> None:
         if self._tracemalloc_since is None:
