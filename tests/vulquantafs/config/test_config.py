@@ -5,6 +5,7 @@ from vulquantafs.config import (
     CacheConfig,
     Config,
     GithubRepoConfig,
+    MemoryConfig,
     JWTConfig,
     ListingConfig,
     ManagerConfig,
@@ -689,10 +690,20 @@ class TestProxyConfig:
         with pytest.raises(ValueError, match="missing the proxy port"):
             ProxyConfig(url="socks5://proxy.example")
 
-    def test_display_masks_the_password(self):
+    def test_display_drops_the_whole_userinfo(self):
         proxy = ProxyConfig(url="socks5://user:pass@proxy.example:1080")
 
-        assert proxy.display() == "socks5://user:***@proxy.example:1080"
+        assert proxy.display() == "socks5://proxy.example:1080"
+
+    def test_display_drops_a_bare_username_too(self):
+        proxy = ProxyConfig(url="socks5://user@proxy.example:1080")
+
+        assert proxy.display() == "socks5://proxy.example:1080"
+
+    def test_display_of_a_proxy_without_credentials_keeps_its_address(self):
+        proxy = ProxyConfig(url="socks5h://proxy.example:1080")
+
+        assert proxy.display() == "socks5h://proxy.example:1080"
 
     def test_from_dict_accepts_a_plain_url_and_a_mapping(self):
         assert ProxyConfig.from_dict("http://p:8080") == ProxyConfig(
@@ -764,3 +775,41 @@ class TestNetworkConfig:
         assert config.network.kill_switch is True
         telegram_proxy = config.network.proxy_for("telegram")
         assert telegram_proxy is not None and telegram_proxy.url == "socks5://tg:1080"
+
+
+class TestMemoryConfig:
+    def test_defaults_when_absent(self):
+        assert MemoryConfig.from_dict(None).max_mb is None
+        assert MemoryConfig.from_dict({}).max_mb is None
+        assert MemoryConfig.from_dict({"max_mb": None}).max_mb is None
+
+    def test_reads_the_cap(self):
+        assert MemoryConfig.from_dict({"max_mb": 4096}).max_mb == 4096
+
+    @pytest.mark.parametrize("value", [0, -1])
+    def test_a_non_positive_cap_is_rejected(self, value):
+        with pytest.raises(ValueError, match="max_mb"):
+            MemoryConfig.from_dict({"max_mb": value})
+
+    def test_a_config_carries_the_memory_block(self):
+        backends = {
+            "telegram": {
+                "api_id": 12345,
+                "api_hash": "hash123",
+                "bot": {"token": "t", "session_file": "b.session"},
+            }
+        }
+        app = {
+            "users": {},
+            "jwt": {"secret": "s", "algorithm": "HS256", "life": 3600},
+            "server": {"host": "0.0.0.0", "port": 8080},
+        }
+        config = Config.from_dict(
+            {"backends": backends, "memory": {"max_mb": 2048}, "vulquantafs": app}
+        )
+
+        assert config.memory.max_mb == 2048
+
+        config = Config.from_dict({"backends": backends, "vulquantafs": app})
+
+        assert config.memory.max_mb is None

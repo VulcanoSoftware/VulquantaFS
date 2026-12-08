@@ -94,6 +94,62 @@ def test_run_rejects_an_invalid_event_loop(monkeypatch, mocker):
     start.assert_not_called()
 
 
+def test_a_failed_boot_names_every_group_cause_and_exits_1(monkeypatch, mocker, caplog):
+    """The backend logins run in a task group, so their failures arrive
+    as an exception group; each cause gets its own start-up line and the
+    process still exits 1."""
+    monkeypatch.setenv("VULQUANTAFS_EVENT_LOOP", "asyncio")
+    group = ExceptionGroup(
+        "unhandled errors in a TaskGroup",
+        [ValueError("telegram login failed"), ConnectionError("discord unreachable")],
+    )
+    mocker.patch("main.main", side_effect=group)
+
+    with pytest.raises(SystemExit) as exit_info:
+        run()
+
+    assert exit_info.value.code == 1
+    assert "VulquantaFS could not start: telegram login failed" in caplog.text
+    assert "VulquantaFS could not start: discord unreachable" in caplog.text
+
+
+def test_nested_failure_groups_are_flattened_per_cause(monkeypatch, mocker, caplog):
+    monkeypatch.setenv("VULQUANTAFS_EVENT_LOOP", "asyncio")
+    group = ExceptionGroup(
+        "boot",
+        [
+            ExceptionGroup(
+                "logins",
+                [ValueError("telegram login failed"), TimeoutError("discord login")],
+            ),
+            OSError("sftp port taken"),
+        ],
+    )
+    mocker.patch("main.main", side_effect=group)
+
+    with pytest.raises(SystemExit) as exit_info:
+        run()
+
+    assert exit_info.value.code == 1
+    for cause in (
+        "telegram login failed",
+        "discord login",
+        "sftp port taken",
+    ):
+        assert f"VulquantaFS could not start: {cause}" in caplog.text
+
+
+def test_a_single_boot_failure_is_logged_and_exits_1(monkeypatch, mocker, caplog):
+    monkeypatch.setenv("VULQUANTAFS_EVENT_LOOP", "asyncio")
+    mocker.patch("main.main", side_effect=ValueError("config broken"))
+
+    with pytest.raises(SystemExit) as exit_info:
+        run()
+
+    assert exit_info.value.code == 1
+    assert "VulquantaFS could not start: config broken" in caplog.text
+
+
 class TestMain:
     @staticmethod
     async def _accept(_, writer):
@@ -266,6 +322,7 @@ class TestMain:
         mock_config.vulquantafs.cache.enabled = False
         mock_config.vulquantafs.listing.message_cache_size = 1024
         mock_config.replication_queue_file = None
+        mock_config.memory.max_mb = None
         mock_config.network.kill_switch = False
         mock_config.network.configured = {}
         mock_config.uses_backend = {"telegram": False, "discord": False}

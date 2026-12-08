@@ -86,6 +86,37 @@ class TestSessionGate:
 
         conn.close.assert_called_once_with()
 
+    def test_a_connection_under_memory_pressure_is_closed_instead_of_hanging(
+        self, mocker
+    ):
+        from vulquantafs.app.sftp import server as server_module
+
+        mocker.patch.object(server_module, "memory_admits", return_value=False)
+        gate = mocker.Mock(spec=SessionGate)
+        mocker.patch.object(server_module, "SessionGate", return_value=gate)
+        server = server_module.make_server_factory(mocker.Mock())()
+        conn = mocker.Mock()
+
+        server.connection_made(conn)
+
+        conn.close.assert_called_once_with()
+
+    def test_a_refused_connection_under_memory_pressure_never_takes_a_slot(
+        self, mocker
+    ):
+        from vulquantafs.app.sftp import server as server_module
+
+        mocker.patch.object(server_module, "memory_admits", return_value=False)
+        gate = mocker.Mock(spec=SessionGate)
+        mocker.patch.object(server_module, "SessionGate", return_value=gate)
+        server = server_module.make_server_factory(mocker.Mock())()
+        server.connection_made(mocker.Mock())
+
+        server.connection_lost(None)
+
+        gate.try_enter.assert_not_called()
+        gate.leave.assert_not_called()
+
     def test_a_lost_connection_frees_its_slot_again(self, mocker):
         from vulquantafs.app.sftp import server as server_module
 

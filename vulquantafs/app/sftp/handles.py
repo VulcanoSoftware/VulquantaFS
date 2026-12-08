@@ -23,6 +23,16 @@ MIB = 1024 * 1024
 MAX_CONCURRENT_UPLOADS = 8
 _UPLOAD_SLOTS = asyncio.Semaphore(MAX_CONCURRENT_UPLOADS)
 
+# How long a CLOSE may wait for the stores to confirm the upload. Clients
+# such as FileZilla give up on an unanswered request after about 20 s and
+# drop the transfer as failed; a store that never confirms must not take
+# that verdict away, so CLOSE is always answered inside this budget: the
+# wait for the confirmation is cut, the upload is aborted and the close
+# answers as a failure. Comfortably below the client's own patience, and
+# above the tee's own primary bounds, which cut a stalled primary before
+# this budget ever has to.
+CLOSE_CONFIRM_BUDGET_SECONDS = 15.0
+
 
 class NoSpaceInBufferDir(TechnicalError):
     """The disk behind ``upload_buffer_dir`` cannot take the staged bytes."""
@@ -287,36 +297,65 @@ class WriteHandle(Handle):
             raise
 
     async def close(self) -> None:
-        """Finish the upload as a new version of the file."""
+        """Finish the upload as a new version of the file.
+
+        Always answered within :data:`CLOSE_CONFIRM_BUDGET_SECONDS`:
+        a store that does not confirm in time gets its upload aborted and
+        the close is answered as a failure, so the client's own timeout
+        (FileZilla waits about 20 s) never fires first. Nothing is stored
+        when that happens; the client re-uploads from scratch, exactly as
+        after a dropped connection.
+        """
         try:
-            async with self._lock:
-                if self._closed:
-                    return
-                self._closed = True
-                try:
-                    if not self._dirty:
-                        if self._task is not None:
-                            await asyncio.gather(self._task, return_exceptions=True)
-                            self._raise_if_failed()
-                        if self._create_empty_on_close:
-                            await self._ops.touch(self._path)
+            async with asyncio.timeout(CLOSE_CONFIRM_BUDGET_SECONDS):
+                async with self._lock:
+                    if self._closed:
                         return
-                    logger.info(
-                        "SFTP CLOSE received for %s: %d bytes, %d queued, "
-                        "%d staged ranges",
-                        self._path,
-                        self._size,
-                        self._queued_bytes,
-                        len(self._staged),
-                    )
-                    await self._flush_staged()
-                    self._raise_if_failed()
-                    _, task = self._ensure_task()
-                    await self._enqueue(None)
-                    await task
-                    self._raise_if_failed()
-                finally:
-                    await self._close_staging()
+                    self._closed = True
+                    try:
+                        if not self._dirty:
+                            if self._task is not None:
+                                await asyncio.gather(self._task, return_exceptions=True)
+                                self._raise_if_failed()
+                            if self._create_empty_on_close:
+                                await self._ops.touch(self._path)
+                            return
+                        logger.info(
+                            "SFTP CLOSE received for %s: %d bytes, %d queued, "
+                            "%d staged ranges",
+                            self._path,
+                            self._size,
+                            self._queued_bytes,
+                            len(self._staged),
+                        )
+                        await self._flush_staged()
+                        self._raise_if_failed()
+                        _, task = self._ensure_task()
+                        await self._enqueue(None)
+                        await task
+                        self._raise_if_failed()
+                    finally:
+                        await self._close_staging()
+        except TimeoutError:
+            self._closed = True
+            if self._task is not None:
+                self._task.cancel()
+                # The unwind is bounded: a store upload that ignores even
+                # the cancellation is abandoned with its slot, like a
+                # shutdown step, rather than hanging the client's CLOSE.
+                await asyncio.wait({self._task}, timeout=1)
+            await self._close_staging()
+            logger.error(
+                "The store did not confirm the upload of %s within %.0fs; "
+                "the CLOSE is answered as a failure and nothing was stored",
+                self._path,
+                CLOSE_CONFIRM_BUDGET_SECONDS,
+            )
+            raise TechnicalError(
+                f"The store did not confirm the upload of {self._path} within "
+                f"{CLOSE_CONFIRM_BUDGET_SECONDS:.0f}s; the upload was aborted "
+                "and the file was not stored"
+            ) from None
         except asyncio.CancelledError:
             # The close itself was torn down (session teardown, loop
             # shutdown). Stop the stream directly: ``_abort_locked`` would
