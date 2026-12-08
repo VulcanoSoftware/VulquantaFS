@@ -23,6 +23,7 @@ coexist (mixed read): a name without the prefix is returned verbatim.
 from __future__ import annotations
 
 import base64
+from functools import lru_cache
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESSIV
@@ -59,17 +60,25 @@ def is_encrypted_path_name(name: str) -> bool:
     return name.startswith(PATH_NAME_PREFIX)
 
 
-def encrypt_path_name(key: bytes, plaintext: str) -> str:
-    """Deterministically encrypt a single path component.
-
-    The same ``(key, plaintext)`` always yields the same output, so the
-    result is a stable storage identifier.
-    """
+@lru_cache(maxsize=32768)
+def _encrypt_path_name(key: bytes, plaintext: str) -> str:
     siv = AESSIV(key)
     blob = siv.encrypt(plaintext.encode("utf-8"), None)
     return PATH_NAME_PREFIX + base64.urlsafe_b64encode(blob).rstrip(b"=").decode(
         "ascii"
     )
+
+
+def encrypt_path_name(key: bytes, plaintext: str) -> str:
+    """Deterministically encrypt a single path component.
+
+    The same ``(key, plaintext)`` always yields the same output, so the
+    result is a stable storage identifier. The result is memoized: the
+    full-tree sync re-encrypts every name of the tree on each run, and a
+    deterministic scheme makes the repeats pure lookups instead of an
+    AES-SIV construction per call.
+    """
+    return _encrypt_path_name(key, plaintext)
 
 
 def decrypt_path_name(key: bytes, encrypted: str) -> str:

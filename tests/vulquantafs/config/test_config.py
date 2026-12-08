@@ -11,6 +11,8 @@ from vulquantafs.config import (
     MetadataConfig,
     MetadataConfigDict,
     MetadataType,
+    NetworkConfig,
+    ProxyConfig,
     ServerConfig,
     SFTPConfig,
     TGFSConfig,
@@ -646,3 +648,119 @@ class TestConfigFunctions:
         mock_open.assert_called_once()
         mock_yaml_load.assert_called_once()
         assert config.telegram.api_id == 12345
+
+
+class TestProxyConfig:
+    def test_a_proxy_url_is_parsed(self):
+        proxy = ProxyConfig(url="socks5://user:pass@proxy.example:1080")
+
+        assert (proxy.scheme, proxy.host, proxy.port) == (
+            "socks5",
+            "proxy.example",
+            1080,
+        )
+        assert (proxy.username, proxy.password) == ("user", "pass")
+
+    def test_a_proxy_url_without_credentials_is_parsed(self):
+        proxy = ProxyConfig(url="http://proxy.example:8080")
+
+        assert (proxy.scheme, proxy.host, proxy.port) == (
+            "http",
+            "proxy.example",
+            8080,
+        )
+        assert proxy.username is None and proxy.password is None
+
+    def test_a_socks5h_url_is_parsed(self):
+        proxy = ProxyConfig(url="socks5h://proxy.example:1080")
+
+        assert (proxy.scheme, proxy.host, proxy.port) == (
+            "socks5h",
+            "proxy.example",
+            1080,
+        )
+
+    @pytest.mark.parametrize("url", ["ftp://proxy.example:21", "socks5://", ""])
+    def test_a_broken_proxy_url_is_rejected(self, url):
+        with pytest.raises(ValueError):
+            ProxyConfig(url=url)
+
+    def test_a_host_without_a_port_is_rejected(self):
+        with pytest.raises(ValueError, match="missing the proxy port"):
+            ProxyConfig(url="socks5://proxy.example")
+
+    def test_display_masks_the_password(self):
+        proxy = ProxyConfig(url="socks5://user:pass@proxy.example:1080")
+
+        assert proxy.display() == "socks5://user:***@proxy.example:1080"
+
+    def test_from_dict_accepts_a_plain_url_and_a_mapping(self):
+        assert ProxyConfig.from_dict("http://p:8080") == ProxyConfig(
+            url="http://p:8080"
+        )
+        assert ProxyConfig.from_dict({"url": "socks5://p:1080"}) == ProxyConfig(
+            url="socks5://p:1080"
+        )
+        assert ProxyConfig.from_dict("") is None
+        assert ProxyConfig.from_dict(None) is None
+
+
+class TestNetworkConfig:
+    def test_an_absent_block_gives_no_proxies_and_no_kill_switch(self):
+        network = NetworkConfig.from_dict(None)
+
+        assert network.kill_switch is False
+        assert network.configured == {}
+
+    def test_the_backends_block_is_read_per_platform(self):
+        network = NetworkConfig.from_dict(
+            {
+                "kill_switch": True,
+                "backends": {
+                    "telegram": "socks5://tg:1080",
+                    "discord": {"url": "http://dc:8080"},
+                },
+            }
+        )
+
+        assert network.kill_switch is True
+        assert set(network.configured) == {"telegram", "discord"}
+        telegram_proxy = network.proxy_for("telegram")
+        discord_proxy = network.proxy_for("discord")
+        assert telegram_proxy is not None and telegram_proxy.url == "socks5://tg:1080"
+        assert discord_proxy is not None and discord_proxy.url == "http://dc:8080"
+        assert network.proxy_for("github") is None
+
+    def test_an_unknown_platform_is_rejected(self):
+        with pytest.raises(ValueError, match="unknown platform"):
+            NetworkConfig.from_dict({"backends": {"irc": "socks5://p:1080"}})
+
+    def test_a_broken_proxy_url_is_rejected(self):
+        with pytest.raises(ValueError, match="unsupported scheme"):
+            NetworkConfig.from_dict({"backends": {"telegram": "ftp://p:21"}})
+
+    def test_a_config_carries_the_network_block(self):
+        config = Config.from_dict(
+            {
+                "backends": {
+                    "telegram": {
+                        "api_id": 12345,
+                        "api_hash": "hash123",
+                        "bot": {"token": "t", "session_file": "b.session"},
+                    }
+                },
+                "network": {
+                    "kill_switch": True,
+                    "backends": {"telegram": "socks5://tg:1080"},
+                },
+                "vulquantafs": {
+                    "users": {},
+                    "jwt": {"secret": "s", "algorithm": "HS256", "life": 3600},
+                    "server": {"host": "0.0.0.0", "port": 8080},
+                },
+            }
+        )
+
+        assert config.network.kill_switch is True
+        telegram_proxy = config.network.proxy_for("telegram")
+        assert telegram_proxy is not None and telegram_proxy.url == "socks5://tg:1080"

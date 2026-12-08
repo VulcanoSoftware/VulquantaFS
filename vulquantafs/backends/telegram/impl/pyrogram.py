@@ -39,6 +39,7 @@ from vulquantafs.reqres import (
 from vulquantafs.utils.chunk_cache import chunk_cache
 from vulquantafs.utils.message_cache import channel_cache
 from vulquantafs.utils.others import exclude_none
+from vulquantafs.utils.proxy import pyrogram_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,13 @@ class PyrogramAPI(ITDLibClient):
     def __init__(self, client: Client):
         super().__init__()
         self._client = client
+
+    async def close(self) -> None:
+        """Stop the Pyrogram client behind this session."""
+        try:
+            await self._client.stop()
+        except Exception as ex:
+            logger.warning("Pyrogram stop failed (%s)", type(ex).__name__)
 
     @staticmethod
     def _transform_messages(
@@ -438,16 +446,25 @@ async def login_as_account(config: Config) -> Client:
 
     api_id = config.telegram.api_id
     api_hash = config.telegram.api_hash
+    proxy = pyrogram_proxy(config.network.telegram)
 
     session = Session(config.telegram.account.session_file)
     if sess := session.get():
         client = Client(
-            name="account", session_string=sess, api_id=api_id, api_hash=api_hash
+            name="account",
+            session_string=sess,
+            api_id=api_id,
+            api_hash=api_hash,
+            proxy=proxy,
         )
         await client.start()
     else:
         client = Client(
-            name="account", api_id=api_id, api_hash=api_hash, in_memory=True
+            name="account",
+            api_id=api_id,
+            api_hash=api_hash,
+            in_memory=True,
+            proxy=proxy,
         )
         await client.start()
         session.save(await client.export_session_string())
@@ -465,6 +482,7 @@ async def login_as_bots(config: Config) -> List[Client]:
     api_hash = config.telegram.api_hash
 
     bot_tokens = config.telegram.bot.tokens or [config.telegram.bot.token]
+    proxy = pyrogram_proxy(config.network.telegram)
 
     async def login(token: str) -> Client:
         bot_id, _ = token.split(":")
@@ -475,7 +493,11 @@ async def login_as_bots(config: Config) -> List[Client]:
 
         if sess := session.get():
             client = Client(
-                name=bot_id, session_string=sess, api_id=api_id, api_hash=api_hash
+                name=bot_id,
+                session_string=sess,
+                api_id=api_id,
+                api_hash=api_hash,
+                proxy=proxy,
             )
             await client.start()
         else:
@@ -485,6 +507,7 @@ async def login_as_bots(config: Config) -> List[Client]:
                 api_id=api_id,
                 api_hash=api_hash,
                 in_memory=True,
+                proxy=proxy,
             )
             await client.start()
             session.save_multibot(await client.export_session_string())

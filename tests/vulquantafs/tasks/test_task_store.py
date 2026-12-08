@@ -405,6 +405,133 @@ class TestTaskStore:
         assert removed_count == 0
 
     @pytest.mark.asyncio
+    async def test_add_task_prunes_the_oldest_finished_tasks_beyond_the_threshold(
+        self, task_store_instance, mocker
+    ):
+        mocker.patch.object(TaskStore, "PRUNE_THRESHOLD", 5)
+        mocker.patch.object(TaskStore, "KEPT_FINISHED_TASKS", 2)
+
+        finished_ids = []
+        for i in range(3):
+            task_id = await task_store_instance.add_task(
+                TaskType.UPLOAD, f"/test/old{i}.txt", f"old{i}.txt"
+            )
+            await task_store_instance.update_task_progress(
+                task_id, status=TaskStatus.COMPLETED
+            )
+            task = await task_store_instance.get_task(task_id)
+            task.updated_at = datetime.datetime(
+                2023, 1, 1, 12, i, 0, tzinfo=datetime.UTC
+            ).isoformat()
+            finished_ids.append(task_id)
+
+        in_progress_id = await task_store_instance.add_task(
+            TaskType.UPLOAD, "/test/live.txt", "live.txt"
+        )
+        await task_store_instance.update_task_progress(
+            in_progress_id, status=TaskStatus.IN_PROGRESS
+        )
+
+        # This push grows the store past the threshold and triggers pruning.
+        await task_store_instance.add_task(
+            TaskType.UPLOAD, "/test/extra.txt", "extra.txt"
+        )
+        newest_id = await task_store_instance.add_task(
+            TaskType.UPLOAD, "/test/new.txt", "new.txt"
+        )
+
+        all_tasks = await task_store_instance.get_all_tasks()
+        assert len(all_tasks) == 5
+        # The oldest finished task was dropped, the more recent ones kept.
+        assert await task_store_instance.get_task(finished_ids[0]) is None
+        assert await task_store_instance.get_task(finished_ids[1]) is not None
+        assert await task_store_instance.get_task(finished_ids[2]) is not None
+        assert await task_store_instance.get_task(in_progress_id) is not None
+        assert await task_store_instance.get_task(newest_id) is not None
+
+    @pytest.mark.asyncio
+    async def test_pruning_never_drops_in_progress_tasks(
+        self, task_store_instance, mocker
+    ):
+        mocker.patch.object(TaskStore, "PRUNE_THRESHOLD", 4)
+        mocker.patch.object(TaskStore, "KEPT_FINISHED_TASKS", 1)
+
+        in_progress_id = await task_store_instance.add_task(
+            TaskType.UPLOAD, "/test/live.txt", "live.txt"
+        )
+        await task_store_instance.update_task_progress(
+            in_progress_id, status=TaskStatus.IN_PROGRESS
+        )
+        # The in-progress task is the oldest in the store; pruning must
+        # still take finished tasks instead.
+        task = await task_store_instance.get_task(in_progress_id)
+        task.updated_at = datetime.datetime(
+            2023, 1, 1, 11, 0, 0, tzinfo=datetime.UTC
+        ).isoformat()
+
+        dropped_ids = []
+        for i in range(3):
+            task_id = await task_store_instance.add_task(
+                TaskType.UPLOAD, f"/test/old{i}.txt", f"old{i}.txt"
+            )
+            await task_store_instance.update_task_progress(
+                task_id, status=TaskStatus.FAILED
+            )
+            task = await task_store_instance.get_task(task_id)
+            task.updated_at = datetime.datetime(
+                2023, 1, 1, 12, i, 0, tzinfo=datetime.UTC
+            ).isoformat()
+            dropped_ids.append(task_id)
+
+        # This push grows the store past the threshold; two of the three
+        # finished tasks go, the in-progress task stays despite its age.
+        newest_id = await task_store_instance.add_task(
+            TaskType.UPLOAD, "/test/new.txt", "new.txt"
+        )
+
+        all_tasks = await task_store_instance.get_all_tasks()
+        assert len(all_tasks) == 3
+        for task_id in dropped_ids[:2]:
+            assert await task_store_instance.get_task(task_id) is None
+        assert await task_store_instance.get_task(dropped_ids[2]) is not None
+        assert await task_store_instance.get_task(in_progress_id) is not None
+        assert await task_store_instance.get_task(newest_id) is not None
+
+    @pytest.mark.asyncio
+    async def test_pruning_keeps_the_store_under_the_threshold(
+        self, task_store_instance, mocker
+    ):
+        mocker.patch.object(TaskStore, "PRUNE_THRESHOLD", 4)
+        mocker.patch.object(TaskStore, "KEPT_FINISHED_TASKS", 1)
+
+        finished_ids = []
+        for i in range(4):
+            task_id = await task_store_instance.add_task(
+                TaskType.UPLOAD, f"/test/file{i}.txt", f"file{i}.txt"
+            )
+            await task_store_instance.update_task_progress(
+                task_id, status=TaskStatus.COMPLETED
+            )
+            task = await task_store_instance.get_task(task_id)
+            task.updated_at = datetime.datetime(
+                2023, 1, 1, 12, i, 0, tzinfo=datetime.UTC
+            ).isoformat()
+            finished_ids.append(task_id)
+
+        # Adding the fifth task crosses the threshold: three of the four
+        # finished tasks go, only the newest one stays.
+        newest_id = await task_store_instance.add_task(
+            TaskType.UPLOAD, "/test/new.txt", "new.txt"
+        )
+
+        all_tasks = await task_store_instance.get_all_tasks()
+        assert len(all_tasks) == 2
+        for task_id in finished_ids[:3]:
+            assert await task_store_instance.get_task(task_id) is None
+        assert await task_store_instance.get_task(finished_ids[3]) is not None
+        assert await task_store_instance.get_task(newest_id) is not None
+
+    @pytest.mark.asyncio
     async def test_task_store_concurrency(self, task_store_instance):
         """Test that the lock prevents race conditions."""
 

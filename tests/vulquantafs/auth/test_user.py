@@ -6,6 +6,12 @@ class TestUser:
         user = User("testuser")
         assert user.username == "testuser"
         assert user.readonly is True
+        assert user.admin is False
+
+    def test_user_admin_flag(self):
+        user = User("testuser", admin=True)
+        assert user.admin is True
+        assert user.readonly is True
 
     def test_readonly_user_init(self):
         user = ReadonlyUser("readonly_user")

@@ -4,9 +4,9 @@
      script, not this block. -->
 <div align="center">
 
-[![Tests](https://img.shields.io/github/actions/workflow/status/VulcanoSoftware/VulquantaFS/test.yml?branch=master&style=for-the-badge&label=tests)](https://github.com/VulcanoSoftware/VulquantaFS/actions/workflows/test.yml)
-[![Docker build](https://img.shields.io/github/actions/workflow/status/VulcanoSoftware/VulquantaFS/docker-publish.yml?branch=master&style=for-the-badge&label=docker%20build)](https://github.com/VulcanoSoftware/VulquantaFS/actions/workflows/docker-publish.yml)
-[![Docker](https://img.shields.io/badge/docker-%230db7ed.svg?style=for-the-badge&logo=docker&logoColor=white)](https://hub.docker.com/r/vulcanosoftware/vulquantafs)
+[![Tests](https://img.shields.io/github/actions/workflow/status/vulquant/VulquantaFS/test.yml?branch=master&style=for-the-badge&label=tests)](https://github.com/vulquant/VulquantaFS/actions/workflows/test.yml)
+[![Docker build](https://img.shields.io/github/actions/workflow/status/vulquant/VulquantaFS/docker-publish.yml?branch=master&style=for-the-badge&label=docker%20build)](https://github.com/vulquant/VulquantaFS/actions/workflows/docker-publish.yml)
+[![Docker](https://img.shields.io/badge/docker-%230db7ed.svg?style=for-the-badge&logo=docker&logoColor=white)](https://hub.docker.com/r/vulquant/vulquantafs)
 
 </div>
 <!-- badges-end -->
@@ -20,10 +20,10 @@
 Telegram and Discord as storage backends behind one WebDAV and SFTP
 server.
 
-[Documentation](https://vulcanosoftware.github.io/VulquantaFS/docs/) ·
-[Getting started](https://vulcanosoftware.github.io/VulquantaFS/getting-started/) ·
-[Config generator](https://vulcanosoftware.github.io/VulquantaFS/config-generator/) ·
-[Docker Hub](https://hub.docker.com/r/vulcanosoftware/vulquantafs)
+[Documentation](https://vulquant.github.io/VulquantaFS/docs/) ·
+[Getting started](https://vulquant.github.io/VulquantaFS/getting-started/) ·
+[Config generator](https://vulquant.github.io/VulquantaFS/config-generator/) ·
+[Docker Hub](https://hub.docker.com/r/vulquant/vulquantafs)
 
 </div>
 
@@ -36,36 +36,37 @@ server.
 * Optional RAID-1-style channel redundancy with automatic failover
 * Optional local disk cache with write-back uploads and multi-source
   downloads
-* Telegram Mini App with a file explorer and background task management
+* Optional per-platform outbound proxies (SOCKS4/5, HTTP, HTTPS) with a
+  kill switch that refuses to start when a proxy is unreachable
 
 ## Getting started
 
 1. Create the Telegram app, bots and channels (and optionally the Discord
    bot) with the
-   [getting-started guide](https://vulcanosoftware.github.io/VulquantaFS/getting-started/).
+   [getting-started guide](https://vulquant.github.io/VulquantaFS/getting-started/).
 2. Write your `config.yaml` in the browser with the
-   [config generator](https://vulcanosoftware.github.io/VulquantaFS/config-generator/)
+   [config generator](https://vulquant.github.io/VulquantaFS/config-generator/)
    — nothing you type leaves the page.
 3. Run the server: the
-   [deployment guide](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/deployment/)
+   [deployment guide](https://vulquant.github.io/VulquantaFS/docs/technical-users/deployment/)
    covers Docker, docker-compose, systemd and Kubernetes, and
-   [connecting clients](https://vulcanosoftware.github.io/VulquantaFS/docs/users/connecting-clients/)
+   [connecting clients](https://vulquant.github.io/VulquantaFS/docs/users/connecting-clients/)
    lists the tested WebDAV and SFTP apps.
 
 ## Documentation
 
 | Topic | Guide |
 |---|---|
-| Architecture: backends, stores, file systems | [Technical Architecture Overview](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/) |
-| Full `config.yaml` reference (stores, file systems, Discord, SFTP, listing) | [Complete Configuration Reference](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/configuration/) |
-| Connecting WebDAV and SFTP clients | [Connecting Clients](https://vulcanosoftware.github.io/VulquantaFS/docs/users/connecting-clients/) |
-| Mirroring, redundancy and the promotion runbook | [Redundancy, Mirroring & Disaster Recovery](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/redundancy-and-mirroring/) |
-| Local cache, transfer tuning and large folders | [Local Cache & Performance Tuning](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/cache-and-performance/) |
-| At-rest encryption, master salt and passphrase | [Security & At-Rest Encryption](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/encryption/) |
-| Manager API and Telegram Mini App | [Management API](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/management-api/) · [Telegram Mini App](https://vulcanosoftware.github.io/VulquantaFS/docs/users/mini-app/) |
-| Deployment with Docker, compose, systemd or Kubernetes | [Deployment](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/deployment/) |
-| Fork setup: publish under your own name | [Fork Setup & Self-Publishing](https://vulcanosoftware.github.io/VulquantaFS/docs/developers/fork-setup/) |
-| Questions and known issues | [FAQ](https://vulcanosoftware.github.io/VulquantaFS/docs/users/faq/) |
+| Architecture: backends, stores, file systems | [Technical Architecture Overview](https://vulquant.github.io/VulquantaFS/docs/technical-users/) |
+| Full `config.yaml` reference (stores, file systems, Discord, SFTP, listing) | [Complete Configuration Reference](https://vulquant.github.io/VulquantaFS/docs/technical-users/configuration/) |
+| Connecting WebDAV and SFTP clients | [Connecting Clients](https://vulquant.github.io/VulquantaFS/docs/users/connecting-clients/) |
+| Mirroring, redundancy and the promotion runbook | [Redundancy, Mirroring & Disaster Recovery](https://vulquant.github.io/VulquantaFS/docs/technical-users/redundancy-and-mirroring/) |
+| Local cache, transfer tuning and large folders | [Local Cache & Performance Tuning](https://vulquant.github.io/VulquantaFS/docs/technical-users/cache-and-performance/) |
+| At-rest encryption, master salt and passphrase | [Security & At-Rest Encryption](https://vulquant.github.io/VulquantaFS/docs/technical-users/encryption/) |
+| Manager API | [Management API](https://vulquant.github.io/VulquantaFS/docs/technical-users/management-api/) |
+| Deployment with Docker, compose, systemd or Kubernetes | [Deployment](https://vulquant.github.io/VulquantaFS/docs/technical-users/deployment/) |
+| Fork setup: publish under your own name | [Fork Setup & Self-Publishing](https://vulquant.github.io/VulquantaFS/docs/developers/fork-setup/) |
+| Questions and known issues | [FAQ](https://vulquant.github.io/VulquantaFS/docs/users/faq/) |
 
 ## Development
 
@@ -74,7 +75,7 @@ poetry install
 poetry run python main.py
 ```
 
-The [developer guide](https://vulcanosoftware.github.io/VulquantaFS/docs/developers/)
+The [developer guide](https://vulquant.github.io/VulquantaFS/docs/developers/)
 covers the local setup, the test suite, the CI workflows, the release
 process and the preview builds. Releases follow
 [SemVer](https://semver.org/) and are recorded in
@@ -89,7 +90,7 @@ Docker images publish under `${{ github.repository_owner }}`, and the
 coordinates on the first push. If your Docker Hub namespace differs from
 your GitHub username, set the repository variable `DOCKERHUB_NAMESPACE` as
 described in the
-[fork setup guide](https://vulcanosoftware.github.io/VulquantaFS/docs/developers/fork-setup/).
+[fork setup guide](https://vulquant.github.io/VulquantaFS/docs/developers/fork-setup/).
 
 </details>
 
