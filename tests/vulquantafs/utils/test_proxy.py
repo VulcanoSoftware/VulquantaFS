@@ -393,3 +393,52 @@ async def test_verify_proxy_reports_a_timeout() -> None:
     ):
         with pytest.raises(ConnectionError, match="unreachable"):
             await proxy_utils.verify_proxy(make_proxy("socks5://proxy.example:1080"))
+
+
+class TestTransientProxyFailures:
+    """A tunnel that cannot reach the target right now is not a config error.
+
+    Both socks libraries turn a SOCKS5 reply into a ``ProxyError`` that is
+    not an ``OSError``, so the retry loops keyed on ``ConnectionError`` and
+    ``TimeoutError`` gave up on the boot the moment a WARP exit node
+    answered "Host unreachable".
+    """
+
+    def test_an_unreachable_target_is_transient(self):
+        from aiohttp_socks import ProxyError as AiohttpProxyError
+        from python_socks._errors import ProxyError as SocksProxyError
+
+        for error in (
+            AiohttpProxyError("Host unreachable", error_code=0x04),
+            SocksProxyError("Network unreachable", error_code=0x03),
+            SocksProxyError("Connection refused", error_code=0x05),
+            SocksProxyError("TTL expired", error_code=0x06),
+            SocksProxyError("General SOCKS server failure", error_code=0x01),
+        ):
+            assert proxy_utils.is_transient_proxy_failure(error), error
+
+    def test_a_reply_the_proxy_rules_out_is_permanent(self):
+        from python_socks._errors import ProxyError as SocksProxyError
+
+        for error in (
+            SocksProxyError("Connection not allowed by ruleset", error_code=0x02),
+            SocksProxyError("Command not supported", error_code=0x07),
+            SocksProxyError("Address type not supported", error_code=0x08),
+        ):
+            assert not proxy_utils.is_transient_proxy_failure(error), error
+
+    def test_a_reply_without_a_code_is_given_the_benefit_of_the_doubt(self):
+        from python_socks._errors import ProxyError as SocksProxyError
+
+        assert proxy_utils.is_transient_proxy_failure(SocksProxyError("odd reply"))
+
+    def test_the_errors_the_callers_already_retry_are_not_this_helper_s_job(self):
+        from python_socks._errors import ProxyConnectionError, ProxyTimeoutError
+
+        # OSError and TimeoutError: every retry loop already takes them.
+        assert isinstance(ProxyConnectionError("refused"), OSError)
+        assert isinstance(ProxyTimeoutError("slow"), TimeoutError)
+        assert not proxy_utils.is_transient_proxy_failure(ProxyConnectionError("x"))
+
+    def test_an_unrelated_failure_is_not_a_proxy_failure(self):
+        assert not proxy_utils.is_transient_proxy_failure(ValueError("nope"))

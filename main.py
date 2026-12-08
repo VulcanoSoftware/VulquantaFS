@@ -494,6 +494,16 @@ async def main():
         )
 
 
+def _failures_in(ex: BaseException) -> List[BaseException]:
+    """Every error inside a (nested) exception group, in order."""
+    if isinstance(ex, BaseExceptionGroup):
+        found: List[BaseException] = []
+        for inner in ex.exceptions:
+            found.extend(_failures_in(inner))
+        return found
+    return [ex]
+
+
 def run() -> None:
     """Run the shared server loop without changing the process-wide policy."""
     loop_name = os.environ.get("VULQUANTAFS_EVENT_LOOP", "asyncio").strip().lower()
@@ -517,6 +527,23 @@ def run() -> None:
         # start-up work was still running: the work has unwound, all that
         # is left is a proper goodbye instead of a raw traceback.
         logger.info("VulquantaFS stopped. Goodbye!")
+    except BaseExceptionGroup as group:
+        # The start-up work runs in task groups, so the reason it failed
+        # arrives wrapped: a backend login that could not get through the
+        # proxy on this attempt, a metadata repo that refused. The
+        # operator needs that reason, not a traceback of the wrapper that
+        # buried it, and the boot ends either way.
+        failures = _failures_in(group)
+        if any(isinstance(failure, KeyboardInterrupt) for failure in failures):
+            logger.info("VulquantaFS stopped. Goodbye!")
+            return
+        for failure in failures:
+            logger.error(
+                "VulquantaFS could not start: %s: %s",
+                type(failure).__name__,
+                failure,
+            )
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

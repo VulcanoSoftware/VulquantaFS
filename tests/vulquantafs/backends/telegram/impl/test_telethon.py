@@ -1499,6 +1499,16 @@ class TestLoginAsBots:
             "vulquantafs.backends.telegram.impl.telethon.BOT_LOGIN_RETRY_DELAY", 0
         )
 
+    def test_a_proxy_reply_is_transient(self):
+        from python_socks._errors import ProxyError
+
+        assert _is_transient_telegram_login_error(
+            ProxyError("Host unreachable", error_code=4)
+        )
+        assert not _is_transient_telegram_login_error(
+            ProxyError("Connection not allowed by ruleset", error_code=2)
+        )
+
     def test_telegram_internal_errors_are_transient(self):
         transient = (
             ServerError(request=None, message="internal issue"),

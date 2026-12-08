@@ -370,6 +370,33 @@ class TestLogin:
         clients.extend([failing, bot])
         assert await login_as_bot("token", retry_interval=0) is bot
 
+    async def test_retries_a_proxy_that_cannot_reach_discord(self, clients):
+        # The reported boot failure: WARP answered SOCKS5 "Host
+        # unreachable", which aiohttp_socks raises as a ProxyError that is
+        # not an OSError, so the login abandoned the boot instead of
+        # waiting out the hiccup.
+        from aiohttp_socks import ProxyError
+
+        failing = make_bot(login_error=ProxyError("Host unreachable", error_code=4))
+        bot = make_bot()
+        clients.extend([failing, bot])
+        assert await login_as_bot("token", retry_interval=0) is bot
+        failing.close.assert_awaited_once()
+
+    async def test_a_ruleset_refusal_is_not_retried(self, clients):
+        from aiohttp_socks import ProxyError
+
+        failing = make_bot(
+            login_error=ProxyError("Connection not allowed by ruleset", error_code=2)
+        )
+        spare = make_bot()
+        clients.extend([failing, spare])
+        with pytest.raises(ProxyError):
+            await login_as_bot("token", retry_interval=0)
+        failing.close.assert_awaited_once()
+        # The spare client was never built: the refusal is final.
+        assert clients == [spare]
+
     async def test_invalid_token_is_not_retried(self, clients):
         failing = make_bot(login_error=discord.LoginFailure("Improper token"))
         clients.extend([failing, make_bot()])

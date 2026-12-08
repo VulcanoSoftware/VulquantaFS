@@ -36,6 +36,7 @@ from vulquantafs.utils.proxy import (
     aiohttp_connector,
     aiohttp_request_proxy,
     discord_proxy_kwargs,
+    is_transient_proxy_failure,
 )
 
 logger = logging.getLogger(__name__)
@@ -78,8 +79,9 @@ def _to_message_resp(message: discord.Message) -> MessageResp:
 def is_transient(ex: Exception) -> bool:
     """Whether a retry of the failed request is likely to succeed.
 
-    Rate limits, server errors, timeouts and connection failures are
-    transient; other client errors (permissions, bad requests) are not.
+    Rate limits, server errors, timeouts, connection failures and a proxy
+    that could not reach Discord on this attempt are transient; other
+    client errors (permissions, bad requests) are not.
     """
     if isinstance(ex, discord.RateLimited):
         return True
@@ -89,6 +91,8 @@ def is_transient(ex: Exception) -> bool:
             return True
         if 400 <= status < 500:
             return False
+    if is_transient_proxy_failure(ex):
+        return True
     return isinstance(ex, (asyncio.TimeoutError, ConnectionError, IOError))
 
 
