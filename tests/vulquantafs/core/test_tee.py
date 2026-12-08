@@ -27,6 +27,7 @@ from vulquantafs.core.repository.impl import (
     StoreFileContentRepository,
 )
 from vulquantafs.core import tee as tee_module
+from vulquantafs.core.tee import TeeResult
 from vulquantafs.core.tee import TeeBranch, TeeFileMessage, TeeUpload
 from vulquantafs.errors import TechnicalError
 from vulquantafs.reqres import (
@@ -686,7 +687,9 @@ class TestTeePrimarySupervision:
 
         return TeeUpload(msg, {mirror_key: upload_mirror(branch)})
 
-    async def run_with_primary(self, upload, data: bytes = DATA) -> TeeUpload:
+    async def run_with_primary(
+        self, upload, data: bytes = DATA
+    ) -> tuple[TeeUpload, TeeResult]:
         tee = self.tee_upload(data)
         result = await tee.run("tg", upload, 4096)
         return tee, result
@@ -723,7 +726,9 @@ class TestTeePrimarySupervision:
         )
 
         assert isinstance(result.primary, Exception)
-        assert sum(result.mirrors["dc"].part_sizes) == len(DATA)
+        mirror = result.mirrors["dc"]
+        assert isinstance(mirror, Replica)
+        assert sum(mirror.part_sizes) == len(DATA)
 
     async def test_a_slow_but_progressing_primary_is_not_cut_off(self, monkeypatch):
         monkeypatch.setattr(tee_module, "PRIMARY_CONFIRM_GRACE_SECONDS", 2.0)
@@ -739,7 +744,9 @@ class TestTeePrimarySupervision:
         _, result = await asyncio.wait_for(self.run_with_primary(slow_primary), 5)
 
         assert result.primary == [SentFileMessage(message_id=1, size=len(DATA))]
-        assert sum(result.mirrors["dc"].part_sizes) == len(DATA)
+        mirror = result.mirrors["dc"]
+        assert isinstance(mirror, Replica)
+        assert sum(mirror.part_sizes) == len(DATA)
 
     async def test_a_stalled_primary_hands_the_write_to_the_mirror(
         self, mocker, monkeypatch

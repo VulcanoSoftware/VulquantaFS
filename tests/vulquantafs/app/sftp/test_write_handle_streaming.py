@@ -452,7 +452,7 @@ class TestCloseAnswersWithinTheClientBudget:
 
         assert time.monotonic() - started < 5
         assert ops.digests == {}
-        assert handle._task.done()
+        assert handle._task is not None and handle._task.done()
 
     async def test_a_slow_but_answering_store_is_not_aborted(self, monkeypatch):
         monkeypatch.setattr(handles, "CLOSE_CONFIRM_BUDGET_SECONDS", 2.0)
