@@ -35,7 +35,6 @@ from vulquantafs.utils.proxy import (
     aiohttp_connector,
     aiohttp_request_proxy,
     discord_proxy_kwargs,
-    is_transient_proxy_error,
 )
 
 logger = logging.getLogger(__name__)
@@ -80,12 +79,7 @@ def is_transient(ex: Exception) -> bool:
 
     Rate limits, server errors, timeouts and connection failures are
     transient; other client errors (permissions, bad requests) are not.
-    A SOCKS proxy failure reply such as ``Host unreachable`` counts as
-    transient too, unless the reply code says the proxy will refuse the
-    connection no matter how often it is retried (0x02, 0x07, 0x08).
     """
-    if is_transient_proxy_error(ex):
-        return True
     if isinstance(ex, discord.RateLimited):
         return True
     status: Any = getattr(ex, "status", None)

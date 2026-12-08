@@ -70,9 +70,6 @@ network:
     telegram: "socks5://user:pass@proxy.example:1080"
     github: "http://proxy.example:8080"
 
-memory:
-  max_mb: 2048
-
 vulquantafs:
   users:
     admin:
@@ -160,13 +157,6 @@ Optional per-platform outbound proxies plus the kill switch. The whole section c
 
 - **`backends.<platform>`** *(optional)*: `telegram`, `discord`, `github` or `gitlab`, each with its own proxy url — `socks5://user:pass@host:1080`, `socks5h://host:1080` (socks5 with the hostname resolved at the proxy), `socks4://host:1080`, `http://user:pass@host:8080` or `https://host:8080`, written as a plain url string or a `{url: ...}` mapping. Every connection the server makes to that platform (the Telegram and Discord channels, the GitHub and GitLab metadata repositories) runs through the configured proxy; there is no direct fallback. Note that `https` proxies are only spoken by the GitHub metadata store: the Telegram, Discord and GitLab client libraries tunnel through socks or a plain http proxy, and a proxy whose scheme a platform cannot speak stops the start-up with a clear error.
 - **`kill_switch`** *(bool, default `false`)*: when `true`, the server checks the configured proxy of every platform it actually uses at startup and refuses to start when one is unreachable, so a broken tunnel cannot silently send backend traffic around it.
-
----
-
-### 2a. `memory` Section
-Optional memory budget used to refuse new work under pressure. The whole section can be left out.
-
-- **`max_mb`** *(int, optional)*: the process's memory budget in MiB. When it is not set, the cap is taken from the container's cgroup memory limit (the docker `--memory` value the config generator writes), so a deployment with docker limits is guarded by default. While the resident memory sits past 90% of the cap, new uploads (SFTP OPEN-for-write and WebDAV PUT) and new SFTP sessions are refused; the uploads already running are not interrupted, and new work is admitted again as soon as the memory drops.
 
 ---
 

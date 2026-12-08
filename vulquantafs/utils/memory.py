@@ -68,12 +68,6 @@ TRACEMALLOC_FRAME_DEPTH = 25
 # disables the trigger.
 TRACEMALLOC_TRIGGER_MIB = 2048.0
 
-# The resident memory at which the memory gate refuses new work, as a
-# fraction of the cap. The gate exists to keep an upload storm from
-# pushing the process into swap-thrash, which is where the test runs
-# died; below the fraction the running uploads are left alone.
-MEMORY_PRESSURE_FRACTION = 0.9
-
 _libc: Optional[ctypes.CDLL] = None
 _arena_cap_logged = False
 _gc_frozen = False
@@ -164,87 +158,6 @@ def _resident_mib() -> Optional[float]:
         return int(fields[1]) * os.sysconf("SC_PAGE_SIZE") / (1024 * 1024)
     except (OSError, IndexError, ValueError):
         return None
-
-
-def _cgroup_memory_limit_mib() -> Optional[float]:
-    """The container's memory cap in MiB, when one is set.
-
-    The same reading the start-up report makes: what the container may
-    use matters more than what the host has, and it is what the docker
-    limits the config generator writes come down to."""
-    from vulquantafs.utils.startup_report import _cgroup_memory_limit
-
-    limit = _cgroup_memory_limit()
-    return None if limit is None else limit / (1024 * 1024)
-
-
-class MemoryGate:
-    """Refuses new work while the resident memory sits near its cap.
-
-    The cap is the configured ``memory.max_mb``; without one it is the
-    cgroup limit, so a deployment with docker limits is guarded by
-    default and an explicit setting is never fought. With neither, the
-    gate lets everything through. "New work" is a fresh upload or a
-    fresh SFTP session; the uploads already running are not interrupted,
-    because aborting them would leave more clients retrying into the
-    same pressure than letting them finish.
-    """
-
-    def __init__(self, max_mb: Optional[int] = None):
-        self._cap_mib = float(max_mb) if max_mb else _cgroup_memory_limit_mib()
-
-    @property
-    def cap_mib(self) -> Optional[float]:
-        return self._cap_mib
-
-    @property
-    def pressure_mib(self) -> Optional[float]:
-        """The resident memory from which the gate refuses."""
-        if self._cap_mib is None:
-            return None
-        return self._cap_mib * MEMORY_PRESSURE_FRACTION
-
-    def admit(self) -> bool:
-        """Whether one more upload or session fits under the cap."""
-        cap = self._cap_mib
-        if cap is None:
-            return True
-        resident = _resident_mib()
-        if resident is None:
-            return True
-        if resident < cap * MEMORY_PRESSURE_FRACTION:
-            return True
-        logger.warning(
-            "Memory gate closed: %.0f MiB resident of a %.0f MiB cap; "
-            "refusing new uploads and SFTP sessions until it drops",
-            resident,
-            cap,
-        )
-        return False
-
-
-_memory_gate: Optional[MemoryGate] = None
-
-
-def configure_memory_gate(max_mb: Optional[int]) -> MemoryGate:
-    """Build the process-wide gate from the config; called once at boot."""
-    global _memory_gate
-    _memory_gate = MemoryGate(max_mb)
-    gate = _memory_gate
-    if gate.cap_mib is not None:
-        logger.info(
-            "Memory gate armed: new uploads and SFTP sessions are refused "
-            "past %.0f MiB resident (cap %.0f MiB)",
-            gate.pressure_mib,
-            gate.cap_mib,
-        )
-    return gate
-
-
-def memory_admits() -> bool:
-    """Whether new work fits under the memory cap (always yes unconfigured)."""
-    gate = _memory_gate
-    return True if gate is None else gate.admit()
 
 
 def freeze_boot_objects() -> None:

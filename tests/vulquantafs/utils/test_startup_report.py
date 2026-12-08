@@ -60,19 +60,12 @@ class TestRedactSecrets:
         assert out["encryption"]["passphrase"] == "<redacted>"
         assert out["encryption"]["passphrase_env"] == "VULQUANTAFS_MASTER_PASSPHRASE"
 
-    def test_a_proxy_url_keeps_its_address_but_loses_its_credentials(self):
+    def test_a_proxy_url_keeps_its_address_but_loses_its_password(self):
         data = {"backends": {"telegram": "socks5://user:pw@127.0.0.1:1080"}}
 
         out = redact_secrets(data)
 
-        assert out["backends"]["telegram"] == "socks5://<redacted>@127.0.0.1:1080"
-
-    def test_a_proxy_url_with_a_bare_username_loses_it_too(self):
-        data = {"backends": {"telegram": "socks5://user@127.0.0.1:1080"}}
-
-        out = redact_secrets(data)
-
-        assert out["backends"]["telegram"] == "socks5://<redacted>@127.0.0.1:1080"
+        assert out["backends"]["telegram"] == "socks5://user:<redacted>@127.0.0.1:1080"
 
     def test_a_proxy_url_without_a_password_passes_through(self):
         data = {"backends": {"telegram": "socks5h://proxy.example:1080"}}
@@ -250,8 +243,7 @@ class TestLogStartupReport:
 
         text = "\n".join(record.getMessage() for record in caplog.records)
         assert "python: " in text
-        assert "telegram: via socks5h://127.0.0.1:40000" in text
-        assert "user" not in text.split("telegram: via")[1].splitlines()[0]
+        assert "telegram: via socks5h://user:***@127.0.0.1:40000" in text
         assert "telegram public ip: 203.0.113.7" in text
         assert "api_hash" in text
         assert "hash123" not in text

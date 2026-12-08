@@ -18,7 +18,6 @@ from typing import (
 from vulquantafs.utils.logger import setup_logging
 from vulquantafs.utils.memory import (
     configure_allocator,
-    configure_memory_gate,
     freeze_boot_objects,
     maybe_start_tracemalloc,
 )
@@ -432,9 +431,6 @@ def _log_goodbye(logger: logging.Logger, elapsed: float) -> None:
 async def main():
     logger = logging.getLogger(__name__)
     config = get_config()
-    # Before any client can upload: the gate decides whether new work is
-    # admitted, and the cap is read from the config or the cgroup limit.
-    configure_memory_gate(config.memory.max_mb)
     # First thing after the config exists: the environment and the
     # secret-free config, so every later log (and bug report) starts
     # from the same clear picture.
@@ -575,30 +571,6 @@ def _run_loop(loop: asyncio.AbstractEventLoop, coro: Coroutine[Any, Any, None]) 
             loop.close()
 
 
-def _boot_failure_causes(error: BaseException) -> List[BaseException]:
-    """Flatten a failure (an exception group in particular) into the
-    individual causes a start-up log should name."""
-    if isinstance(error, BaseExceptionGroup):
-        causes: List[BaseException] = []
-        for cause in error.exceptions:
-            causes.extend(_boot_failure_causes(cause))
-        return causes
-    return [error]
-
-
-def _report_boot_failure(error: BaseException) -> None:
-    """Name every cause of a failed start-up on one line each.
-
-    The backend logins run in a task group, so their failures arrive
-    packed in an exception group; a bare traceback would bury the actual
-    causes under the wrapping machinery. Each cause gets its own
-    ``VulquantaFS could not start`` line, and the process still exits 1.
-    """
-    logger = logging.getLogger(__name__)
-    for cause in _boot_failure_causes(error):
-        logger.error("VulquantaFS could not start: %s", cause)
-
-
 def run() -> None:
     """Run the shared server loop without changing the process-wide policy."""
     logger = logging.getLogger(__name__)
@@ -631,12 +603,6 @@ def run() -> None:
         # unwound; all that is left is a proper goodbye instead of a
         # raw traceback.
         logger.info("VulquantaFS stopped before it finished starting. Goodbye!")
-    except BaseExceptionGroup as group:
-        _report_boot_failure(group)
-        raise SystemExit(1) from group
-    except Exception as error:
-        _report_boot_failure(error)
-        raise SystemExit(1) from error
     finally:
         signal.signal(signal.SIGINT, original_sigint)
 
