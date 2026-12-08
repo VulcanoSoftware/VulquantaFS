@@ -117,6 +117,16 @@ the fact on the commits that shipped them.
   frontend builds with `NEXT_BASE_PATH` and the docs with
   `DOCS_BASE_URL`, which is what puts a preview under its own path.
 
+- The config generator has a **Maximum RAM** field: pick a ceiling and the
+  generated `docker run` and `podman run` commands carry it as `--memory`
+  with the same amount of swap in `--memory-swap`, and the compose file as
+  `mem_limit` and `memswap_limit`. The cap lives on the container, not in
+  `config.yaml`, so it holds for everything the server does; leaving it at 0
+  keeps the commands free of the flags. Equal memory and swap leaves the
+  container no swap to fall back on, so the server frees unused memory
+  instead of slowing down; the deployment guide gained a Memory section, and
+  sample ceilings are 2048 MB, or at least 1500 MB with several bots.
+
 ### Removed
 
 - The Telegram Mini App. Its pages under `/telegram-mini-app` (the file

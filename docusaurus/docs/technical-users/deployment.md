@@ -182,6 +182,39 @@ sudo systemctl enable --now vulquantafs
 
 The HTTP server (WebDAV, Manager API, `/login`) has no TLS settings. Terminate TLS in a reverse proxy in front of port `1900` if clients connect over untrusted networks. SFTP is encrypted by SSH itself.
 
+## Memory
+
+Nothing in `config.yaml` caps the memory of the server: the container engine
+is what holds it to a number, and it holds for everything the process does,
+whatever the load. Give `docker run` (or `podman run`) a ceiling with
+`--memory`, and the same amount of swap with `--memory-swap`:
+
+```bash
+docker run -d \
+  --name vulquantafs \
+  --restart unless-stopped \
+  --memory=2048m --memory-swap=2048m \
+  ...
+```
+
+In a compose file the same two settings are `mem_limit` and `memswap_limit`:
+
+```yaml
+services:
+  vulquantafs:
+    image: <namespace>/vulquantafs:latest
+    mem_limit: 2048m
+    memswap_limit: 2048m
+```
+
+A `--memory-swap` equal to `--memory` (compose: `memswap_limit`) leaves the
+container no swap, so the server frees memory instead of swapping — a
+swapped-out server serves far slower than one that gives up its unused pages.
+Count on at least 1500 MB with several bots, and leave room for the operating
+system on top: a container that goes over its cap is killed, and that ceiling
+belongs above what the server needs, not on it. The config generator has a
+**Maximum RAM** field that writes both flags and both compose settings.
+
 ---
 
 ## Data Directory Structure

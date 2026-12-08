@@ -286,6 +286,9 @@ export default function ConfigGenerator() {
   const [withUserAccountDownload, setWithUserAccountDownload] = useState(false);
 
   const [config, setConfig] = useState<ConfigData>(defaultConfig);
+  // Not part of the config file: the config generator turns this number into
+  // the memory cap on the container it writes the commands for.
+  const [memoryLimitMb, setMemoryLimitMb] = useState(0);
   // Outcome of the last "Load Existing config.yaml", shown above the form.
   const [importResult, setImportResult] = useState<{
     severity: "success" | "error";
@@ -2357,6 +2360,36 @@ export default function ConfigGenerator() {
                 </>
               )}
             </FormSection>
+
+            <FormSection title="Maximum RAM (Optional)">
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                How much RAM VulquantaFS may use at most. The config file has
+                no setting for this: the ceiling is put on the container, so
+                it holds for everything the server does, whatever the load.
+                Leave it at 0 when the container may use the memory of the
+                whole machine.
+              </Typography>
+              <ConfigTextField
+                label="Maximum RAM (MB, 0 = no limit)"
+                type="number"
+                value={memoryLimitMb}
+                onChange={(e) => setMemoryLimitMb(parseInt(e.target.value) || 0)}
+                helperText={
+                  memoryLimitMb > 0 && memoryLimitMb < 512
+                    ? "Below 512 MB the server has little room for its own work"
+                    : "The Docker and Podman commands below carry it as a hard cap"
+                }
+                width={260}
+              />
+              <Typography variant="body2" color="text.secondary">
+                The commands add <code>--memory</code> and{" "}
+                <code>--memory-swap</code> with the same number (compose:{" "}
+                <code>mem_limit</code> and <code>memswap_limit</code>), so the
+                container gets no swap and frees memory instead of slowing to
+                a crawl. Count on at least 1500 MB with several bots, and leave
+                room for the operating system on top.
+              </Typography>
+            </FormSection>
           </Paper>
         </Box>
 
@@ -2533,6 +2566,7 @@ export default function ConfigGenerator() {
                 config.network.proxies,
                 config.network.locations
               )}
+              memoryLimitMb={memoryLimitMb}
             />
           </Paper>
         </Box>
