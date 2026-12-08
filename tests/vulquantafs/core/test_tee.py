@@ -663,6 +663,42 @@ class TestWritePath:
         assert not version.has_copy_in("tg:1")
         assert b"".join(dc.document_of(mid) for mid in version.message_ids) == DATA
 
+    async def test_a_primary_that_ignores_its_cancellation_does_not_hang_the_save(
+        self, mocker
+    ):
+        """A cut primary whose backend client never unwinds from the
+        cancellation must not hold the save hostage: the tee completes on
+        the mirror after a short unwind window and leaves the stuck store
+        task to end on its own. The outage test died exactly like this --
+        the mirror held every byte, the Telegram primary sat out a flood
+        wait that ignored the cut, and the SFTP CLOSE answer waited past
+        FileZilla's 20 s inactivity timeout."""
+        mocker.patch("vulquantafs.core.tee.PRIMARY_DONE_GRACE_SECONDS", 0.5)
+        mocker.patch("vulquantafs.core.tee.PRIMARY_STALL_POLL_SECONDS", 0.05)
+        mocker.patch("vulquantafs.core.tee.PRIMARY_UNWIND_SECONDS", 0.5)
+        tg, dc = telegram_like(), discord_like()
+        stack = await Stack(tg, dc).init()
+        release = asyncio.Event()
+        original = tg.upload
+
+        async def upload_and_swallow_cancellation(msg):
+            await original(msg)  # the stream is consumed, the confirm never comes
+            try:
+                await asyncio.shield(release.wait())
+            except asyncio.CancelledError:
+                await release.wait()  # the cancellation never takes effect
+
+        mocker.patch.object(tg, "upload", side_effect=upload_and_swallow_cancellation)
+
+        await asyncio.wait_for(stack.put("a.bin", DATA), 5)
+        assert stack.mirror_group.primary_dead()
+
+        release.set()
+        version = await stack.version("a.bin")
+        assert version.store == dc.key
+        assert not version.has_copy_in("tg:1")
+        assert b"".join(dc.document_of(mid) for mid in version.message_ids) == DATA
+
     async def test_a_primary_that_stops_consuming_starves_the_mirrors_no_longer(
         self, mocker
     ):
