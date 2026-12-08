@@ -1008,14 +1008,15 @@ class ProxyConfig:
         return self.parsed.password
 
     def display(self) -> str:
-        """The url with the password masked, safe for logs."""
+        """The url with the whole userinfo gone, safe for logs.
+
+        A username is half of a credential: alone it invites a password
+        guess, next to a masked password it narrows the attack, so a
+        proxied url is logged without any of its userinfo at all."""
         p = self.parsed
         netloc = p.hostname or ""
         if p.port is not None:
             netloc = f"{netloc}:{p.port}"
-        if p.username is not None:
-            secret = "***" if p.password is not None else ""
-            netloc = f"{p.username}:{secret}@{netloc}"
         return urllib.parse.urlunparse(p._replace(netloc=netloc))
 
 
