@@ -34,7 +34,7 @@ import logging
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, AsyncGenerator, Awaitable, Callable, Deque, Dict, List
+from typing import Any, AsyncGenerator, Awaitable, Callable, Deque, Dict, List, Set
 
 from vulquantafs.errors import TechnicalError
 from vulquantafs.reqres import (
@@ -70,6 +70,13 @@ PRIMARY_STALL_POLL_SECONDS = 0.5
 # so a healthy primary gets a fresh grace on recovery instead of being
 # cut the instant the loop resumes.
 PRIMARY_DONE_GRACE_SECONDS = 5.0
+
+# After the supervisor cuts a stalled primary, its store task still has to
+# unwind -- a backend client can sit in a call that is slow to cancel. The
+# tee waits this long for that unwind, then completes the save on the
+# mirrors and leaves the store task to end on its own: the client's CLOSE
+# must not inherit a backend's stuck cancellation.
+PRIMARY_UNWIND_SECONDS = 3.0
 
 # While the stream is still open, a primary whose branch is full and that
 # has not consumed anything for this long is stalling the shared source:
@@ -270,6 +277,7 @@ class TeeUpload:
         self, message: TeeFileMessage, uploads: Dict[str, MirrorUpload]
     ) -> None:
         self.message = message
+        self._cut = False
         self._branches = {branch.key: branch for branch in message.branches}
         self._tasks: Dict[str, asyncio.Task[Replica]] = {
             key: asyncio.create_task(
@@ -395,6 +403,7 @@ class TeeUpload:
                         primary_branch.key,
                     )
                     break
+            self._cut = True
             await primary_branch.detach()
             primary_task.cancel()
 
@@ -409,9 +418,9 @@ class TeeUpload:
             # If every store stopped, don't leave the producer blocked
             # waiting for the client to send more data.
             total = await producer if producer in done or source_finished else None
-            await consumers
+            abandoned_primary = await self._await_consumers(consumers, primary_branch)
             outcomes = self._outcomes()
-            if primary_task.cancelled():
+            if not primary_task.done() or primary_task.cancelled():
                 mirror_errors = [
                     error for error in outcomes.values() if isinstance(error, Exception)
                 ]
@@ -425,8 +434,10 @@ class TeeUpload:
                     outcome: BaseException | None = mirror_errors[0]
                 else:
                     outcome = TechnicalError("Primary upload cancelled")
-            else:
+            elif not abandoned_primary:
                 outcome = primary_task.exception()
+            else:
+                outcome = None
             if outcome is not None and not isinstance(outcome, Exception):
                 raise outcome
             return TeeResult(
@@ -439,8 +450,40 @@ class TeeUpload:
                 supervisor.cancel()
             producer.cancel()
             consumers.cancel()
-            await asyncio.gather(producer, consumers, return_exceptions=True)
+            # A primary that ignores its cancellation must not keep this
+            # cleanup waiting either.
+            unwinding: Set["asyncio.Future[Any]"] = {producer, consumers}
+            await asyncio.wait(unwinding, timeout=PRIMARY_UNWIND_SECONDS)
             await self.abort()
+
+    async def _await_consumers(
+        self,
+        consumers: "asyncio.Future[Any]",
+        primary_branch: TeeBranch,
+    ) -> bool:
+        """Wait for the store tasks; return whether the primary was left behind.
+
+        Until the supervisor cuts the primary, its task is simply part of
+        the gather. After the cut only its unwinding is outstanding, and a
+        backend client can be slow to cancel: bounded past
+        ``PRIMARY_UNWIND_SECONDS``, the save then completes on the mirrors
+        (which have finished -- the supervisor only cuts once they have)
+        while the store task ends in its own time.
+        """
+        while not consumers.done() and not self._cut:
+            await asyncio.wait({consumers}, timeout=PRIMARY_STALL_POLL_SECONDS)
+        if consumers.done():
+            return False
+        try:
+            await asyncio.wait_for(asyncio.shield(consumers), PRIMARY_UNWIND_SECONDS)
+            return False
+        except asyncio.TimeoutError:
+            logger.warning(
+                "Primary store %s ignored the cut; completing the save on the "
+                "mirror store and leaving its upload to end on its own",
+                primary_branch.key,
+            )
+            return True
 
     async def collect(self) -> Dict[str, Replica | Exception]:
         """Wait for every mirror; a failed one is returned as its error."""
