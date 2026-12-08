@@ -455,9 +455,14 @@ async def main():
     # is masked there, wherever it came from.
     register_config_secrets(config)
     log_startup_report(config)
-    # Bound the heap arenas before the backend sessions and the store
-    # writers exist: the setting only limits arenas created after it.
-    tune_allocator()
+    # Bound the heap arenas and keep transfer buffers on the mmap path,
+    # before the backend sessions and the store writers exist: both
+    # settings only apply to allocations made after them.
+    if tune_allocator():
+        logger.info(
+            "Allocator tuned: buffers above 256 KiB are mmapped, two arenas, "
+            "freed pages handed back"
+        )
     # Size and dates read by listings since the last write (see the
     # shutdown): the watchdog reads the loop's pace off them while a
     # stall is ongoing, before any handler could log it.

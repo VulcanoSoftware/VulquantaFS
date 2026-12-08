@@ -187,6 +187,20 @@ the fact on the commits that shipped them.
 
 ### Fixed
 
+- The process no longer grows with every uploaded file until the container
+  kills it. The FileZilla test ran 7 206 files through SFTP and the server
+  was killed just past 7 200, after which every retry was refused for the
+  rest of the run: glibc raises its mmap threshold after the first large
+  block is freed, so every following 512 KiB upload buffer came out of a
+  heap arena and stayed there when it was freed -- about a third of a
+  megabyte per file, 895 MiB to 2 GiB over 6 000 uploads. The threshold is
+  now pinned at 256 KiB with `mallopt`, below the smallest buffer a
+  transfer moves, so freed buffers leave the process at once and the
+  ceiling is never reached. The memory keeper also writes one `Memory:`
+  line every five minutes with the resident size next to the Python heap
+  block count, so a log that ends in a kill shows whether the code leaked
+  or the allocator held on, and it trims from a quarter of the ceiling
+  instead of half.
 - A download no longer fails because the store was away for a moment. The
   read of a file's descriptor used to give up on the first refusal, so a
   transfer that started while the primary store was reconnecting -- a

@@ -32,10 +32,17 @@ class TestAllocator:
         with patch.object(memory, "_libc", return_value=libc):
             assert memory.tune_allocator() is True
 
-        assert libc.mallopt.call_args_list[0].args == (memory.M_ARENA_MAX, 2)
+        # Large buffers first: a transfer allocates hundreds of KiB at a
+        # time, and only the mmap path gives them back to the kernel when
+        # they are freed.
+        assert libc.mallopt.call_args_list[0].args == (
+            memory.M_MMAP_THRESHOLD,
+            256 * 1024,
+        )
+        assert libc.mallopt.call_args_list[1].args == (memory.M_ARENA_MAX, 2)
         # The trim threshold rides along: the default 128 KiB leaves every
         # smaller hole in the heap for good.
-        assert libc.mallopt.call_args_list[1].args == (
+        assert libc.mallopt.call_args_list[2].args == (
             memory.M_TRIM_THRESHOLD,
             64 * 1024,
         )
@@ -179,6 +186,33 @@ class TestKeeper:
             await keeper.tick(now=131.0)
 
         assert trim.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_the_cost_of_the_process_is_logged_every_interval(self, caplog):
+        caplog.set_level("INFO")
+        guard = memory.MemoryGuard(max_mb=200)
+        keeper = memory.MemoryKeeper(guard, memory_log_interval=300.0)
+
+        with (
+            patch.object(memory.MemoryGuard, "pressure", new=property(lambda _: 0.4)),
+            patch.object(
+                memory.MemoryGuard,
+                "usage_bytes",
+                new=property(lambda _: 80 * memory.MIB),
+            ),
+            patch.object(memory, "trim", return_value=False),
+            patch.object(memory.sys, "getallocatedblocks", return_value=1234),
+        ):
+            # The clock starts at zero, so the first line comes one
+            # interval in; the next one a full interval after that.
+            await keeper.tick(now=100.0)
+            await keeper.tick(now=401.0)
+            await keeper.tick(now=701.0)
+
+        lines = [line for line in caplog.text.splitlines() if "Memory:" in line]
+        assert len(lines) == 2
+        assert "80 MiB of 200 MiB (40%)" in lines[0]
+        assert "1234 Python heap blocks" in lines[0]
 
     @pytest.mark.asyncio
     async def test_tracemalloc_switches_on_near_the_ceiling_and_reports(self, caplog):
