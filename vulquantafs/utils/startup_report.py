@@ -46,8 +46,8 @@ _SECRET_KEYS = (
     "tokens",
 )
 
-_PROXY_URL_WITH_PASSWORD = re.compile(
-    r"^([a-z][a-z0-9+.-]*://)([^@/:\s]+):([^@\s]+)@", re.IGNORECASE
+_PROXY_URL_WITH_CREDENTIALS = re.compile(
+    r"^([a-z][a-z0-9+.-]*://)[^@/\s]+@", re.IGNORECASE
 )
 
 # The project mark, drawn in block letters, so the specs panel reads
@@ -80,7 +80,8 @@ def redact_secrets(node: Any) -> Any:
 
     Key names stay intact so the report still reads as a config;
     non-empty secrets become ``<redacted>`` and a proxy url keeps its
-    scheme, host and port but loses its password.
+    scheme, host and port but loses its whole userinfo -- a username is
+    half of a credential, so none of it survives into the report.
     """
     if isinstance(node, dict):
         redacted: Dict[Any, Any] = {}
@@ -88,8 +89,8 @@ def redact_secrets(node: Any) -> Any:
             if isinstance(key, str) and key in _SECRET_KEYS:
                 redacted[key] = _redact_secret_value(value)
             elif isinstance(value, str):
-                redacted[key] = _PROXY_URL_WITH_PASSWORD.sub(
-                    rf"\g<1>\g<2>:{_REDACTED}@", value
+                redacted[key] = _PROXY_URL_WITH_CREDENTIALS.sub(
+                    rf"\g<1>{_REDACTED}@", value
                 )
             else:
                 redacted[key] = redact_secrets(value)

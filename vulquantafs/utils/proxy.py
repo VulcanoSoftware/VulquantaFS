@@ -16,12 +16,20 @@ from typing import Any, Dict, Optional, Tuple, Type
 import aiohttp
 import requests
 import urllib3
+from python_socks import ProxyError
 
 from vulquantafs.config import ProxyConfig
 
 logger = logging.getLogger(__name__)
 
 VERIFY_TIMEOUT_SECONDS = 10.0
+
+# RFC 1928 SOCKS replies that describe a misconfiguration rather than an
+# outage: 0x02 connection not allowed by ruleset, 0x07 command not
+# supported, 0x08 address type not supported. Every other reply -- host
+# unreachable, network unreachable, refused, TTL expired, general failure
+# -- can clear on its own and counts as transient.
+SOCKS_PERMANENT_REPLY_CODES = frozenset({0x02, 0x07, 0x08})
 
 # The tunnel schemes the client stacks actually speak. Telethon and
 # Pyrogram ride python-socks, which knows socks4/socks5 and plain http
@@ -38,6 +46,23 @@ PLATFORM_PROXY_SCHEMES = {
     "github": ALL_PROXY_SCHEMES,
     "gitlab": SOCKS_AND_HTTP_SCHEMES,
 }
+
+
+def is_transient_proxy_error(ex: BaseException) -> bool:
+    """Whether a SOCKS proxy failure can clear on its own.
+
+    The Telegram and Discord logins retry transient failures: a proxy
+    that answers a SOCKS failure reply such as ``Host unreachable`` is
+    an outage, not a config error, and the retry loop may outlive it.
+    Only the replies that no retry can fix -- a ruleset forbidding the
+    connection, a command or address type the proxy cannot speak --
+    stay fatal. Other failure shapes (the TCP connect to the proxy
+    itself, a timeout) surface as ``ConnectionError``/``TimeoutError``
+    and were already treated as transient by the callers.
+    """
+    if not isinstance(ex, ProxyError):
+        return False
+    return getattr(ex, "error_code", None) not in SOCKS_PERMANENT_REPLY_CODES
 
 
 def validate_platform_proxy(platform: str, proxy: ProxyConfig) -> None:

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import discord
 import pytest
+from python_socks import ProxyError
 
 from vulquantafs.backends.discord.client import DiscordBotAPI, login_as_bot
 from vulquantafs.errors import MessageNotFound, TechnicalError
@@ -369,6 +370,26 @@ class TestLogin:
         bot = make_bot()
         clients.extend([failing, bot])
         assert await login_as_bot("token", retry_interval=0) is bot
+
+    async def test_retries_a_transient_socks_proxy_error(self, clients):
+        """A proxy outage such as ``Host unreachable`` (reply 0x04) can
+        clear while the login retries."""
+        failing = make_bot(login_error=ProxyError("Host unreachable", error_code=0x04))
+        bot = make_bot()
+        clients.extend([failing, bot])
+        assert await login_as_bot("token", retry_interval=0) is bot
+        failing.close.assert_awaited_once()
+
+    async def test_a_permanent_socks_reply_is_not_retried(self, clients):
+        """A ruleset refusal (0x02), an unsupported command (0x07) or an
+        unsupported address type (0x08) is a config error: retrying only
+        delays the failure."""
+        for code in (0x02, 0x07, 0x08):
+            failing = make_bot(login_error=ProxyError("proxy refuses", error_code=code))
+            clients.append(failing)
+            with pytest.raises(ProxyError):
+                await login_as_bot("token")
+            failing.close.assert_awaited_once()
 
     async def test_invalid_token_is_not_retried(self, clients):
         failing = make_bot(login_error=discord.LoginFailure("Improper token"))

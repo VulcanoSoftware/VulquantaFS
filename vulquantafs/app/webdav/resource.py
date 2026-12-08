@@ -11,6 +11,7 @@ from vulquantafs.core import Client, Ops
 from vulquantafs.core.model import TGFSFileDesc, TGFSFileRef
 from vulquantafs.errors import TechnicalError
 from vulquantafs.reqres import FileContent
+from vulquantafs.utils.memory import memory_admits
 
 
 class Resource(_Resource):
@@ -79,6 +80,11 @@ class Resource(_Resource):
         )
 
     async def overwrite(self, content: FileContent, size: int) -> None:
+        if not memory_admits():
+            raise TechnicalError(
+                f"{self.__relative_path} is refused: the server is under "
+                "memory pressure and is not taking new uploads"
+            )
         self.__fs_cache.reset(self.__relative_path)
         await self.__ops.upload_from_stream(content, size, self.__relative_path)
 

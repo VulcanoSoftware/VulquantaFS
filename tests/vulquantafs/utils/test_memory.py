@@ -6,6 +6,8 @@ per snapshot."""
 
 import tracemalloc
 
+import pytest
+
 from vulquantafs.utils import memory
 
 
@@ -118,3 +120,64 @@ def test_a_growth_below_the_threshold_stays_silent(caplog, monkeypatch):
     finally:
         tracemalloc.stop()
         memory._tracemalloc_state.update({"snapshot": None, "rss": None, "next": 0.0})
+
+
+class TestMemoryGate:
+    def test_an_unconfigured_gate_admits_everything(self, monkeypatch):
+        monkeypatch.setattr(memory, "_cgroup_memory_limit_mib", lambda: None)
+
+        gate = memory.MemoryGate()
+
+        assert gate.cap_mib is None
+        assert gate.pressure_mib is None
+        assert gate.admit() is True
+
+    def test_the_cap_falls_back_on_the_cgroup_limit(self, monkeypatch):
+        monkeypatch.setattr(memory, "_cgroup_memory_limit_mib", lambda: 1024.0)
+
+        gate = memory.MemoryGate()
+
+        assert gate.cap_mib == 1024.0
+        assert gate.pressure_mib == pytest.approx(921.6)
+
+    def test_an_explicit_cap_is_never_fought(self, monkeypatch):
+        monkeypatch.setattr(memory, "_cgroup_memory_limit_mib", lambda: 1024.0)
+
+        assert memory.MemoryGate(512).cap_mib == 512.0
+
+    def test_the_gate_refuses_when_resident_reaches_the_pressure_line(
+        self, caplog, monkeypatch
+    ):
+        monkeypatch.setattr(memory, "_cgroup_memory_limit_mib", lambda: 1000.0)
+        monkeypatch.setattr(memory, "_resident_mib", lambda: 950.0)
+
+        gate = memory.MemoryGate()
+
+        assert gate.admit() is False
+        assert [
+            record for record in caplog.records if "Memory gate closed" in record.msg
+        ]
+
+    def test_a_resident_reading_below_the_pressure_line_is_admitted(self, monkeypatch):
+        monkeypatch.setattr(memory, "_cgroup_memory_limit_mib", lambda: 1000.0)
+        monkeypatch.setattr(memory, "_resident_mib", lambda: 500.0)
+
+        assert memory.MemoryGate().admit() is True
+
+    def test_a_missing_resident_reading_never_refuses(self, monkeypatch):
+        monkeypatch.setattr(memory, "_cgroup_memory_limit_mib", lambda: 1000.0)
+        monkeypatch.setattr(memory, "_resident_mib", lambda: None)
+
+        assert memory.MemoryGate().admit() is True
+
+    def test_memory_admits_uses_the_configured_gate(self, monkeypatch):
+        monkeypatch.setattr(memory, "_resident_mib", lambda: 950.0)
+        memory.configure_memory_gate(1000)
+        try:
+            assert memory.memory_admits() is False
+
+            memory.configure_memory_gate(None)
+
+            assert memory.memory_admits() is True
+        finally:
+            memory._memory_gate = None
