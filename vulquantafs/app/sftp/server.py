@@ -48,6 +48,7 @@ from vulquantafs.errors import (
     InvalidName,
     InvalidPath,
 )
+from vulquantafs.utils.memory import memory_admits
 
 from .attrs import dir_attrs, file_attrs, root_attrs
 from .handles import HandleClosedError, ReadHandle, WriteHandle
@@ -169,6 +170,12 @@ class TGFSSSHServer(asyncssh.SSHServer):
 
     def connection_made(self, conn: asyncssh.SSHServerConnection) -> None:
         self._conn = conn
+        # The memory check first: a refused connection must not consume a
+        # gate slot that a client under the pressure could still use.
+        if not memory_admits():
+            with contextlib.suppress(Exception):
+                conn.close()
+            return
         if self._gate is not None:
             # The refusal must not raise: asyncssh calls the server factory
             # outside its own error handling, so an exception here would
@@ -604,6 +611,11 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
         if resolved in self._active_writes:
             raise asyncssh.SFTPFailure(
                 f"{resolved.as_global()} is already being written"
+            )
+        if not memory_admits():
+            raise asyncssh.SFTPFailure(
+                f"{resolved.as_global()} is refused: the server is under "
+                "memory pressure and is not taking new uploads"
             )
 
         # Claim the path only in the SFTP server. Publishing an empty file at

@@ -26,9 +26,16 @@ from vulquantafs.core.repository.impl import (
     StoreFDRepository,
     StoreFileContentRepository,
 )
-from vulquantafs.core.tee import TeeBranch, TeeFileMessage
+from vulquantafs.core import tee as tee_module
+from vulquantafs.core.tee import TeeResult
+from vulquantafs.core.tee import TeeBranch, TeeFileMessage, TeeUpload
 from vulquantafs.errors import TechnicalError
-from vulquantafs.reqres import FileMessageFromBuffer, FileMessageFromStream, Replica
+from vulquantafs.reqres import (
+    FileMessageFromBuffer,
+    FileMessageFromStream,
+    Replica,
+    SentFileMessage,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -655,6 +662,109 @@ class TestWritePath:
         await stack.file_api.copy(stack.root, fr, "b.bin")
 
         assert [item.path for item in queue.pending("fs")] == ["/b.bin"]
+
+
+class TestTeePrimarySupervision:
+    """A tee primary that stops consuming its branch or never confirms its
+    upload is cut off on a wall-clock backstop instead of blocking the
+    upload; a complete mirror copy then carries the write."""
+
+    def tee_upload(self, data: bytes, mirror_key: str = "dc") -> TeeUpload:
+        branch = TeeBranch(mirror_key, 4096)
+        msg = TeeFileMessage.wrap(FileMessageFromBuffer.new(data, "a.bin"), [branch])
+
+        def upload_mirror(branch: TeeBranch):
+            async def run(branch: TeeBranch) -> Replica:
+                parts: list[tuple[int, bytes]] = []
+                async for chunk in branch.stream():
+                    parts.append((len(parts) + 1, chunk))
+                return Replica(
+                    message_ids=[part for part, _ in parts],
+                    part_sizes=[len(chunk) for _, chunk in parts],
+                )
+
+            return run
+
+        return TeeUpload(msg, {mirror_key: upload_mirror(branch)})
+
+    async def run_with_primary(
+        self, upload, data: bytes = DATA
+    ) -> tuple[TeeUpload, TeeResult]:
+        tee = self.tee_upload(data)
+        result = await tee.run("tg", upload, 4096)
+        return tee, result
+
+    async def test_a_primary_that_stops_consuming_is_cut_off(self, monkeypatch):
+        monkeypatch.setattr(tee_module, "PRIMARY_CONSUME_STALL_SECONDS", 0.3)
+        monkeypatch.setattr(tee_module, "SUPERVISOR_TICK_SECONDS", 0.05)
+
+        async def never_reads(msg):
+            await asyncio.Future()
+
+        _, result = await asyncio.wait_for(self.run_with_primary(never_reads), 5)
+
+        assert isinstance(result.primary, Exception)
+        replica = result.mirrors["dc"]
+        assert isinstance(replica, Replica)
+        assert sum(replica.part_sizes) == len(DATA)
+
+    async def test_a_primary_that_never_confirms_is_cut_off_after_the_grace(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(tee_module, "PRIMARY_CONFIRM_GRACE_SECONDS", 0.3)
+        monkeypatch.setattr(tee_module, "PRIMARY_CONSUME_STALL_SECONDS", 30.0)
+        monkeypatch.setattr(tee_module, "SUPERVISOR_TICK_SECONDS", 0.05)
+
+        async def reads_everything_then_never_returns(msg):
+            await msg.open()
+            while await msg.read(64):
+                pass
+            await asyncio.Future()
+
+        _, result = await asyncio.wait_for(
+            self.run_with_primary(reads_everything_then_never_returns), 5
+        )
+
+        assert isinstance(result.primary, Exception)
+        mirror = result.mirrors["dc"]
+        assert isinstance(mirror, Replica)
+        assert sum(mirror.part_sizes) == len(DATA)
+
+    async def test_a_slow_but_progressing_primary_is_not_cut_off(self, monkeypatch):
+        monkeypatch.setattr(tee_module, "PRIMARY_CONFIRM_GRACE_SECONDS", 2.0)
+        monkeypatch.setattr(tee_module, "PRIMARY_CONSUME_STALL_SECONDS", 0.2)
+        monkeypatch.setattr(tee_module, "SUPERVISOR_TICK_SECONDS", 0.02)
+
+        async def slow_primary(msg):
+            await msg.open()
+            while await msg.read(256):
+                await asyncio.sleep(0.01)
+            return [SentFileMessage(message_id=1, size=len(DATA))]
+
+        _, result = await asyncio.wait_for(self.run_with_primary(slow_primary), 5)
+
+        assert result.primary == [SentFileMessage(message_id=1, size=len(DATA))]
+        mirror = result.mirrors["dc"]
+        assert isinstance(mirror, Replica)
+        assert sum(mirror.part_sizes) == len(DATA)
+
+    async def test_a_stalled_primary_hands_the_write_to_the_mirror(
+        self, mocker, monkeypatch
+    ):
+        monkeypatch.setattr(tee_module, "PRIMARY_CONSUME_STALL_SECONDS", 0.3)
+        monkeypatch.setattr(tee_module, "SUPERVISOR_TICK_SECONDS", 0.05)
+        tg, dc = telegram_like(), discord_like()
+        stack = await Stack(tg, dc).init()
+
+        async def never_reads(msg):
+            await asyncio.Future()
+
+        mocker.patch.object(tg, "upload", side_effect=never_reads)
+
+        await stack.put("a.bin", DATA)
+
+        assert (await stack.version("a.bin")).store == dc.key
+        assert await stack.read("a.bin") == DATA
 
 
 class TestDescriptorMirrorHealing:
