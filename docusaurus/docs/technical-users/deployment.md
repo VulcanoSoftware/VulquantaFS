@@ -194,6 +194,30 @@ The server also limits itself to 32 concurrent SFTP sessions (further connection
 
 ---
 
+## Memory
+
+`memory.max_mb` in the config sets how much RAM the server aims to stay under. Inside the process that is a soft limit: near it the server frees memory and holds back new uploads and sessions, but it never cuts off work that is already running. The container engine can enforce the same number as a hard cap, which is what actually bounds the memory of the deployment:
+
+```bash
+docker run -d \
+  --name vulquantafs \
+  --memory=2048m --memory-swap=2048m \
+  ...
+```
+
+```yaml
+services:
+  vulquantafs:
+    mem_limit: 2048m
+    memswap_limit: 2048m
+```
+
+A `--memory-swap` equal to `--memory` (compose: `memswap_limit`) leaves the container no swap, so the server frees memory instead of swapping — a swapped-out server serves far slower than one that gives up its unused pages. The config generator writes both flags from the value you enter next to the run and compose commands.
+
+Count on at least 1500 MB with several bots, and leave room for the operating system on top. A limit below what the server needs does not crash it: it stays above the soft limit and logs that it needs more.
+
+---
+
 ## TLS
 
 The HTTP server (WebDAV, Manager API, `/login`) has no TLS settings. Terminate TLS in a reverse proxy in front of port `1900` if clients connect over untrusted networks. SFTP is encrypted by SSH itself.
