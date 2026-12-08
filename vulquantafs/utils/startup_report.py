@@ -22,6 +22,7 @@ import yaml
 from vulquantafs.config import Config, MetadataType, ProxyConfig, get_config_file_path
 from vulquantafs.utils.memory import cgroup_limit_bytes
 from vulquantafs.utils.proxy import requests_session
+from vulquantafs.utils.redaction import scrub
 
 logger = logging.getLogger(__name__)
 
@@ -350,7 +351,9 @@ def proxy_public_ip(proxy: ProxyConfig) -> str:
         response.raise_for_status()
         ip = response.text.strip()
     except (requests.RequestException, OSError) as ex:
-        return f"unavailable ({ex})"
+        # The library writes the proxy url into its message, password and
+        # all; the report is what a bug report starts with.
+        return f"unavailable ({scrub(str(ex))})"
     except Exception as ex:  # requests wraps anything, but never hang a boot
         return f"unavailable ({type(ex).__name__})"
     finally:

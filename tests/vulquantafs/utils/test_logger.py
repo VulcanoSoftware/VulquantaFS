@@ -122,3 +122,45 @@ class TestBoundedQueue:
             if isinstance(h, logging.handlers.QueueHandler)
         )
         assert getattr(handler.queue, "maxsize") == MAX_QUEUED_RECORDS
+
+
+class TestSecretsNeverReachTheConsole:
+    """A credential in a log line is a leak that outlives the process.
+
+    The console is read by whoever opens `docker logs`, and it is what an
+    operator pastes into a bug report; the writer thread scrubs each line
+    before it is written, traceback included.
+    """
+
+    def test_the_console_handler_formats_through_the_scrubber(self, routed):
+        from vulquantafs.utils import logger as logger_module
+        from vulquantafs.utils.redaction import ScrubbingFormatter
+
+        listener = logger_module._listener
+        assert listener is not None
+        formatters = [handler.formatter for handler in listener.handlers]
+
+        assert any(
+            isinstance(formatter, ScrubbingFormatter) for formatter in formatters
+        )
+
+    def test_a_proxy_password_is_masked_on_the_way_out(self, routed):
+        from vulquantafs.utils import logger as logger_module
+
+        listener = logger_module._listener
+        assert listener is not None
+        handler = listener.handlers[0]
+        record = logging.LogRecord(
+            "test",
+            logging.INFO,
+            __file__,
+            1,
+            "tunnel %s failed",
+            ("socks5://alice:hunter2@proxy.example:1080",),
+            None,
+        )
+        # What the listener does before it writes: filters, then format.
+        for filter_ in handler.filters:
+            logging.Filterer.filter(handler, record)
+
+        assert "hunter2" not in handler.format(record)

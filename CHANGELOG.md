@@ -171,6 +171,20 @@ the fact on the commits that shipped them.
   root states the same rules for AI agents, and the contribution guide and the
   developer overview describe them next to the branch commands.
 
+### Security
+
+- Credentials no longer reach the log or the startup report. The console
+  writer scrubs every line before it is written -- the formatted text, so a
+  traceback counts too -- and masks the password in a proxy url
+  (`socks5://alice:***@host:1080`), a Telegram bot token wherever it appears
+  (including inside an API url) and every literal secret the loaded config
+  holds: user passwords, the JWT secret, the Telegram api_hash and bot token,
+  the Discord bot tokens, the encryption passphrase (also when it comes from
+  its env variable or file), the GitHub and GitLab metadata access tokens and
+  the proxy passwords. A failing proxy probe in the startup report used to
+  print the library's message with the url -- password and all -- and is
+  scrubbed as well.
+
 ### Fixed
 
 - A slow store no longer leaves a file behind a transfer the client has

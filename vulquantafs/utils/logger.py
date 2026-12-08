@@ -3,6 +3,8 @@ import logging.handlers
 import queue
 import threading
 
+from vulquantafs.utils.redaction import ScrubbingFormatter, install_filter
+
 _FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 _DATEFMT = "%Y-%m-%d %H:%M:%S"
 
@@ -16,6 +18,9 @@ MAX_QUEUED_RECORDS = 20_000
 
 _lock = threading.Lock()
 _installed = False
+# The listener and its handler, kept so the wiring can be inspected and the
+# writer shut down cleanly.
+_listener: "logging.handlers.QueueListener | None" = None
 
 
 class _DropCounter:
@@ -121,7 +126,7 @@ def setup_logging(
     than serving. Records that do not fit are dropped and counted, and the
     next line that does fit reports how many went missing.
     """
-    global _installed
+    global _installed, _listener
     with _lock:
         if _installed:
             return
@@ -129,11 +134,16 @@ def setup_logging(
             maxsize=MAX_QUEUED_RECORDS
         )
         handler = logging.StreamHandler()
-        handler.setFormatter(logging.Formatter(format, datefmt))
+        # Every record passes the scrubber first, so a password in an
+        # exception message never reaches the console. The writer thread
+        # pays for the regular expressions, not the event loop.
+        handler.setFormatter(ScrubbingFormatter(format, datefmt))
+        install_filter(handler)
         listener = logging.handlers.QueueListener(
             records, handler, respect_handler_level=False
         )
         listener.start()
+        _listener = listener
         root = logging.getLogger()
         # ``basicConfig`` would silently do nothing once any library has
         # configured the root logger; the queue handler has to be there.

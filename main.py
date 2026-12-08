@@ -16,6 +16,7 @@ from vulquantafs.utils.memory import (
     tune_allocator,
 )
 from vulquantafs.utils.proxy import verify_proxy
+from vulquantafs.utils.redaction import register_config_secrets
 from vulquantafs.utils.startup_report import log_proxy_egress, log_startup_report
 from vulquantafs.utils.watchdog import EventLoopWatchdog
 
@@ -450,6 +451,9 @@ def _close_sftp_server(acceptor: Any) -> Callable[[], Coroutine[Any, Any, None]]
 
 async def main():
     config = get_config()
+    # Before anything logs: a password or token that appears in a message
+    # is masked there, wherever it came from.
+    register_config_secrets(config)
     log_startup_report(config)
     # Bound the heap arenas before the backend sessions and the store
     # writers exist: the setting only limits arenas created after it.

@@ -289,6 +289,12 @@ class TestMain:
         mock_config.replication_queue_file = None
         mock_config.network.kill_switch = False
         mock_config.network.configured = {}
+        mock_config.memory.max_mb = 0
+        mock_config.discord = None
+        mock_config.filesystems = {}
+        mock_config.vulquantafs.encryption = mocker.Mock(
+            passphrase=None, passphrase_env=None, passphrase_file=None
+        )
 
         stats = mocker.Mock()
         stats.close = mocker.AsyncMock()
@@ -353,6 +359,12 @@ class TestMain:
         mock_config.replication_queue_file = None
         mock_config.network.kill_switch = False
         mock_config.network.configured = {}
+        mock_config.memory.max_mb = 0
+        mock_config.discord = None
+        mock_config.filesystems = {}
+        mock_config.vulquantafs.encryption = mocker.Mock(
+            passphrase=None, passphrase_env=None, passphrase_file=None
+        )
 
         async def hang():
             await asyncio.sleep(30)
