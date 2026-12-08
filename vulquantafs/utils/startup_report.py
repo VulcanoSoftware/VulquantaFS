@@ -20,7 +20,9 @@ import requests
 import yaml
 
 from vulquantafs.config import Config, MetadataType, ProxyConfig, get_config_file_path
+from vulquantafs.utils.memory import cgroup_limit_bytes
 from vulquantafs.utils.proxy import requests_session
+from vulquantafs.utils.redaction import scrub
 
 logger = logging.getLogger(__name__)
 
@@ -192,23 +194,12 @@ def _cpu_topology() -> Optional[Tuple[int, int]]:
 
 
 def _cgroup_memory_limit() -> Optional[int]:
-    """The container's memory cap in bytes, when one is set."""
-    for path, unlimited in (
-        ("/sys/fs/cgroup/memory.max", "max"),
-        ("/sys/fs/cgroup/memory/memory.limit_in_bytes", str(1 << 60)),
-    ):
-        try:
-            with open(path, "r") as file:
-                value = file.read().strip()
-        except OSError:
-            continue
-        try:
-            limit = int(value)
-        except ValueError:
-            continue
-        if limit < (1 << 60):
-            return limit
-    return None
+    """The container's memory cap in bytes, when one is set.
+
+    One reading of the cgroup for the whole process: the memory keeper
+    guards new work against the same number this report prints.
+    """
+    return cgroup_limit_bytes()
 
 
 def _uptime() -> Optional[str]:
@@ -360,7 +351,9 @@ def proxy_public_ip(proxy: ProxyConfig) -> str:
         response.raise_for_status()
         ip = response.text.strip()
     except (requests.RequestException, OSError) as ex:
-        return f"unavailable ({ex})"
+        # The library writes the proxy url into its message, password and
+        # all; the report is what a bug report starts with.
+        return f"unavailable ({scrub(str(ex))})"
     except Exception as ex:  # requests wraps anything, but never hang a boot
         return f"unavailable ({type(ex).__name__})"
     finally:

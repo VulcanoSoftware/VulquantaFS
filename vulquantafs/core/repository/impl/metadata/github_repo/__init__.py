@@ -88,6 +88,19 @@ STATS_COMMIT_ATTEMPTS = 3
 SYNC_COMMIT_ATTEMPTS = 3
 GITHUB_PAGE_SIZE = 100
 
+# How many tree entries the full-tree walk builds before it hands the event
+# loop back. The walk encrypts a path name and derives a blob path per file
+# reference, which on a large store is seconds of pure CPU: on the loop that
+# froze every SFTP session for as long as it ran -- the watchdog reported
+# ~19 s stalls while the sync retried against a store that was down. A
+# worker thread was tried instead, and it is the wrong answer here: the walk
+# touches the live tree the incremental writes mutate, it is the loop's own
+# bookkeeping, and every await it gained then came with a thread hop and a
+# lock the caller had to reason about. Yielding is enough -- the walk only
+# reads, so a file reference attached while it runs is covered by the next
+# incremental write.
+WALK_YIELD_EVERY = 128
+
 # Root-path blob that carries the replication queue's remote snapshot.
 # ``_is_managed_blob`` does not claim it (the segment parses as neither a
 # reference nor ``.gitkeep``), so a full sync leaves it alone; every
@@ -463,14 +476,12 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             raise MetadataNotInitialized()
         # Under the write lock, like the incremental writes: a deferred file
         # reference create that is still retrying must not race the sync.
-        # The tree walk runs on a worker thread: diffing a large tree holds
-        # the CPU for many seconds, and on the event loop it froze every
-        # SFTP session for that long -- the watchdog reported ~19 s stalls
-        # while a store was down and the heal retried this sync over and
-        # over. The walk only reads; a file reference attached while it runs
-        # is simply covered by the next incremental write.
+        # The walk stays on the event loop and gives it back every
+        # ``WALK_YIELD_EVERY`` entries, so the diff costs the SFTP sessions
+        # waiting on the loop one scheduling round each instead of a freeze
+        # for the length of the walk.
         async with self._ghc.lock:
-            desired_blobs = await asyncio.to_thread(self._desired_blobs)
+            desired_blobs = await self._desired_blobs()
             await self._ghc.write(self._full_sync_writer(), desired_blobs)
             # The sync reconciled the whole tree; every pending blob delete
             # it covered is durable now -- and a tree a file reference was
@@ -614,23 +625,38 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             )
         return base64.b64decode(committed)
 
-    def _desired_blobs(self) -> Set[str]:
-        """The blob paths the in-memory tree implies."""
+    async def _desired_blobs(self) -> Set[str]:
+        """The blob paths the in-memory tree implies.
+
+        Async, not offloaded: the walk yields to the loop every
+        ``WALK_YIELD_EVERY`` entries, so anything else waiting on the loop
+        -- an SFTP write acknowledgement, a download's first byte, a bot
+        gateway's ping -- gets its turn while a large tree is diffed.
+        """
         if self.metadata is None:
             raise MetadataNotInitialized()
         metadata = self.metadata
         blob_paths: Set[str] = set()
         dir_paths: Set[str] = set()
+        walked = 0
 
-        def walk(directory: TGFSDirectory) -> None:
+        async def step() -> None:
+            nonlocal walked
+            walked += 1
+            if walked % WALK_YIELD_EVERY == 0:
+                await asyncio.sleep(0)
+
+        async def walk(directory: TGFSDirectory) -> None:
             path = self._dir_storage_path(directory)
             dir_paths.add(path)
+            await step()
             for fr in directory.find_files():
                 blob_paths.add(self._ref_blob_path(directory, path, fr))
+                await step()
             for child in directory.find_dirs():
-                walk(child)
+                await walk(child)
 
-        walk(metadata.dir)
+        await walk(metadata.dir)
         # Git cannot represent an empty directory: every directory without
         # a blob beneath it gets a ``.gitkeep``, like ``create_dir`` makes.
         sorted_blobs = sorted(blob_paths)
@@ -641,6 +667,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             i = bisect.bisect_left(sorted_blobs, marker)
             if i >= len(sorted_blobs) or not sorted_blobs[i].startswith(marker):
                 blob_paths.add(f"{marker}.gitkeep")
+            await step()
         return blob_paths
 
     def _dir_storage_path(self, directory: TGFSDirectory) -> str:

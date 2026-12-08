@@ -70,6 +70,9 @@ network:
     telegram: "socks5://user:pass@proxy.example:1080"
     github: "http://proxy.example:8080"
 
+memory:
+  max_mb: 1500            # stop taking new work near this ceiling (0 = container only)
+
 vulquantafs:
   users:
     admin:
@@ -161,14 +164,23 @@ Optional outbound proxies per platform, plus the kill switch. Leave the whole se
 
 ---
 
-### 3. `stores` Section
+### 3. `memory` Section
+Optional ceiling on the server's own memory use. Leave the section out and only the container limit applies.
+
+- **`max_mb`** *(int, default `0`)*: How many megabytes VulquantaFS may use before it stops taking on new work. At 90 % of the ceiling it refuses new uploads and new SFTP sessions with a message the client can retry, while the transfers already running keep their room and finish; without it a host that runs out of memory loses every transfer at once to the kernel's OOM killer. `0` means no ceiling of its own.
+- The setting never works against a container limit. When the container (`--memory`, compose `mem_limit`) is lower than `max_mb`, the container's number is used, so the server pulls back before the kernel does instead of being killed mid-transfer.
+- Memory is also released while the server runs: the allocator is told to keep few arenas and to trim freed pages, a periodic `malloc_trim` hands memory back, and `tracemalloc` starts on its own when usage climbs past 80 % of the ceiling so a leak shows in the log with its largest allocations.
+
+---
+
+### 4. `stores` Section
 Defines logical store names mapped to channels:
 - `backend` *(telegram | discord)*: Backend driver name.
 - `channel` *(string)*: Channel ID (e.g. `-1001234567890` for Telegram or `123456789012345678` for Discord).
 
 ---
 
-### 4. `filesystems` Section
+### 5. `filesystems` Section
 Defines top-level virtual directories exposed via WebDAV/SFTP:
 - `primary` *(string)*: Name of primary store defined in `stores`.
 - `mirrors` *(list of strings)*: Names of mirror stores.
@@ -196,7 +208,7 @@ Defines top-level virtual directories exposed via WebDAV/SFTP:
 
 ---
 
-### 5. `vulquantafs` Section
+### 6. `vulquantafs` Section
 Main application parameters:
 - **`users`** and **`server`** are required keys (like `jwt`); `users` may be an empty mapping.
 - **`users`**: User accounts for WebDAV and SFTP authentication.

@@ -1,4 +1,5 @@
 import asyncio
+import threading
 import base64
 import datetime
 import json
@@ -2264,3 +2265,81 @@ class TestHistoryMaintenance:
         await repository.maintain()
 
         ref.edit.assert_not_called()
+
+
+class TestFullSyncWalkYields:
+    """The full-tree walk hands the event loop back while it diffes.
+
+    It used to run in one go on the loop (freezing every SFTP session for
+    the length of the walk) and then on a worker thread (where it touched
+    the live tree from outside the loop). Neither is needed: the walk only
+    reads, so a ``sleep(0)`` every few entries is enough to keep the
+    server answering.
+    """
+
+    def build_repository(self, mock_github_class, mock_github_config, mock_ghc):
+        mock_github_instance = Mock(spec=Github)
+        mock_github_instance.get_repo.return_value = Mock(spec=Repository)
+        mock_github_class.return_value = mock_github_instance
+        repository = GithubRepoMetadataRepository(mock_github_config)
+        repository._ghc = mock_ghc
+        return repository
+
+    def wide_tree(self, files: int) -> TGFSMetadata:
+        root = TGFSDirectory.root_dir()
+        docs = root.create_dir("docs")
+        for n in range(files):
+            docs.files.append(TGFSFileRef(message_id=n + 1, name=f"f{n}", location=docs))
+        return TGFSMetadata(root)
+
+    @patch("vulquantafs.core.repository.impl.metadata.github_repo.Github")
+    async def test_the_walk_gives_the_loop_its_turns(
+        self, mock_github_class, mock_github_config, mock_ghc
+    ):
+        repository = self.build_repository(
+            mock_github_class, mock_github_config, mock_ghc
+        )
+        repository.metadata = self.wide_tree(400)
+
+        turns = 0
+        running = True
+
+        async def companion() -> None:
+            nonlocal turns
+            while running:
+                turns += 1
+                await asyncio.sleep(0)
+
+        task = asyncio.create_task(companion())
+        try:
+            blobs = await repository._desired_blobs()
+        finally:
+            running = False
+            await task
+
+        assert len(blobs) == 400
+        # 400 files plus the two directories, one yield per 128 entries.
+        assert turns >= 3
+
+    @patch("vulquantafs.core.repository.impl.metadata.github_repo.Github")
+    async def test_the_walk_runs_on_the_event_loop_thread(
+        self, mock_github_class, mock_github_config, mock_ghc
+    ):
+        """No thread hop: every ``await`` in the walk is the yield itself."""
+        repository = self.build_repository(
+            mock_github_class, mock_github_config, mock_ghc
+        )
+        repository.metadata = self.wide_tree(300)
+        seen = []
+
+        original = repository._ref_blob_path
+
+        def record(*args, **kwargs):
+            seen.append(threading.current_thread().name)
+            return original(*args, **kwargs)
+
+        repository._ref_blob_path = record
+        await repository._desired_blobs()
+
+        assert seen
+        assert set(seen) == {threading.current_thread().name}

@@ -14,6 +14,7 @@ from vulquantafs.reqres import (
     UploadableFileMessage,
 )
 from vulquantafs.tasks import create_upload_task
+from vulquantafs.utils.memory import refuse_new_work
 
 from .client import Client
 from .model import TGFSDirectory, TGFSFileDesc, TGFSFileRef
@@ -213,6 +214,10 @@ class Ops:
         file_msg: UploadableFileMessage,
         journal_file_ref: bool = False,
     ) -> TGFSFileDesc:
+        # Admission, not backpressure: past the memory ceiling a new upload
+        # is refused with a message the client can retry, so the transfers
+        # already running keep the room they need.
+        refuse_new_work("upload")
         size = file_msg.get_size()
         task_tracker = await create_upload_task(
             f"/{self._client.name}{dirname}/{file_msg.name}",

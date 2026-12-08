@@ -263,6 +263,13 @@ export interface NetworkConfig {
   locations: Record<NetworkPlatform, ProxyLocation>;
 }
 
+// The server's own ceiling: past it new uploads and SFTP sessions are
+// refused so the transfers already running can finish. 0 leaves the
+// ceiling to the container, and a lower container limit still wins.
+export interface MemoryConfig {
+  max_mb: number;
+}
+
 // The scheme of a proxy url, or null when it has none.
 export const proxySchemeOf = (url: string): string | null =>
   /^([a-z][a-z0-9+.-]*):\/\//i.exec(url.trim())?.[1].toLowerCase() ?? null;
@@ -310,6 +317,7 @@ export interface ConfigData {
   stores: StoreConfig[];
   filesystems: FilesystemConfig[];
   network: NetworkConfig;
+  memory: MemoryConfig;
   vulquantafs: {
     users: UserConfig[];
     jwt: {
@@ -394,6 +402,7 @@ export const defaultConfig = (): ConfigData => ({
       gitlab: "container",
     },
   },
+  memory: { max_mb: 0 },
   vulquantafs: {
     users: [
       {

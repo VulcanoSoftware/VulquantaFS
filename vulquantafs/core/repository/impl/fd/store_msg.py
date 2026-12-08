@@ -2,6 +2,7 @@ import asyncio
 import inspect
 import json
 import logging
+import time
 from typing import Awaitable, Callable, Dict, List, Optional, Tuple
 
 from vulquantafs.backends.base import IStore
@@ -43,6 +44,16 @@ UNREACHABLE_PROBE_TIMEOUT_S = 3.0
 # that does not answer within this window is treated as unavailable,
 # exactly like one that raised, and the failover starts at once.
 PART_LOOKUP_TIMEOUT_S = 8.0
+
+# A read that failed because the store is down for a moment is tried again
+# instead of being reported as an unreadable file: the client sees an error
+# for a file that never went away. The budget is the point -- it has to fit
+# inside the 20 s a client waits, next to the first attempt's own bound --
+# and a retry probes the store with the short timeout, so a store that
+# stays down still spends little of it.
+FD_READ_ATTEMPTS = 3
+FD_READ_RETRY_DELAY_SECONDS = 1.0
+FD_READ_PATIENCE_SECONDS = 4.0
 
 
 def _bounded_read(
@@ -633,10 +644,70 @@ class StoreFDRepository(IFDRepository):
 
         ``None`` means every place that could hold the descriptor said it
         does not have it. A read that failed raises instead: a failed read
-        is not a missing file, and reporting it as one is what turned a
-        transient store problem into downloads of empty files.
+        is not a missing file, and reporting it as one turned a transient
+        store problem into downloads of empty files.
+
+        A store that is down for a moment is not a file that is gone
+        either. A download that starts while the primary reconnects --
+        Telegram refuses a bot and lets it in again, the network drops and
+        comes back -- used to fail on the first refusal, and the client
+        showed an error for a file that was there all along. The read is
+        tried again while the failure looks like an outage, inside a
+        budget short enough that the client still gets its answer in time.
         """
-        message = None
+        started = time.monotonic()
+        deadline = started + FD_READ_PATIENCE_SECONDS
+        failure: Optional[Exception] = None
+        for attempt in range(FD_READ_ATTEMPTS):
+            # The first attempt gets the first-byte bound; a retry is a
+            # probe of a store that has just refused, so it is bounded
+            # short instead of paying the full window again.
+            probe_timeout = (
+                PART_LOOKUP_TIMEOUT_S if attempt == 0 else UNREACHABLE_PROBE_TIMEOUT_S
+            )
+            text, failure = await self._read_fd_text_once(fr, probe_timeout)
+            if text is not None:
+                return text
+            if failure is None or not is_store_outage(failure):
+                break
+            if attempt + 1 >= FD_READ_ATTEMPTS:
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            delay = min(FD_READ_RETRY_DELAY_SECONDS, remaining)
+            logger.warning(
+                f"Reading the file descriptor of {fr.name} failed ({failure}); "
+                f"trying again in {delay:.1f}s "
+                f"(attempt {attempt + 2} of {FD_READ_ATTEMPTS})"
+            )
+            await asyncio.sleep(delay)
+
+        if failure is None:
+            return None
+        # It refused every time: now the store is not merely slow, and the
+        # breaker, the mirrors and the failover act on that.
+        if (
+            self._mirror_group is not None
+            and is_store_outage(failure)
+            and not self._mirror_group.primary_dead()
+        ):
+            self._mirror_group.mark_primary_dead()
+        raise TechnicalError(
+            f"The file descriptor of {fr.name} could not be read: {failure}",
+            cause=str(failure) or type(failure).__name__,
+        )
+
+    async def _read_fd_text_once(
+        self, fr: TGFSFileRef, probe_timeout: float
+    ) -> Tuple[Optional[str], Optional[Exception]]:
+        """One pass over the places that may hold this descriptor.
+
+        Returns the text and ``None``, or ``None`` and the failure that
+        stopped the read. Nothing is marked dead here: one refusal is not
+        an outage yet, and the caller decides after its retries.
+        """
+        message: Optional[MessageResp] = None
         failure: Optional[Exception] = None
         acting = (
             self._mirror_group.store_for(fr.store)
@@ -664,7 +735,7 @@ class StoreFDRepository(IFDRepository):
                     f"{fr.name} from the acting store {fr.store}: {ex}"
                 )
             if message and message.text:
-                return message.text
+                return message.text, None
             message = None
         # Skipping the primary is only worth it when a mirror copy of this
         # very descriptor exists: without one there is nothing else to read
@@ -694,7 +765,7 @@ class StoreFDRepository(IFDRepository):
                             UNREACHABLE_PROBE_TIMEOUT_S
                             if self._mirror_group is not None
                             and self._mirror_group.primary_dead()
-                            else PART_LOOKUP_TIMEOUT_S
+                            else probe_timeout
                         ),
                     )
                 )[0]
@@ -708,8 +779,10 @@ class StoreFDRepository(IFDRepository):
             # A request that could not be built is a problem with this
             # descriptor, not with the store: taking the primary away from
             # every other file for a minute is how one bad id became a
-            # wave of empty downloads.
-            if self._mirror_group and is_store_outage(ex):
+            # wave of empty downloads. A store that does not answer is
+            # another matter: the next files should go to the mirrors at
+            # once instead of waiting for this read's retries.
+            if self._mirror_group is not None and is_store_outage(ex):
                 self._mirror_group.mark_primary_dead()
 
         if message and message.text:
@@ -718,7 +791,7 @@ class StoreFDRepository(IFDRepository):
             # files to mirrors that may just have gone down themselves.
             if self._mirror_group is not None:
                 self._mirror_group.mark_primary_alive()
-            return message.text
+            return message.text, None
 
         group = self._mirror_group
         for store_key, mirror_mid in fr.mirrors.items():
@@ -744,7 +817,7 @@ class StoreFDRepository(IFDRepository):
                     f"Serving file descriptor for {fr.name} from mirror "
                     f"store {store_key}"
                 )
-                return mirror_message.text
+                return mirror_message.text, None
         if fr.store is not None and fr.store != self.key:
             # Nothing was even asked: the ref names a store this file system
             # does not have (a renamed or removed store). Say so instead of
@@ -754,12 +827,7 @@ class StoreFDRepository(IFDRepository):
                 f"store {fr.store}, which is not configured here; it cannot be "
                 f"read from {self.key}"
             )
-        if failure is not None:
-            raise TechnicalError(
-                f"The file descriptor of {fr.name} could not be read: {failure}",
-                cause=str(failure) or type(failure).__name__,
-            )
-        return None
+        return None, failure
 
     def _trust_recorded(self, fd: TGFSFileDesc) -> TGFSFileDesc:
         """Serve ``fd`` as the descriptor records it, without checking that

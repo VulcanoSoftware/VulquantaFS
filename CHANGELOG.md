@@ -126,6 +126,15 @@ the fact on the commits that shipped them.
   container no swap to fall back on, so the server frees unused memory
   instead of slowing down; the deployment guide gained a Memory section, and
   sample ceilings are 2048 MB, or at least 1500 MB with several bots.
+- A new top-level `memory` block with `memory.max_mb` puts a ceiling on the
+  server's own memory use. Past 90% of it the server refuses new uploads and
+  new SFTP sessions -- with a message the client can retry -- while the
+  transfers that are already running finish; without it a host that runs out
+  of memory lost every transfer at once to the OOM killer. A lower container
+  limit still wins, so the setting never fights `--memory`: the server pulls
+  back before the kernel does. `0` is the default and leaves the ceiling to
+  the container. The config generator's Maximum RAM section gained a matching
+  field, and the configuration reference documents the block.
 
 ### Removed
 
@@ -162,8 +171,34 @@ the fact on the commits that shipped them.
   root states the same rules for AI agents, and the contribution guide and the
   developer overview describe them next to the branch commands.
 
+### Security
+
+- Credentials no longer reach the log or the startup report. The console
+  writer scrubs every line before it is written -- the formatted text, so a
+  traceback counts too -- and masks the password in a proxy url
+  (`socks5://alice:***@host:1080`), a Telegram bot token wherever it appears
+  (including inside an API url) and every literal secret the loaded config
+  holds: user passwords, the JWT secret, the Telegram api_hash and bot token,
+  the Discord bot tokens, the encryption passphrase (also when it comes from
+  its env variable or file), the GitHub and GitLab metadata access tokens and
+  the proxy passwords. A failing proxy probe in the startup report used to
+  print the library's message with the url -- password and all -- and is
+  scrubbed as well.
+
 ### Fixed
 
+- A download no longer fails because the store was away for a moment. The
+  read of a file's descriptor used to give up on the first refusal, so a
+  transfer that started while the primary store was reconnecting -- a
+  Telegram bot session coming back after a ban, a dropped network -- ended
+  in an error for a file that was there all along. The read is tried again
+  while the failure looks like a store outage: three attempts at most,
+  one second apart and inside a four-second budget, each retry bounded by
+  the short three-second probe so the client still gets its answer within
+  the 20 s it waits. Only when every attempt is spent is the store marked
+  down for the rest of the failover, and a failure that is not an outage
+  -- a request that cannot be built, a descriptor that is really gone --
+  still fails at once.
 - A slow store no longer leaves a file behind a transfer the client has
   already retried, which FileZilla reported as "The target file already
   exists" for a file the operator had only uploaded once. An SFTP client
@@ -241,10 +276,14 @@ the fact on the commits that shipped them.
   They are module constants rather than settings, so the server cannot be
   configured back into the failure mode.
 - A full metadata-tree sync (`push_full`) no longer freezes the event
-  loop for the length of the walk: the diff against the repository runs
-  on a worker thread now, and the deterministic per-name path encryption
-  is memoized, so repeated full-tree syncs become lookups instead of an
-  AES-SIV construction per name.
+  loop for the length of the walk: the tree diff hands the loop back every
+  128 entries, so the SFTP sessions waiting on it keep their turn while a
+  large store is compared, and the deterministic per-name path encryption
+  stays memoized so repeated full-tree syncs become lookups instead of an
+  AES-SIV construction per name. The walk stays on the event loop: it
+  reads the live tree that the incremental writes mutate, and moving it to
+  a worker thread bought nothing but a thread hop and a lock the callers
+  had to reason about.
 - When the tee supervisor cut a stalled primary and every mirror had
   failed too, the client saw the cut's "Primary upload cancelled" instead
   of the mirror's own error, and the mirror errors were dropped without a
@@ -275,6 +314,18 @@ the fact on the commits that shipped them.
   the bots do not hammer Telegram's auth endpoint together. A bot that
   still cannot log in is excluded from startup as before; only a
   permanent error (broken session, bad credentials) aborts the boot.
+- The allocator no longer holds memory the kernel could take back. RSS
+  climbed while the caches were steady because glibc grows a heap arena
+  per allocating thread and keeps freed memory in that arena's free lists
+  instead of returning it; a server with dozens of threads then sits on
+  the slack of all of them. The arenas are bounded at startup
+  (`mallopt(M_ARENA_MAX, 2)` with a lower trim threshold), a keeper task
+  calls `malloc_trim` every 30 seconds once the process is above half of
+  its ceiling, and tracemalloc switches itself on at four fifths of that
+  ceiling -- logging the ten largest live allocations and switching off
+  again after ten minutes, so the diagnostic costs nothing in normal
+  operation. The ceiling is the container's cgroup limit when there is
+  one.
 - A tunnel that cannot reach a platform for a moment no longer aborts the
   boot, and a boot that does fail says why in one line instead of dumping
   an `ExceptionGroup`. During a test run the WARP tunnel dropped for about

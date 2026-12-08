@@ -1,4 +1,5 @@
 from .base import (
+    LowMemory,
     PendingCommitError,
     RpcTimeoutError,
     TechnicalError,
@@ -26,6 +27,7 @@ from .vulquantafs import (
 )
 
 __all__ = [
+    "LowMemory",
     "TechnicalError",
     "PendingCommitError",
     "is_store_outage",

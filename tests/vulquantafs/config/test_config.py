@@ -8,6 +8,7 @@ from vulquantafs.config import (
     JWTConfig,
     ListingConfig,
     ManagerConfig,
+    MemoryConfig,
     MetadataConfig,
     MetadataConfigDict,
     MetadataType,
@@ -915,3 +916,47 @@ class TestConfigNetwork:
         config = Config.from_dict(data)
 
         assert config.vulquantafs.users["root"].admin is True
+
+
+class TestMemoryConfig:
+    def test_a_missing_block_means_no_ceiling(self):
+        assert MemoryConfig.from_dict(None).max_mb == 0
+
+    def test_the_ceiling_is_read(self):
+        assert MemoryConfig.from_dict({"max_mb": 1500}).max_mb == 1500
+        assert MemoryConfig.from_dict({"max_mb": "1500"}).max_mb == 1500
+
+    def test_a_negative_ceiling_is_rejected(self):
+        with pytest.raises(ValueError, match="cannot be negative"):
+            MemoryConfig.from_dict({"max_mb": -1})
+
+    def test_a_non_numeric_ceiling_is_rejected(self):
+        with pytest.raises(ValueError, match="whole number of megabytes"):
+            MemoryConfig.from_dict({"max_mb": "lots"})
+        with pytest.raises(ValueError, match="whole number of megabytes"):
+            MemoryConfig.from_dict({"max_mb": True})
+
+    def test_an_unknown_option_is_rejected(self):
+        with pytest.raises(ValueError, match="unknown option\\(s\\) max_gb"):
+            MemoryConfig.from_dict({"max_gb": 2})
+
+    def test_the_block_reaches_the_config(self):
+        data = {
+            "backends": {
+                "telegram": {
+                    "api_id": 1,
+                    "api_hash": "hash",
+                    "bot": {"token": "token", "session_file": "bot.session"},
+                }
+            },
+            "vulquantafs": {
+                "users": {},
+                "jwt": {"secret": "s", "algorithm": "HS256", "life": 60},
+                "metadata": {},
+                "server": {"host": "0.0.0.0", "port": 8080},
+                "sftp": {},
+            },
+            "memory": {"max_mb": 1500},
+        }
+
+        assert Config.from_dict(data).memory.max_mb == 1500

@@ -50,6 +50,19 @@ class RpcTimeoutError(TechnicalError):
     """
 
 
+class LowMemory(TechnicalError):
+    """The server is too close to its memory ceiling to take on more work.
+
+    Refusing a new upload or SFTP session is the whole point: the work
+    already running can still finish, and the client gets an answer it can
+    understand and retry, instead of the process dying under the kernel's
+    OOM killer with every transfer on the host cut at once.
+    """
+
+    def __init__(self, message: str, cause: Optional[str] = None):
+        super().__init__(message, cause, http_error=HTTPStatus.INSUFFICIENT_STORAGE)
+
+
 class BusinessError(TechnicalError):
     def __init__(
         self,

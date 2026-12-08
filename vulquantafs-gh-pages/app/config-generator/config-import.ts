@@ -568,6 +568,23 @@ const readDiscord = (
   };
 };
 
+// The server's own memory ceiling. Optional, and 0 (or a missing block)
+// means the container limit decides on its own.
+const readMemory = (raw: unknown, config: ConfigData, notes: Notes): void => {
+  if (raw === undefined || raw === null) return;
+  if (!isMapping(raw)) {
+    notes.add("memory is not a mapping; the memory ceiling was ignored");
+    return;
+  }
+  notes.unknownKeys("memory", raw, ["max_mb"]);
+  const maxMb = asNumber(raw.max_mb, 0);
+  if (maxMb < 0) {
+    notes.add("memory.max_mb is negative; the form keeps 0 (no ceiling)");
+    return;
+  }
+  config.memory.max_mb = maxMb;
+};
+
 // The outbound proxies per platform plus the kill switch. The block is
 // optional (older configs have none); ``network.backends.<platform>`` holds
 // either a bare url or ``{url: ...}``, both of which the loader accepts. A
@@ -658,6 +675,7 @@ export const importConfig = (text: string): ImportedConfig => {
     "tgfs",
     "telegram",
     "network",
+    "memory",
   ]);
 
   // Backend credentials: ``backends.telegram``, or top-level ``telegram``
@@ -722,6 +740,7 @@ export const importConfig = (text: string): ImportedConfig => {
   config.discord = readDiscord(backends.discord, config.discord, notes);
 
   readNetwork(doc.network, config, notes);
+  readMemory(doc.memory, config, notes);
 
   const { stores, filesystems } = legacyLayout
     ? readLegacyStoresAndFilesystems(telegram ?? {}, app, notes)
