@@ -192,6 +192,16 @@ export const CACHE_DEFAULTS: CacheConfig = {
   target_fill_percent: 90,
 };
 
+// ``vulquantafs.memory``: 0 means no limit.
+export interface MemoryConfig {
+  max_mb: number;
+}
+
+export const MEMORY_DEFAULTS: MemoryConfig = { max_mb: 0 };
+
+// The server refuses a smaller limit than this.
+export const MIN_MEMORY_LIMIT_MB = 256;
+
 export interface ListingConfig {
   stat_in_metadata: boolean;
   validate_on_list: boolean;
@@ -260,6 +270,7 @@ export interface ConfigData {
     encryption: EncryptionConfig;
     cache: CacheConfig;
     listing: ListingConfig;
+    memory: MemoryConfig;
   };
 }
 
@@ -336,6 +347,7 @@ export const defaultConfig = (): ConfigData => ({
     },
     cache: { ...CACHE_DEFAULTS },
     listing: { ...LISTING_DEFAULTS },
+    memory: { ...MEMORY_DEFAULTS },
     transfer: {
       enabled: false,
       upload_workers_small: 3,

@@ -11,6 +11,7 @@ from vulquantafs.utils.lifecycle import (
     Shutdown,
 )
 from vulquantafs.utils.logger import setup_logging
+from vulquantafs.utils.memory import governor
 from vulquantafs.utils.outage import registry as outage_registry
 from vulquantafs.utils.watchdog import EventLoopWatchdog
 
@@ -260,6 +261,9 @@ async def main(shutdown: Optional[Shutdown] = None):
         watchdog = EventLoopWatchdog()
         watchdog.start()
         on_exit(closers, "Stopping the watchdog", watchdog.stop)
+        governor.configure(config.vulquantafs.memory.max_mb)
+        governor.start()
+        on_exit(closers, "Stopping the memory governor", governor.stop)
         # Before the first store exists, so every channel starts at this size.
         set_message_cache_size(config.vulquantafs.listing.message_cache_size)
 

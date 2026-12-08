@@ -51,6 +51,8 @@ import {
   DiscordConfig,
   FilesystemConfig,
   LISTING_DEFAULTS,
+  MemoryConfig,
+  MIN_MEMORY_LIMIT_MB,
   ListingConfig,
   SftpConfig,
   StoreConfig,
@@ -91,6 +93,7 @@ type ConfigUpdatePaths = {
   "vulquantafs.encryption": EncryptionConfig;
   "vulquantafs.cache": CacheConfig;
   "vulquantafs.listing": ListingConfig;
+  "vulquantafs.memory": MemoryConfig;
 };
 
 // One metadata store as it reaches the YAML: only the fields of the
@@ -272,6 +275,8 @@ export default function ConfigGenerator() {
         newConfig.vulquantafs.cache = value as CacheConfig;
       } else if (path === "vulquantafs.listing") {
         newConfig.vulquantafs.listing = value as ListingConfig;
+      } else if (path === "vulquantafs.memory") {
+        newConfig.vulquantafs.memory = value as MemoryConfig;
       }
 
       setConfig(newConfig);
@@ -879,6 +884,9 @@ export default function ConfigGenerator() {
           );
           return Object.keys(block).length ? { listing: block } : {};
         })(),
+        ...(config.vulquantafs.memory.max_mb > 0
+          ? { memory: { max_mb: config.vulquantafs.memory.max_mb } }
+          : {}),
         encryption: (() => {
           const enc = config.vulquantafs.encryption;
           const block: {
@@ -1849,6 +1857,42 @@ export default function ConfigGenerator() {
                   helperText={
                     config.vulquantafs.listing.message_cache_size < 1
                       ? "At least 1"
+                      : undefined
+                  }
+                  width={260}
+                />
+              </FieldRow>
+            </FormSection>
+
+            <FormSection title="Memory Limit (Optional)">
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                How much RAM VulquantaFS aims to stay under. It is a soft limit:
+                near it the server frees memory and holds back new uploads and
+                SFTP sessions, but never cuts off work that is already running.
+                Leave it at 0 for no limit. Count on at least 1,500 MB with
+                many bots (each Telegram or Discord bot costs memory); a limit
+                below what the server needs only keeps it in this state. The
+                upload buffer is capped at an eighth of the limit. Also leave
+                room for the operating system when you size the VM.
+              </Typography>
+              <FieldRow>
+                <ConfigTextField
+                  label="Maximum memory (MB, 0 = no limit)"
+                  type="number"
+                  value={config.vulquantafs.memory.max_mb}
+                  onChange={(e) =>
+                    updateConfig("vulquantafs.memory", {
+                      max_mb: parseInt(e.target.value) || 0,
+                    })
+                  }
+                  error={
+                    config.vulquantafs.memory.max_mb !== 0 &&
+                    config.vulquantafs.memory.max_mb < MIN_MEMORY_LIMIT_MB
+                  }
+                  helperText={
+                    config.vulquantafs.memory.max_mb !== 0 &&
+                    config.vulquantafs.memory.max_mb < MIN_MEMORY_LIMIT_MB
+                      ? `0 or at least ${MIN_MEMORY_LIMIT_MB}`
                       : undefined
                   }
                   width={260}

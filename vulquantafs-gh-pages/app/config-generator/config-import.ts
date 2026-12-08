@@ -23,6 +23,8 @@ import {
   FilesystemConfig,
   GITLAB_DEFAULTS,
   LISTING_DEFAULTS,
+  MEMORY_DEFAULTS,
+  MemoryConfig,
   METADATA_PUSH_DEFAULTS,
   ListingConfig,
   MetadataEntry,
@@ -461,6 +463,12 @@ const readTransfer = (
   return transfer;
 };
 
+const readMemory = (raw: unknown, notes: Notes): MemoryConfig => {
+  if (!isMapping(raw)) return { ...MEMORY_DEFAULTS };
+  notes.unknownKeys("vulquantafs.memory", raw, Object.keys(MEMORY_DEFAULTS));
+  return { max_mb: asNumber(raw.max_mb, MEMORY_DEFAULTS.max_mb) };
+};
+
 const readListing = (raw: unknown, notes: Notes): ListingConfig => {
   if (!isMapping(raw)) return { ...LISTING_DEFAULTS };
   notes.unknownKeys("vulquantafs.listing", raw, Object.keys(LISTING_DEFAULTS));
@@ -702,6 +710,7 @@ export const importConfig = (text: string): ImportedConfig => {
     "encryption",
     "cache",
     "listing",
+    "memory",
     ...(legacyLayout ? ["metadata"] : []),
   ]);
   config.vulquantafs.users = readUsers(app.users, notes);
@@ -752,6 +761,7 @@ export const importConfig = (text: string): ImportedConfig => {
   );
   config.vulquantafs.cache = readCache(app.cache, notes);
   config.vulquantafs.listing = readListing(app.listing, notes);
+  config.vulquantafs.memory = readMemory(app.memory, notes);
   config.vulquantafs.encryption = readEncryption(
     app.encryption,
     config.vulquantafs.encryption,

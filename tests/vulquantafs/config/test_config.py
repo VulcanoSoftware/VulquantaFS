@@ -646,3 +646,34 @@ class TestConfigFunctions:
         mock_open.assert_called_once()
         mock_yaml_load.assert_called_once()
         assert config.telegram.api_id == 12345
+
+
+class TestMemoryConfig:
+    def _data(self, **extra):
+        return {
+            "users": {},
+            "jwt": {"secret": "s", "algorithm": "HS256", "life": 60},
+            "server": {"host": "0.0.0.0", "port": 1900},
+            **extra,
+        }
+
+    def test_the_default_is_no_limit(self):
+        assert TGFSConfig.from_dict(self._data()).memory.max_mb == 0
+
+    def test_a_limit_is_read(self):
+        config = TGFSConfig.from_dict(self._data(memory={"max_mb": 1024}))
+        assert config.memory.max_mb == 1024
+
+    def test_a_limit_below_the_minimum_is_refused(self):
+        with pytest.raises(ValueError, match="memory.max_mb"):
+            TGFSConfig.from_dict(self._data(memory={"max_mb": 100}))
+
+    def test_the_upload_buffer_is_capped_at_an_eighth_of_the_limit(self):
+        config = TGFSConfig.from_dict(
+            self._data(memory={"max_mb": 512}, sftp={"upload_buffer_size_mb": 64})
+        )
+        assert config.sftp.upload_buffer_size_mb == 64
+        config = TGFSConfig.from_dict(
+            self._data(memory={"max_mb": 256}, sftp={"upload_buffer_size_mb": 64})
+        )
+        assert config.sftp.upload_buffer_size_mb == 32

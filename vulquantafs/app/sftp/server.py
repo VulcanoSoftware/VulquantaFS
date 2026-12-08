@@ -48,6 +48,7 @@ from vulquantafs.errors import (
     InvalidName,
     InvalidPath,
 )
+from vulquantafs.utils.memory import governor
 
 from .attrs import dir_attrs, file_attrs, root_attrs
 from .handles import HandleClosedError, ReadHandle, WriteHandle
@@ -123,7 +124,7 @@ class SessionRegistry:
         return len(self._open)
 
     def admit(self, conn: asyncssh.SSHServerConnection) -> bool:
-        if len(self._open) >= self.limit:
+        if len(self._open) >= self.limit or governor.over:
             return False
         self._open.add(conn)
         return True
@@ -155,7 +156,9 @@ class TGFSSSHServer(asyncssh.SSHServer):
         self._conn = conn
         if self._sessions is not None and not self._sessions.admit(conn):
             logger.warning(
-                "Refusing an SFTP session: %d are already open", self._sessions.limit
+                "Refusing an SFTP session: %d are already open, or the memory "
+                "limit is reached",
+                self._sessions.limit,
             )
             # Not from inside this callback: asyncssh is still setting up.
             asyncio.get_running_loop().call_soon(conn.abort)

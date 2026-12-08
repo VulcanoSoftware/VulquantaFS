@@ -18,6 +18,9 @@ the fact on the commits that shipped them.
 
 ### Added
 
+- `memory.max_mb` (and a field in the config generator): a soft memory limit.
+  Near it the server frees memory and holds back new SFTP uploads and sessions
+  until the process is below the limit again.
 - The warning for a late watchdog sampler (the whole process stood still)
   now reports the CPU time and major page faults over the stall and the
   process's peak memory, and its current resident and swapped memory next to what

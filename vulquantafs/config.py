@@ -1,3 +1,4 @@
+import dataclasses
 import logging
 import math
 import os
@@ -945,6 +946,32 @@ class ListingConfig:
         )
 
 
+@dataclass
+class MemoryConfig:
+    """``memory.max_mb``: how much memory the server aims to stay under.
+
+    ``0`` (the default) sets no limit. It is a soft limit: near it the
+    server frees what it can and holds back new uploads and SFTP sessions
+    (see ``vulquantafs.utils.memory``); work already running is not cut
+    off. The SFTP upload buffer is capped at an eighth of it.
+    """
+
+    max_mb: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Optional[dict]) -> "MemoryConfig":
+        data = data or {}
+        max_mb = int(data.get("max_mb", 0))
+        if max_mb != 0 and max_mb < MINIMUM_MEMORY_LIMIT_MB:
+            raise ValueError(
+                f"memory.max_mb must be 0 (no limit) or at least "
+                f"{MINIMUM_MEMORY_LIMIT_MB}, got {max_mb}"
+            )
+        return cls(max_mb=max_mb)
+
+
+MINIMUM_MEMORY_LIMIT_MB = 256
+
 PROXY_SCHEMES = ("socks5", "socks5h", "socks4", "http", "https")
 
 NETWORK_PLATFORMS = ("telegram", "discord", "github", "gitlab")
@@ -1119,10 +1146,15 @@ class TGFSConfig:
     transfer: TransferConfig
     cache: CacheConfig = field(default_factory=lambda: CacheConfig.disabled())
     listing: ListingConfig = field(default_factory=ListingConfig)
+    memory: MemoryConfig = field(default_factory=MemoryConfig)
 
     @classmethod
     def from_dict(cls, data: Dict) -> Self:
         metadata_config: Dict[str, MetadataConfigDict] = data.get("metadata", {})
+        memory = MemoryConfig.from_dict(data.get("memory"))
+        sftp = SFTPConfig.from_dict(data.get("sftp"))
+        if memory.max_mb and sftp.upload_buffer_size_mb > memory.max_mb // 8:
+            sftp = dataclasses.replace(sftp, upload_buffer_size_mb=memory.max_mb // 8)
 
         return cls(
             users=(
@@ -1139,10 +1171,11 @@ class TGFSConfig:
             },
             server=ServerConfig.from_dict(data["server"]),
             encryption=EncryptionConfig.from_dict(data.get("encryption")),
-            sftp=SFTPConfig.from_dict(data.get("sftp")),
+            sftp=sftp,
             transfer=TransferConfig.from_dict(data.get("transfer")),
             cache=CacheConfig.from_dict(data.get("cache")),
             listing=ListingConfig.from_dict(data.get("listing")),
+            memory=memory,
         )
 
 

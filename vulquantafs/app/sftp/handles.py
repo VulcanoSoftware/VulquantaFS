@@ -10,6 +10,7 @@ from typing import AsyncIterator, Awaitable, Callable, List, Optional
 from vulquantafs.core import Ops
 from vulquantafs.errors import TechnicalError
 from vulquantafs.utils.limits import UPLOAD_SLOT_WAIT_SECONDS, upload_slots
+from vulquantafs.utils.memory import governor
 
 logger = logging.getLogger(__name__)
 
@@ -507,6 +508,9 @@ class WriteHandle(Handle):
 
         async def take_turn() -> None:
             nonlocal holding
+            # Under memory pressure no new chunk is taken up (bounded, like
+            # the slot, below what FileZilla tolerates).
+            await governor.wait_for_room(UPLOAD_SLOT_WAIT_SECONDS / 2)
             try:
                 await asyncio.wait_for(slots.acquire(), UPLOAD_SLOT_WAIT_SECONDS)
                 holding = True
