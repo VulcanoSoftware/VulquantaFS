@@ -69,6 +69,18 @@ PRIMARY_STALL_POLL_SECONDS = 0.5
 # whole-process freeze does not age it.
 PRIMARY_DONE_GRACE_SECONDS = 5.0
 
+# The exclusion of frozen time above has a failure mode of its own: a loop
+# that keeps stalling records freeze after freeze, and every one of them is
+# subtracted from the same silence. The grace then never ages, the primary
+# is never cut, and the upload is dropped at the client's 15 s CLOSE
+# deadline with every byte already on the mirror. So the silence of a
+# fully handed-out stream also has a wall-clock backstop: once the last
+# byte reached every branch, a primary that has not moved for this long is
+# silent no matter how the grace was spent or whether a mirror is still
+# writing. Comfortably inside the CLOSE deadline, leaving the acting-store
+# path time to write the descriptor before the client gives up.
+PRIMARY_DONE_SILENT_BACKSTOP_SECONDS = 8.0
+
 # While the stream is still open, a primary whose branch is full and that
 # has not consumed anything for this long is stalling the shared source:
 # the producer sits in ``feed`` unable to hand out another byte, so the
@@ -80,6 +92,13 @@ PRIMARY_DONE_GRACE_SECONDS = 5.0
 # the client's side keeps the producer out of ``feed`` altogether, so it
 # never trips this.
 PRIMARY_STALLED_GRACE_SECONDS = 10.0
+
+# The same wall-clock backstop for a mid-stream stall: a loop that keeps
+# stalling spends the runnable window above, so a full branch that has not
+# moved for this long counts as stalled whatever the freeze bookkeeping
+# says. The client is blocked in a write all that time, and its own
+# inactivity timeout is the next thing to fire.
+PRIMARY_STALLED_SILENT_BACKSTOP_SECONDS = 12.0
 
 
 class TeeBranch:
@@ -120,6 +139,17 @@ class TeeBranch:
         watchdog = active_watchdog()
         frozen = watchdog.frozen_within(self._last_movement, now) if watchdog else 0.0
         return max(0.0, now - self._last_movement - frozen)
+
+    @property
+    def silent_for(self) -> float:
+        """The wall-clock seconds this branch has not moved.
+
+        Unlike :attr:`stalled_for` this counts time the loop spent frozen.
+        The supervisor uses it as a backstop: subtract freeze after freeze
+        from a silence on a loop that stalls repeatedly and the runnable
+        window never fills, so the silence needs a second, plain clock.
+        """
+        return time.monotonic() - self._last_movement
 
     @property
     def producer_waiting(self) -> bool:
@@ -381,7 +411,21 @@ class TeeUpload:
                             primary_branch.key,
                         )
                         break
-                elif (
+                if source_finished and (
+                    primary_branch.silent_for >= PRIMARY_DONE_SILENT_BACKSTOP_SECONDS
+                ):
+                    # The backstop does not care how the grace got spent, nor
+                    # whether a mirror is still writing: every byte has been
+                    # handed to every branch, so the primary's copy can no
+                    # longer take part and the mirrors carry the upload.
+                    logger.info(
+                        "Primary store %s stayed silent for %gs after the last byte "
+                        "of the stream; completing on the mirror store",
+                        primary_branch.key,
+                        primary_branch.silent_for,
+                    )
+                    break
+                if (
                     not source_finished
                     and primary_branch.producer_waiting
                     and primary_branch.stalled_for >= PRIMARY_STALLED_GRACE_SECONDS
@@ -390,6 +434,20 @@ class TeeUpload:
                         "Primary store %s stopped consuming the upload stream; "
                         "the mirror stores carry on without it",
                         primary_branch.key,
+                    )
+                    break
+                if (
+                    not source_finished
+                    and primary_branch.producer_waiting
+                    and primary_branch.silent_for
+                    >= PRIMARY_STALLED_SILENT_BACKSTOP_SECONDS
+                ):
+                    logger.info(
+                        "Primary store %s stopped consuming the upload stream for "
+                        "%gs, through event-loop stalls that spent the grace; "
+                        "the mirror stores carry on without it",
+                        primary_branch.key,
+                        primary_branch.silent_for,
                     )
                     break
             await primary_branch.detach()
