@@ -34,7 +34,7 @@ import logging
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, AsyncGenerator, Awaitable, Callable, Deque, Dict, List
+from typing import Any, AsyncGenerator, Awaitable, Callable, Deque, Dict, List, Optional
 
 from vulquantafs.errors import RpcTimeoutError, TechnicalError
 from vulquantafs.reqres import (
@@ -62,6 +62,10 @@ PRIMARY_DONE_GRACE_SECONDS = 5.0
 # The primary takes no bytes although some are waiting for it: how long until a
 # starving (or finished) mirror goes on without it.
 PRIMARY_STALLED_GRACE_SECONDS = 10.0
+# Real time, counted without the freeze immunity above: repeated freezes of
+# the process each count for at most two polls, so the graces may never run
+# out while the client's CLOSE (FileZilla gives up after 20 s) is waiting.
+PRIMARY_WALL_BACKSTOP_SECONDS = 12.0
 
 
 class TeeBranch:
@@ -361,6 +365,7 @@ class TeeUpload:
         store that can still complete the upload.
         """
         quiet = 0.0
+        quiet_since: Optional[float] = None
         consumed = primary.consumed_chunks
         last = time.monotonic()
         while not primary_task.done():
@@ -395,11 +400,16 @@ class TeeUpload:
             if grace is None or primary.consumed_chunks != consumed:
                 consumed = primary.consumed_chunks
                 quiet = 0.0
+                quiet_since = None
                 continue
             quiet += elapsed
-            if quiet >= grace:
+            if quiet_since is None:
+                quiet_since = now
+            waited = now - quiet_since
+            if quiet >= grace or waited >= PRIMARY_WALL_BACKSTOP_SECONDS:
                 reason = (
-                    f"Primary store {primary.key} made no progress for {grace:g}s; "
+                    f"Primary store {primary.key} made no progress for "
+                    f"{min(quiet, grace) if quiet >= grace else waited:g}s; "
                     "the upload goes on with the mirror stores"
                 )
                 logger.warning(reason)

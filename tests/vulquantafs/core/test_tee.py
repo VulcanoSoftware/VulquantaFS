@@ -950,6 +950,45 @@ class TestStalledPrimary:
         assert not stack.mirror_group.primary_dead()
         assert await stack.read("a.bin") == DATA
 
+    async def test_a_silent_primary_is_cut_by_the_wall_clock_backstop(self, mocker):
+        # Repeated freezes keep the poll-counted graces from ever running
+        # out; the backstop counts real time.
+        mocker.patch("vulquantafs.core.tee.PRIMARY_DONE_GRACE_SECONDS", 100.0)
+        mocker.patch("vulquantafs.core.tee.PRIMARY_STALLED_GRACE_SECONDS", 100.0)
+        mocker.patch("vulquantafs.core.tee.PRIMARY_WALL_BACKSTOP_SECONDS", 0.4)
+        tg, dc = telegram_like(), discord_like()
+        stack = await Stack(tg, dc).init()
+        original = tg.upload
+
+        async def upload_and_go_silent(msg):
+            await original(msg)
+            await asyncio.Event().wait()
+
+        mocker.patch.object(tg, "upload", side_effect=upload_and_go_silent)
+
+        await asyncio.wait_for(stack.put("a.bin", DATA), 5)
+
+        assert stack.mirror_group.primary_dead()
+        assert (await stack.version("a.bin")).store == dc.key
+
+    async def test_the_backstop_spares_a_primary_when_every_mirror_failed(self, mocker):
+        mocker.patch("vulquantafs.core.tee.PRIMARY_WALL_BACKSTOP_SECONDS", 0.1)
+        tg, dc = telegram_like(), discord_like()
+        stack = await Stack(tg, dc).init()
+        dc.fail.add("upload")
+        original = tg.upload
+
+        async def slow_confirmation(msg):
+            sent = await original(msg)
+            await asyncio.sleep(0.6)
+            return sent
+
+        mocker.patch.object(tg, "upload", side_effect=slow_confirmation)
+
+        await asyncio.wait_for(stack.put("a.bin", DATA), 5)
+
+        assert not stack.mirror_group.primary_dead()
+
     async def test_a_frozen_process_is_not_a_silent_primary(self, mocker):
         tg, dc = telegram_like(), discord_like()
         stack = await Stack(tg, dc).init()
