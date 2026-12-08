@@ -7,7 +7,6 @@ thread's stack -- the evidence the log itself cannot record.
 import asyncio
 import time
 
-import pytest
 
 from vulquantafs.utils import watchdog
 from vulquantafs.utils.watchdog import EventLoopWatchdog
@@ -70,40 +69,3 @@ def test_a_delayed_sampler_does_not_blame_the_recovery_stack(caplog, mocker):
     assert "sampler itself ran 61.0 seconds late" in caplog.text
     assert "may not identify the blocker" in caplog.text
     assert "socket.recv_into" in caplog.text
-
-
-async def test_a_stall_is_recorded_as_frozen_time():
-    dog = EventLoopWatchdog(interval=0.05, warn_after=0.2, dump_after=60)
-    dog.start()
-    await asyncio.sleep(0.1)
-    start = time.monotonic()
-    time.sleep(0.3)
-    end = time.monotonic()
-    await asyncio.sleep(0.2)
-    await dog.stop()
-
-    assert dog.frozen_within(start, end) >= 0.2
-    assert dog.frozen_within(0, start) < 0.1
-
-
-def test_a_freeze_the_task_has_not_recorded_yet_still_counts():
-    dog = EventLoopWatchdog(interval=1)
-    end = time.monotonic()
-    start = end - 40
-    # The watchdog task has not ticked since before ``start``: the freeze
-    # is still in progress and no window was appended for it.
-    dog._last_tick = end - 50
-
-    assert dog.frozen_within(start, end) == pytest.approx(40.0)
-
-
-def test_a_recorded_freeze_is_not_counted_twice():
-    dog = EventLoopWatchdog(interval=1)
-    end = time.monotonic()
-    start = end - 40
-    dog._freezes.append((start, end))
-    # The task sets ``_last_tick`` in the same step that appends the
-    # window, so the in-progress estimate must not add it again.
-    dog._last_tick = end
-
-    assert dog.frozen_within(start, end) == pytest.approx(40.0)

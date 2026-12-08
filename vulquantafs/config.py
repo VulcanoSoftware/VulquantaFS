@@ -1,10 +1,9 @@
 import logging
 import math
 import os
-import urllib.parse
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Dict, List, Literal, Optional, Self, TypedDict, cast
+from typing import Dict, List, Literal, Optional, Self, TypedDict
 
 import yaml
 
@@ -93,15 +92,10 @@ class ManagerConfig:
 class UserConfig:
     password: str
     readonly: bool
-    admin: bool = False
 
     @classmethod
     def from_dict(cls, data: dict) -> Self:
-        return cls(
-            password=data["password"],
-            readonly=data.get("readonly", False),
-            admin=data.get("admin", False),
-        )
+        return cls(password=data["password"], readonly=data.get("readonly", False))
 
 
 @dataclass
@@ -941,144 +935,6 @@ class ListingConfig:
         )
 
 
-PROXY_SCHEMES = ("socks5", "socks5h", "socks4", "http", "https")
-
-
-def _parse_proxy_url(url: str) -> urllib.parse.ParseResult:
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme.lower() not in PROXY_SCHEMES:
-        raise ValueError(
-            f"proxy url '{parsed.scheme}://...' uses an unsupported scheme; "
-            f"available options: {', '.join(PROXY_SCHEMES)}"
-        )
-    if not parsed.hostname:
-        raise ValueError("proxy url is missing the proxy host")
-    if parsed.port is None:
-        raise ValueError("proxy url is missing the proxy port")
-    return parsed
-
-
-@dataclass
-class ProxyConfig:
-    """One outbound proxy, given as a URL.
-
-    ``socks5://user:pass@proxy.example:1080``,
-    ``socks5h://proxy.example:1080`` (socks5 with the hostname resolved at
-    the proxy) or ``http://proxy:8080``.
-    Every connection to the platform this proxy is assigned to runs
-    through it; there is never a direct fallback.
-    """
-
-    url: str
-
-    def __post_init__(self) -> None:
-        _parse_proxy_url(self.url)
-
-    @classmethod
-    def from_dict(cls, data: object) -> Optional["ProxyConfig"]:
-        url = (
-            data.get("url", "").strip()
-            if isinstance(data, dict)
-            else str(data or "").strip()
-        )
-        return cls(url=url) if url else None
-
-    @property
-    def parsed(self) -> urllib.parse.ParseResult:
-        return _parse_proxy_url(self.url)
-
-    @property
-    def scheme(self) -> str:
-        return self.parsed.scheme.lower()
-
-    @property
-    def host(self) -> str:
-        return cast(str, self.parsed.hostname)
-
-    @property
-    def port(self) -> int:
-        return cast(int, self.parsed.port)
-
-    @property
-    def username(self) -> Optional[str]:
-        return self.parsed.username
-
-    @property
-    def password(self) -> Optional[str]:
-        return self.parsed.password
-
-    def display(self) -> str:
-        """The url with the password masked, safe for logs."""
-        p = self.parsed
-        netloc = p.hostname or ""
-        if p.port is not None:
-            netloc = f"{netloc}:{p.port}"
-        if p.username is not None:
-            secret = "***" if p.password is not None else ""
-            netloc = f"{p.username}:{secret}@{netloc}"
-        return urllib.parse.urlunparse(p._replace(netloc=netloc))
-
-
-@dataclass
-class NetworkConfig:
-    """Outbound proxy settings per platform, plus the kill switch.
-
-    Each platform that names a proxy routes every connection to it
-    through that proxy -- ``telegram`` and ``discord`` for the file
-    channels, ``github`` and ``gitlab`` for the metadata repositories.
-    A platform without a proxy connects directly.
-
-    With ``kill_switch: true`` the server refuses to start when one of
-    the configured proxies is unreachable, so no backend traffic can
-    leak past a broken tunnel: the operator first sees the failure,
-    instead of silent direct connections.
-    """
-
-    kill_switch: bool = False
-    telegram: Optional[ProxyConfig] = None
-    discord: Optional[ProxyConfig] = None
-    github: Optional[ProxyConfig] = None
-    gitlab: Optional[ProxyConfig] = None
-
-    PLATFORMS = ("telegram", "discord", "github", "gitlab")
-
-    def proxy_for(self, platform: str) -> Optional[ProxyConfig]:
-        return getattr(self, platform, None)
-
-    @property
-    def configured(self) -> Dict[str, ProxyConfig]:
-        return {
-            platform: proxy
-            for platform in self.PLATFORMS
-            if (proxy := self.proxy_for(platform)) is not None
-        }
-
-    @classmethod
-    def from_dict(cls, data: Optional[dict]) -> "NetworkConfig":
-        if not data:
-            return cls()
-        backends = data.get("backends") or {}
-        if not isinstance(backends, dict):
-            raise ValueError("network.backends must map platform names to proxies")
-        proxies = {
-            platform: ProxyConfig.from_dict(proxy)
-            for platform, proxy in backends.items()
-        }
-        for platform in backends:
-            if platform not in cls.PLATFORMS:
-                raise ValueError(
-                    f"network.backends: unknown platform '{platform}'; "
-                    f"available options: {', '.join(cls.PLATFORMS)}"
-                )
-        return cls(
-            kill_switch=bool(data.get("kill_switch", False)),
-            telegram=proxies.get("telegram"),
-            discord=proxies.get("discord"),
-            github=proxies.get("github"),
-            gitlab=proxies.get("gitlab"),
-        )
-
-
 @dataclass
 class TGFSConfig:
     users: dict[str, UserConfig]
@@ -1796,7 +1652,6 @@ class Config:
     stores: Dict[str, StoreConfig] = field(default_factory=dict)
     filesystems: Dict[str, FilesystemConfig] = field(default_factory=dict)
     discord: Optional[DiscordConfig] = None
-    network: NetworkConfig = field(default_factory=NetworkConfig)
 
     def filesystem_for_store(self, store_name: str) -> Optional[FilesystemConfig]:
         """The file system whose primary is ``store_name``."""
@@ -1907,7 +1762,6 @@ class Config:
             stores=stores,
             filesystems=filesystems,
             discord=discord,
-            network=NetworkConfig.from_dict(data.get("network")),
         )
 
 
@@ -1927,8 +1781,3 @@ def get_config() -> Config:
         logger.info(f"Using configuration file: {__config_file_path}")
         __config = _load_config(__config_file_path)
     return __config
-
-
-def get_config_file_path() -> str:
-    """The file the current config was loaded from."""
-    return __config_file_path

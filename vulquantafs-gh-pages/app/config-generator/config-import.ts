@@ -31,18 +31,12 @@ import {
   MetadataPushMode,
   MetadataType,
   MirrorMode,
-  NetworkPlatform,
-  PROXY_PROTOCOLS,
-  ProxyLocation,
-  ProxyProtocol,
   StoreConfig,
   SyncMode,
   TransferConfig,
   UserConfig,
   WriteAck,
   defaultConfig,
-  proxyHostOf,
-  proxySchemeOf,
   needsReupload,
   newFilesystem,
   newMetadataEntry,
@@ -436,17 +430,16 @@ const readLegacyStoresAndFilesystems = (
 const readUsers = (raw: unknown, notes: Notes): UserConfig[] => {
   const users = Object.entries(asMapping(raw)).map(([username, value]) => {
     const data = asMapping(value);
-    notes.unknownKeys(`vulquantafs.users.${username}`, data, ["password", "readonly", "admin"]);
+    notes.unknownKeys(`vulquantafs.users.${username}`, data, ["password", "readonly"]);
     return {
       username,
       password: asString(data.password),
       readonly: asBoolean(data.readonly, false),
-      admin: asBoolean(data.admin, false),
     };
   });
   return users.length > 0
     ? users
-    : [{ username: "", password: "", readonly: false, admin: false }];
+    : [{ username: "", password: "", readonly: false }];
 };
 
 const readTransfer = (
@@ -600,7 +593,6 @@ export const importConfig = (text: string): ImportedConfig => {
     "tgdcfs",
     "tgfs",
     "telegram",
-    "network",
   ]);
 
   // Backend credentials: ``backends.telegram``, or top-level ``telegram``
@@ -663,47 +655,6 @@ export const importConfig = (text: string): ImportedConfig => {
   }
 
   config.discord = readDiscord(backends.discord, config.discord, notes);
-
-  // Outbound proxies per platform plus the kill switch; the block is
-  // optional and absent from older configs.
-  if ("network" in doc) {
-    const network = asMapping(doc.network);
-    notes.unknownKeys("network", network, ["kill_switch", "backends"]);
-    config.network.kill_switch = asBoolean(network.kill_switch, false);
-    const networkBackends = asMapping(network.backends);
-    notes.unknownKeys("network.backends", networkBackends, [
-      "telegram",
-      "discord",
-      "github",
-      "gitlab",
-    ]);
-    (Object.keys(config.network.proxies) as NetworkPlatform[]).forEach(
-      (platform) => {
-        const raw = networkBackends[platform];
-        const url =
-          typeof raw === "string"
-            ? asString(raw).trim()
-            : isMapping(raw)
-            ? asString(raw.url).trim()
-            : "";
-        if (raw !== undefined && url === "") {
-          notes.add(`network.backends.${platform} holds no proxy url`);
-        }
-        config.network.proxies[platform] = url;
-        const scheme = proxySchemeOf(url);
-        if (
-          scheme !== null &&
-          (PROXY_PROTOCOLS as readonly string[]).includes(scheme)
-        ) {
-          config.network.protocols[platform] = scheme as ProxyProtocol;
-        }
-        const host = proxyHostOf(url);
-        if (host !== null && host.toLowerCase() === "host.docker.internal") {
-          config.network.locations[platform] = "host" as ProxyLocation;
-        }
-      }
-    );
-  }
 
   const { stores, filesystems } = legacyLayout
     ? readLegacyStoresAndFilesystems(telegram ?? {}, app, notes)

@@ -5,15 +5,9 @@ interface FieldRowProps {
   children: ReactNode;
   gap?: number;
   justifyContent?: string;
-  alignItems?: string;
 }
 
-export function FieldRow({
-  children,
-  gap = 1,
-  justifyContent,
-  alignItems,
-}: FieldRowProps) {
+export function FieldRow({ children, gap = 1, justifyContent }: FieldRowProps) {
   return (
     <Box
       sx={{
@@ -21,7 +15,6 @@ export function FieldRow({
         flexWrap: "wrap",
         gap,
         justifyContent,
-        alignItems,
       }}
     >
       {children}

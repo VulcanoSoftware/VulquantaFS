@@ -23,7 +23,7 @@ from urllib.parse import quote
 
 import aiohttp
 
-from vulquantafs.config import GitlabRepoConfig, ProxyConfig
+from vulquantafs.config import GitlabRepoConfig
 from vulquantafs.core.model import TGFSMetadata
 from vulquantafs.core.repository.impl.metadata.gitlab_throttle import gate_for
 from vulquantafs.core.repository.interface import IMetaDataRepository
@@ -33,8 +33,6 @@ from vulquantafs.crypto.metadata_blob import (
     is_encrypted_metadata_blob,
 )
 from vulquantafs.errors import MetadataNotInitialized, NoStoredMetadata, TechnicalError
-from vulquantafs.utils.outage import gated
-from vulquantafs.utils.proxy import aiohttp_connector, aiohttp_request_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +54,6 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
         config: GitlabRepoConfig,
         blob_key: Optional[bytes] = None,
         legacy_blob_key: Optional[bytes] = None,
-        proxy: Optional[ProxyConfig] = None,
     ):
         super().__init__()
         self._config = config
@@ -66,7 +63,6 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
         # blobs left behind by tgdcfs before the rebrand.
         self._blob_key = blob_key
         self._legacy_blob_key = legacy_blob_key
-        self._proxy = proxy
         self._session: Optional[aiohttp.ClientSession] = None
         # Whether the document exists in the repo; ``None`` until the first
         # successful read or write answered the question.
@@ -100,7 +96,6 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
             self._session = aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS),
                 headers=self._headers(),
-                connector=aiohttp_connector(self._proxy),
             )
         return self._session
 
@@ -112,7 +107,6 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
     def write_in_cooldown(self) -> bool:
         return self._gate.in_cooldown()
 
-    @gated("gitlab")
     async def _request(
         self, method: str, url: str, *, json_body: Optional[dict] = None
     ) -> Optional[dict]:
@@ -121,12 +115,7 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
         ticket = await self._gate.acquire_async()
         answered = False
         try:
-            async with session.request(
-                method,
-                url,
-                json=json_body,
-                proxy=aiohttp_request_proxy(self._proxy),
-            ) as resp:
+            async with session.request(method, url, json=json_body) as resp:
                 limited = self._gate.finish(ticket, resp.status, resp.headers)
                 answered = True
                 if limited is not None:

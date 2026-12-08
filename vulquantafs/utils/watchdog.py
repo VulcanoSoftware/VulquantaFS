@@ -14,8 +14,7 @@ import sys
 import threading
 import time
 import traceback
-from collections import deque
-from typing import Deque, Optional, Tuple
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -23,13 +22,6 @@ CHECK_INTERVAL_SECONDS = 1.0
 WARN_LAG_SECONDS = 5.0
 DUMP_LAG_SECONDS = 10.0
 STACK_FRAME_LIMIT = 15
-
-_active: Optional["EventLoopWatchdog"] = None
-
-
-def active_watchdog() -> Optional["EventLoopWatchdog"]:
-    """The watchdog of the running loop, when one was started."""
-    return _active
 
 
 def _thread_stack(ident: Optional[int]) -> Optional[str]:
@@ -65,44 +57,15 @@ class EventLoopWatchdog:
         self._sampler_stop = threading.Event()
         self._task: Optional[asyncio.Task[None]] = None
         self._loop_thread: Optional[int] = None
-        # Completed stall windows (start, end) on the monotonic clock,
-        # oldest first. The stall-tolerant bounds consult these so a
-        # whole-process freeze does not consume their budget.
-        self._freezes: Deque[Tuple[float, float]] = deque(maxlen=64)
-
-    def frozen_within(self, start: float, end: float) -> float:
-        """The seconds the loop stayed frozen inside ``[start, end]``.
-
-        Work that merely was not scheduled during a whole-process stall
-        is not slow work: bounds subtract this from their elapsed time
-        instead of failing healthy operations on recovery.
-        """
-        frozen = sum(
-            max(0.0, min(end, freeze_end) - max(start, freeze_start))
-            for freeze_start, freeze_end in self._freezes
-        )
-        # A freeze the watchdog task has not recorded yet still counts.
-        # The task appends the window only on its first tick back, and the
-        # resumed loop may run an expiring bound before that tick: without
-        # the in-progress window the bound would see zero frozen time and
-        # fail at exactly the recovery it exists to survive.
-        if end - self._last_tick >= 2 * self._interval:
-            frozen += max(0.0, end - max(start, self._last_tick))
-        return frozen
 
     def start(self) -> None:
-        global _active
-        _active = self
         self._task = asyncio.get_running_loop().create_task(self.run())
 
     async def stop(self) -> None:
-        global _active
         self._closing.set()
         self._sampler_stop.set()
         if self._task is not None and not self._task.done():
             await self._task
-        if _active is self:
-            _active = None
 
     async def run(self) -> None:
         self._loop_thread = threading.get_ident()
@@ -119,10 +82,6 @@ class EventLoopWatchdog:
             except asyncio.TimeoutError:
                 pass
             frozen = time.monotonic() - self._last_tick
-            # A tick missed by more than one interval is a real stall,
-            # not timer jitter: record it for the stall-tolerant bounds.
-            if frozen >= 2 * self._interval:
-                self._freezes.append((self._last_tick, time.monotonic()))
             if frozen >= self._warn_after:
                 logger.warning("The event loop did not run for %.1f seconds", frozen)
 

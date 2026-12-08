@@ -118,7 +118,6 @@ jobs:
           build-args: |
             GITHUB_REPOSITORY=${{ github.repository }}
             DOCKERHUB_NAMESPACE=${{ env.DOCKERHUB_NAMESPACE }}
-            VULQUANTAFS_COMMIT=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max,ignore-error=true
 
@@ -199,7 +198,6 @@ jobs:
           build-args: |
             GITHUB_REPOSITORY=${{ github.repository }}
             DOCKERHUB_NAMESPACE=${{ env.DOCKERHUB_NAMESPACE }}
-            VULQUANTAFS_COMMIT=${{ github.sha }}
           # Everything is already in the cache from the build above, so this
           # only uploads layers.
           cache-from: type=gha

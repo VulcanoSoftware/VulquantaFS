@@ -43,7 +43,7 @@ class FakeGitlabSession:
         self.requests = []
         self.closed = False
 
-    def request(self, method: str, url: str, json=None, proxy=None):
+    def request(self, method: str, url: str, json=None):
         self.requests.append((method, url, json))
         status, body = self.handler(method, url, json)
         return FakeResponse(status, body)
@@ -359,7 +359,11 @@ class TestReplicationBackup:
             lambda m, u, j: (
                 200,
                 json.dumps(
-                    {"content": base64.b64encode(base64.b64encode(payload)).decode()}
+                    {
+                        "content": base64.b64encode(
+                            base64.b64encode(payload)
+                        ).decode()
+                    }
                 ),
             )
         )

@@ -28,15 +28,8 @@ import aiohttp
 import discord
 from discord.utils import snowflake_time
 
-from vulquantafs.config import ProxyConfig
 from vulquantafs.errors import MessageNotFound, TechnicalError
 from vulquantafs.reqres import Document, MessageResp
-from vulquantafs.utils.outage import gated
-from vulquantafs.utils.proxy import (
-    aiohttp_connector,
-    aiohttp_request_proxy,
-    discord_proxy_kwargs,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -95,25 +88,18 @@ def is_transient(ex: Exception) -> bool:
 class DiscordBotAPI:
     """One logged-in bot, addressing channels by id."""
 
-    def __init__(
-        self,
-        bot: discord.Client,
-        name: str = "discord-bot",
-        proxy: Optional[ProxyConfig] = None,
-    ):
+    def __init__(self, bot: discord.Client, name: str = "discord-bot"):
         self._bot = bot
         self.name = name
-        self._proxy = proxy
         self._http: Optional[aiohttp.ClientSession] = None
 
     # -- plumbing ----------------------------------------------------------
 
     async def _session(self) -> aiohttp.ClientSession:
         if self._http is None or self._http.closed:
-            self._http = aiohttp.ClientSession(connector=aiohttp_connector(self._proxy))
+            self._http = aiohttp.ClientSession()
         return self._http
 
-    @gated("discord")
     async def _channel(self, channel_id: int) -> Any:
         channel = self._bot.get_channel(channel_id)
         if channel is None:
@@ -286,12 +272,7 @@ class DiscordBotAPI:
         timeout = aiohttp.ClientTimeout(
             sock_connect=DOWNLOAD_CONNECT_TIMEOUT, sock_read=DOWNLOAD_READ_TIMEOUT
         )
-        response = await session.get(
-            attachment.url,
-            headers=headers,
-            timeout=timeout,
-            proxy=aiohttp_request_proxy(self._proxy),
-        )
+        response = await session.get(attachment.url, headers=headers, timeout=timeout)
         if response.status >= 400:
             response.close()
             raise TechnicalError(
@@ -352,7 +333,6 @@ async def login_as_bot(
     token: str,
     max_attempts: int = LOGIN_MAX_ATTEMPTS,
     retry_interval: float = LOGIN_RETRY_INTERVAL,
-    proxy: Optional[ProxyConfig] = None,
 ) -> discord.Client:
     """Log a bot in and wait until its gateway session is ready.
 
@@ -363,7 +343,7 @@ async def login_as_bot(
     """
     last: Optional[Exception] = None
     for attempt in range(1, max_attempts + 1):
-        bot = _new_bot(proxy=proxy)
+        bot = _new_bot()
         try:
             await bot.login(token)
             await _connect(bot)
@@ -386,12 +366,12 @@ async def login_as_bot(
     ) from last
 
 
-def _new_bot(proxy: Optional[ProxyConfig] = None) -> discord.Client:
+def _new_bot() -> discord.Client:
     intents = discord.Intents.default()
     intents.message_content = True
     intents.guilds = True
 
-    bot = discord.Client(intents=intents, **discord_proxy_kwargs(proxy))
+    bot = discord.Client(intents=intents)
 
     @bot.event
     async def on_ready():

@@ -44,11 +44,13 @@ Here are a few basic terms you might encounter:
 - **File System**: A folder you see on your computer (like `Media` or `Documents`) that links to one primary store and optional mirror stores.
 - **WebDAV**: A standard protocol that lets your computer or phone view VulquantaFS like a network drive or folder.
 - **SFTP**: A safe connection protocol (Secure File Transfer Protocol) used by file transfer programs like WinSCP or Cyberduck.
+- **Mini App**: A built-in web interface inside Telegram that lets you browse, manage, and inspect your files visually.
 
 ---
 
 ## What Can You Do Next?
 
 - 🌐 [Connect Your Apps](./connecting-clients.md) – Step-by-step instructions for WinSCP, Cyberduck, rclone, and mobile apps.
+- 📱 [Use the Telegram Mini App](./mini-app.md) – Learn how to manage files directly inside Telegram.
 - 📂 [Understand Files & Versioning](./versioning-and-files.md) – See how folders, infinite file versioning, and video streaming work.
 - ❓ [Frequently Asked Questions](./faq.md) – Quick answers to common questions.

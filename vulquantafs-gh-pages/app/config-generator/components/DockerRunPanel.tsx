@@ -30,10 +30,6 @@ interface DockerRunPanelProps {
   ports: number[];
   // Environment variables passed through from the shell (-e NAME).
   envVars: string[];
-  // True when a config proxy points at a loopback address or is marked as
-  // running on the host: the container then needs host.docker.internal
-  // mapped to the host to reach it.
-  needsHostGateway?: boolean;
 }
 
 const defaultHostPath = (style: PathStyle, dirName: string): string =>
@@ -64,7 +60,6 @@ export function DockerRunPanel({
   hostDirName,
   ports,
   envVars,
-  needsHostGateway = false,
 }: DockerRunPanelProps) {
   const [variant, setVariant] = useState<Variant>("run");
   const [registry, setRegistry] = useState<Registry>("dockerhub");
@@ -78,11 +73,6 @@ export function DockerRunPanel({
   // Attached runs only: a detached container's output goes to the engine's
   // logs, so there is nothing to tee.
   const [logToFile, setLogToFile] = useState(false);
-  // Empty or zero means no cap; a positive number caps the RAM the
-  // container may use (--memory in the run command, mem_limit in compose).
-  const [memoryLimitMb, setMemoryLimitMb] = useState("");
-  const memoryLimit = Number.parseInt(memoryLimitMb, 10);
-  const memoryLimitValid = Number.isInteger(memoryLimit) && memoryLimit > 0;
   const [copied, setCopied] = useState(false);
 
   const engineName = engine === "podman" ? "Podman" : "Docker";
@@ -110,11 +100,7 @@ export function DockerRunPanel({
     "--pull=always",
     `--name ${containerName}`,
     ...(asRoot ? ["--user root"] : []),
-    ...(needsHostGateway
-      ? ["--add-host=host.docker.internal:host-gateway"]
-      : []),
     ...uniquePorts.map((p) => `-p ${p}:${p}`),
-    ...(memoryLimitValid ? [`--memory ${memoryLimit}m`] : []),
     ...envVars.map((name) => `-e ${name}`),
     `-v "${hostPath}:${dataDir}"`,
     `${selectedImage}:latest`,
@@ -131,7 +117,6 @@ export function DockerRunPanel({
     ...(asRoot ? ["    user: root"] : []),
     "    pull_policy: always",
     "    restart: unless-stopped",
-    ...(memoryLimitValid ? [`    mem_limit: ${memoryLimit}m`] : []),
     ...(uniquePorts.length > 0
       ? ["    ports:", ...uniquePorts.map((p) => `      - "${p}:${p}"`)]
       : []),
@@ -139,12 +124,6 @@ export function DockerRunPanel({
       ? [
           "    environment:",
           ...envVars.map((name) => `      ${name}: \${${name}}`),
-        ]
-      : []),
-    ...(needsHostGateway
-      ? [
-          "    extra_hosts:",
-          '      - "host.docker.internal:host-gateway"',
         ]
       : []),
     "    volumes:",
@@ -173,19 +152,6 @@ export function DockerRunPanel({
         Put the downloaded config.yaml into the directory below; the
         sessions, the salt and the cache are written next to it.
       </Typography>
-      {needsHostGateway && (
-        <Typography variant="body2" color="warning.main" sx={{ mb: 2 }}>
-          A proxy in the config runs on the host, which the container
-          cannot reach through a loopback address (127.0.0.1 or localhost
-          is the container itself). The commands below map
-          <code>host.docker.internal</code>{" "}
-          to the host — fill in{" "}
-          <code>host.docker.internal:port</code>{" "}
-          for such proxies in the Network section (or a bridge address like
-          172.17.0.1) instead of a loopback address or an unresolvable
-          hostname.
-        </Typography>
-      )}
       <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 2, mb: 2 }}>
         <ToggleButtonGroup
           value={variant}
@@ -246,21 +212,6 @@ export function DockerRunPanel({
         width="100%"
         sx={{ mb: 1 }}
       />
-      <ConfigTextField
-        label="Memory limit (MB)"
-        value={memoryLimitMb}
-        onChange={(e) => setMemoryLimitMb(e.target.value.replace(/[^0-9]/g, ""))}
-        placeholder="unlimited"
-        width={220}
-        sx={{ mb: 1 }}
-      />
-      {memoryLimitValid && (
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-          The container is stopped as soon as it needs more than{" "}
-          {memoryLimit} MB of RAM; when it runs in the background{" "}
-          {engineName} restarts it.
-        </Typography>
-      )}
       {variant === "run" && (
         <FormControlLabel
           label={`Run in the background and restart with ${engineName}`}

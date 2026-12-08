@@ -1,10 +1,8 @@
 class User:
     readonly = True
-    admin = False
 
-    def __init__(self, username: str, admin: bool = False):
+    def __init__(self, username: str):
         self.username = username
-        self.admin = admin
 
 
 class ReadonlyUser(User):

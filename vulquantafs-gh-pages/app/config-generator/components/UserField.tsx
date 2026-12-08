@@ -6,11 +6,9 @@ interface UserFieldProps {
   username: string;
   password: string;
   readonly: boolean;
-  admin: boolean;
   onUsernameChange: (username: string) => void;
   onPasswordChange: (password: string) => void;
   onReadonlyChange: (readonly: boolean) => void;
-  onAdminChange: (admin: boolean) => void;
   onDelete?: () => void;
   canDelete: boolean;
 }
@@ -19,11 +17,9 @@ export function UserField({
   username,
   password,
   readonly,
-  admin,
   onUsernameChange,
   onPasswordChange,
   onReadonlyChange,
-  onAdminChange,
   onDelete,
   canDelete,
 }: UserFieldProps) {
@@ -50,17 +46,6 @@ export function UserField({
           <Checkbox
             checked={readonly}
             onChange={(e) => onReadonlyChange(e.target.checked)}
-            size="small"
-          />
-        }
-      />
-      <FormControlLabel
-        label="Admin"
-        sx={{ mt: 0.25, whiteSpace: "nowrap" }}
-        control={
-          <Checkbox
-            checked={admin}
-            onChange={(e) => onAdminChange(e.target.checked)}
             size="small"
           />
         }

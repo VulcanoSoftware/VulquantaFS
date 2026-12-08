@@ -3,7 +3,6 @@ upload stream while the primary uploads it, without a read-back."""
 
 import asyncio
 import os
-import time
 from dataclasses import dataclass, field
 from typing import List, cast
 
@@ -30,7 +29,6 @@ from vulquantafs.core.repository.impl import (
 from vulquantafs.core.tee import TeeBranch, TeeFileMessage
 from vulquantafs.errors import TechnicalError
 from vulquantafs.reqres import FileMessageFromBuffer, FileMessageFromStream, Replica
-from vulquantafs.utils.watchdog import EventLoopWatchdog
 
 pytestmark = pytest.mark.asyncio
 
@@ -63,16 +61,6 @@ class TestTeeBranch:
         assert await anext(stream) == b"ef"
         with pytest.raises(StopAsyncIteration):
             await anext(stream)
-
-    async def test_a_freeze_does_not_age_the_branch_silence(self, mocker):
-        branch = TeeBranch("dc", capacity=1024)
-        now = time.monotonic()
-        branch._last_movement = now - 30
-        dog = EventLoopWatchdog(interval=1)
-        dog._last_tick = now - 20
-        mocker.patch("vulquantafs.core.tee.active_watchdog", return_value=dog)
-
-        assert branch.stalled_for == pytest.approx(10, abs=0.5)
 
     async def test_a_chunk_larger_than_the_capacity_passes_an_empty_branch(self):
         branch = TeeBranch("dc", capacity=2)
@@ -632,130 +620,6 @@ class TestWritePath:
 
         assert (await stack.version("a.bin")).store == dc.key
         assert await stack.read("a.bin") == DATA
-
-    async def test_a_silent_primary_does_not_hold_the_finished_stream_hostage(
-        self, mocker
-    ):
-        """A primary that consumed the stream and then went silent must not
-        keep the CLOSE answer waiting for its whole RPC bound: the mirror
-        already holds every byte, so the tee completes on it after a short
-        grace instead. Waiting the full bound is how an outage pushed an
-        SFTP CLOSE past FileZilla's 20 s inactivity timeout."""
-        mocker.patch("vulquantafs.core.tee.PRIMARY_DONE_GRACE_SECONDS", 0.5)
-        mocker.patch("vulquantafs.core.tee.PRIMARY_STALL_POLL_SECONDS", 0.05)
-        tg, dc = telegram_like(), discord_like()
-        stack = await Stack(tg, dc).init()
-        silent = asyncio.Event()
-        original = tg.upload
-
-        async def upload_and_go_silent(msg):
-            await original(msg)  # the stream is consumed, the confirm never comes
-            await silent.wait()
-
-        mocker.patch.object(tg, "upload", side_effect=upload_and_go_silent)
-
-        await asyncio.wait_for(stack.put("a.bin", DATA), 5)
-        assert stack.mirror_group.primary_dead()
-
-        silent.set()
-        version = await stack.version("a.bin")
-        assert version.store == dc.key
-        assert not version.has_copy_in("tg:1")
-        assert b"".join(dc.document_of(mid) for mid in version.message_ids) == DATA
-
-    async def test_a_primary_that_ignores_its_cancellation_does_not_hang_the_save(
-        self, mocker
-    ):
-        """A cut primary whose backend client never unwinds from the
-        cancellation must not hold the save hostage: the tee completes on
-        the mirror after a short unwind window and leaves the stuck store
-        task to end on its own. The outage test died exactly like this --
-        the mirror held every byte, the Telegram primary sat out a flood
-        wait that ignored the cut, and the SFTP CLOSE answer waited past
-        FileZilla's 20 s inactivity timeout."""
-        mocker.patch("vulquantafs.core.tee.PRIMARY_DONE_GRACE_SECONDS", 0.5)
-        mocker.patch("vulquantafs.core.tee.PRIMARY_STALL_POLL_SECONDS", 0.05)
-        mocker.patch("vulquantafs.core.tee.PRIMARY_UNWIND_SECONDS", 0.5)
-        tg, dc = telegram_like(), discord_like()
-        stack = await Stack(tg, dc).init()
-        release = asyncio.Event()
-        original = tg.upload
-
-        async def upload_and_swallow_cancellation(msg):
-            await original(msg)  # the stream is consumed, the confirm never comes
-            try:
-                await asyncio.shield(release.wait())
-            except asyncio.CancelledError:
-                await release.wait()  # the cancellation never takes effect
-
-        mocker.patch.object(tg, "upload", side_effect=upload_and_swallow_cancellation)
-
-        await asyncio.wait_for(stack.put("a.bin", DATA), 5)
-        assert stack.mirror_group.primary_dead()
-
-        release.set()
-        version = await stack.version("a.bin")
-        assert version.store == dc.key
-        assert not version.has_copy_in("tg:1")
-        assert b"".join(dc.document_of(mid) for mid in version.message_ids) == DATA
-
-    async def test_a_primary_that_stops_consuming_starves_the_mirrors_no_longer(
-        self, mocker
-    ):
-        """A primary that goes silent mid-stream blocks the shared source
-        once its branch is full, so the mirrors starve with it and the
-        client's write acknowledgements freeze. Detaching it lets the
-        mirrors carry the rest of the stream live."""
-        mocker.patch("vulquantafs.core.tee.PRIMARY_STALLED_GRACE_SECONDS", 0.5)
-        mocker.patch("vulquantafs.core.tee.PRIMARY_STALL_POLL_SECONDS", 0.05)
-        tg, dc = telegram_like(), discord_like()
-        stack = await Stack(tg, dc).init()
-        silent = asyncio.Event()
-
-        async def consume_and_stall(msg):
-            await msg.open()
-            await msg.read(64)
-            await silent.wait()
-
-        mocker.patch.object(tg, "upload", side_effect=consume_and_stall)
-
-        await asyncio.wait_for(stack.put("a.bin", DATA), 5)
-        assert stack.mirror_group.primary_dead()
-
-        silent.set()
-        version = await stack.version("a.bin")
-        assert version.store == dc.key
-        assert not any("a.bin" in m.name for m in tg.messages.values())
-        assert b"".join(dc.document_of(mid) for mid in version.message_ids) == DATA
-
-    async def test_a_cut_primary_with_a_failed_mirror_reports_the_mirror_error(
-        self, mocker
-    ):
-        """When the supervisor cuts the stalled primary and the mirror
-        failed too, the mirror's own failure is what actually lost the
-        upload: the client must see that error instead of the cut's
-        'Primary upload cancelled', which hid the cause from the client
-        and the log alike."""
-        mocker.patch("vulquantafs.core.tee.PRIMARY_DONE_GRACE_SECONDS", 0.5)
-        mocker.patch("vulquantafs.core.tee.PRIMARY_STALL_POLL_SECONDS", 0.05)
-        tg, dc = telegram_like(), discord_like()
-        stack = await Stack(tg, dc).init()
-        dc.fail.add("upload")
-        silent = asyncio.Event()
-        original = tg.upload
-
-        async def upload_and_go_silent(msg):
-            await original(msg)  # the stream is consumed, the confirm never comes
-            await silent.wait()
-
-        mocker.patch.object(tg, "upload", side_effect=upload_and_go_silent)
-
-        with pytest.raises(TechnicalError) as exc:
-            await asyncio.wait_for(stack.put("a.bin", DATA), 5)
-        assert "dc:9" in str(exc.value)
-        assert "Primary upload cancelled" not in str(exc.value)
-
-        silent.set()
 
     async def test_all_failed_stores_stop_without_waiting_for_the_client(self):
         tg, dc = telegram_like(), discord_like()

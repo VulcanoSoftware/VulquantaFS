@@ -22,9 +22,8 @@ async def login(config: Config) -> List[DiscordBotAPI]:
     already made it in, like the sequential login did."""
     if config.discord is None:
         raise ValueError("configuration block 'backends.discord' is missing")
-    proxy = config.network.discord
     results = await asyncio.gather(
-        *(login_as_bot(token, proxy=proxy) for token in config.discord.bot_tokens),
+        *(login_as_bot(token) for token in config.discord.bot_tokens),
         return_exceptions=True,
     )
     bots: List[DiscordBotAPI] = []
@@ -34,13 +33,7 @@ async def login(config: Config) -> List[DiscordBotAPI]:
             failure = failure or result
             continue
         client = result
-        bots.append(
-            DiscordBotAPI(
-                client,
-                name=client.user.name if client.user else "",
-                proxy=proxy,
-            )
-        )
+        bots.append(DiscordBotAPI(client, name=client.user.name if client.user else ""))
     if failure is not None:
         for bot in bots:
             await bot.close()

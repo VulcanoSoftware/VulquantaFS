@@ -149,7 +149,6 @@ export interface UserConfig {
   username: string;
   password: string;
   readonly: boolean;
-  admin: boolean;
 }
 
 export interface SftpConfig {
@@ -224,59 +223,6 @@ export interface TransferConfig {
   tee_buffer_mb: number;
 }
 
-// Per-platform outbound proxy settings: one optional proxy URL per
-// platform, plus the kill switch that refuses to start when a proxy is
-// unreachable.
-export type NetworkPlatform = "telegram" | "discord" | "github" | "gitlab";
-
-export const NETWORK_PLATFORMS: NetworkPlatform[] = [
-  "telegram",
-  "discord",
-  "github",
-  "gitlab",
-];
-
-// The proxy url schemes the server accepts (see vulquantafs/config.py).
-export const PROXY_PROTOCOLS = [
-  "socks5",
-  "socks5h",
-  "socks4",
-  "http",
-  "https",
-] as const;
-
-export type ProxyProtocol = (typeof PROXY_PROTOCOLS)[number];
-
-// Where the proxy address lives: inside the container (used as-is) or on
-// the host (loopback addresses are rewritten to host.docker.internal and
-// the docker run command gets the host-gateway mapping).
-export type ProxyLocation = "container" | "host";
-
-// The scheme of a proxy url, or null when it has none.
-export const proxySchemeOf = (url: string): string | null =>
-  /^([a-z0-9]+):\/\//i.exec(url)?.[1] ?? null;
-
-// The host part of a proxy url (after any user:pass@), or null.
-export const proxyHostOf = (url: string): string | null =>
-  /^[a-z0-9]+:\/\/(?:[^/@]+@)?(?:\[([^\]]+)\]|([^/:?#]+))/i.exec(url)?.[1]
-    ?? /^[a-z0-9]+:\/\/(?:[^/@]+@)?([^/:?#]+)/i.exec(url)?.[1]
-    ?? null;
-
-export const LOOPBACK_HOST_PATTERN =
-  /^(localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[::1\]|::1)$/i;
-
-export interface NetworkConfig {
-  kill_switch: boolean;
-  // Empty means the platform connects directly.
-  proxies: Record<NetworkPlatform, string>;
-  // UI only: the protocol of the url being composed, remembered while the
-  // address field is still empty.
-  protocols: Record<NetworkPlatform, ProxyProtocol>;
-  // UI only: where the proxy address lives, so the generator can point a
-  // host-side proxy at host.docker.internal and flag the docker command.
-  locations: Record<NetworkPlatform, ProxyLocation>;
-}
-
 export interface ConfigData {
   telegram: {
     // UI only: off leaves the whole backends.telegram block out.
@@ -295,7 +241,6 @@ export interface ConfigData {
   discord: DiscordConfig;
   stores: StoreConfig[];
   filesystems: FilesystemConfig[];
-  network: NetworkConfig;
   vulquantafs: {
     users: UserConfig[];
     jwt: {
@@ -359,34 +304,12 @@ export const defaultConfig = (): ConfigData => ({
   },
   stores: [{ name: "tg-main", backend: "telegram", channel: "" }],
   filesystems: [newFilesystem("default", "tg-main")],
-  network: {
-    kill_switch: false,
-    proxies: {
-      telegram: "",
-      discord: "",
-      github: "",
-      gitlab: "",
-    },
-    protocols: {
-      telegram: "socks5",
-      discord: "socks5",
-      github: "socks5",
-      gitlab: "socks5",
-    },
-    locations: {
-      telegram: "container",
-      discord: "container",
-      github: "container",
-      gitlab: "container",
-    },
-  },
   vulquantafs: {
     users: [
       {
         username: "user",
         password: "password",
         readonly: false,
-        admin: false,
       },
     ],
     jwt: {

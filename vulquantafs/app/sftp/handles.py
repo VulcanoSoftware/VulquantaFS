@@ -14,15 +14,6 @@ logger = logging.getLogger(__name__)
 
 MIB = 1024 * 1024
 
-# How many streaming uploads may push bytes into the backends at the same
-# time. Each open upload keeps a Telethon sender, staged buffers and
-# background tasks alive; when a backend outage lets hundreds of handles
-# pile up at once, that convoy starves a small host's event loop and turns
-# one slow store into a whole-server stall. Extra uploads wait on this
-# semaphore instead of joining the convoy.
-MAX_CONCURRENT_UPLOADS = 8
-_UPLOAD_SLOTS = asyncio.Semaphore(MAX_CONCURRENT_UPLOADS)
-
 
 class NoSpaceInBufferDir(TechnicalError):
     """The disk behind ``upload_buffer_dir`` cannot take the staged bytes."""
@@ -523,8 +514,7 @@ class WriteHandle(Handle):
 
         logger.info("Streaming upload of %s started", self._path)
         try:
-            async with _UPLOAD_SLOTS:
-                await self._upload_until_disconnect(stream())
+            await self._upload_until_disconnect(stream())
         except HandleClosedError as ex:
             self._error = ex
             logger.info(

@@ -12,18 +12,6 @@ def utcnow() -> datetime.datetime:
 
 
 class TaskStore:
-    # A finished task is only there for the API to report on, so keeping
-    # a bounded window of the most recent ones is enough. Without this,
-    # every SFTP upload of a bulk transfer adds one task forever: a
-    # FileZilla queue of thousands of small files then grows the store
-    # by thousands of entries per hour, on hosts where that memory
-    # matters. In-progress tasks are never dropped here; a finished one
-    # that a client still holds a task id for simply reads as gone.
-    KEPT_FINISHED_TASKS = 500
-    # Only walk the store for pruning once it has grown past this; a
-    # short transfer then never pays for the scan at all.
-    PRUNE_THRESHOLD = 2048
-
     def __init__(self):
         self._tasks: Dict[str, Task] = {}
         self._lock = asyncio.Lock()
@@ -53,8 +41,6 @@ class TaskStore:
             )
 
             self._tasks[task_id] = task
-            if len(self._tasks) > self.PRUNE_THRESHOLD:
-                self._prune_finished()
             return task_id
 
     async def update_task_progress(
@@ -109,23 +95,6 @@ class TaskStore:
                 task.error_message = error_message
 
             return True
-
-    def _prune_finished(self) -> None:
-        """Drop the oldest finished tasks, keeping the most recent ones.
-
-        Called under the lock from ``add_task`` once the store has grown
-        past the threshold. Finished tasks are sorted by their update
-        time; tasks still in progress stay whatever their age.
-        """
-        finished = sorted(
-            (
-                (task.updated_at or "", task_id)
-                for task_id, task in self._tasks.items()
-                if task.status in (TaskStatus.COMPLETED, TaskStatus.FAILED)
-            ),
-        )
-        for _, task_id in finished[: max(0, len(finished) - self.KEPT_FINISHED_TASKS)]:
-            del self._tasks[task_id]
 
     async def get_task(self, task_id: str) -> Optional[Task]:
         async with self._lock:

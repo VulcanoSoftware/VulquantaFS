@@ -1,17 +1,10 @@
 import asyncio
-import logging
-import signal
 import sys
-import time
 from typing import Any, Dict
 
 import pytest
 
-import main as main_module
 from main import (
-    GRACEFUL_SHUTDOWN_SECONDS,
-    LoggedServer,
-    check_kill_switch,
     create_clients,
     create_store_factory,
     main,
@@ -95,10 +88,6 @@ def test_run_rejects_an_invalid_event_loop(monkeypatch, mocker):
 
 
 class TestMain:
-    @staticmethod
-    async def _accept(_, writer):
-        writer.close()
-
     @pytest.mark.asyncio
     async def test_create_clients_logs_in_once_and_builds_every_filesystem(
         self, mocker
@@ -128,11 +117,10 @@ class TestMain:
 
         mocker.patch("main.Client.create", side_effect=fake_client_create)
 
-        result, backends = await create_clients(config)
+        result = await create_clients(config)
 
         login.assert_awaited_once_with(config)
         assert set(result) == {"media", "notes"}
-        assert backends == [tdlib]
         assert created["media"].key == "tg:-1001"
         assert created["notes"].key == "tg:-1002"
 
@@ -189,23 +177,18 @@ class TestMain:
             "main.discord.create_store", mocker.AsyncMock(return_value="store")
         )
 
-        factory, backends = await asyncio.wait_for(
-            create_store_factory(config), timeout=2
-        )
+        factory = await asyncio.wait_for(create_store_factory(config), timeout=2)
         result = await factory(config.stores["dc-mirror"])
 
         login.assert_awaited_once_with(config)
         create.assert_awaited_once_with(config.stores["dc-mirror"], config, bots)
         assert result == "store"
-        # The Telegram session is closed alongside the Discord bots.
-        assert len(backends) == 2
-        assert backends[1:] == bots
 
     @pytest.mark.asyncio
     async def test_store_factory_rejects_unknown_backend(self, mocker):
         config = Config.from_dict(CONFIG)
         mocker.patch("main.telegram.login", mocker.AsyncMock())
-        factory, _ = await create_store_factory(config)
+        factory = await create_store_factory(config)
 
         store_cfg = mocker.Mock(backend="carrier-pigeon")
         with pytest.raises(ValueError, match="Unsupported backend"):
@@ -217,34 +200,39 @@ class TestMain:
         config.stores.clear()
         login = mocker.patch("main.telegram.login", mocker.AsyncMock())
 
-        _, backends = await create_store_factory(config)
+        await create_store_factory(config)
 
         login.assert_not_awaited()
-        assert backends == []
 
     @pytest.mark.asyncio
-    async def test_run_server(self, mocker, caplog):
+    async def test_run_server(self, mocker):
+        # Setup mocks
+        mock_get_logger = mocker.patch("main.logging.getLogger")
         mock_uvicorn_config = mocker.patch("main.UvicornConfig")
-        mock_server_class = mocker.patch("main.LoggedServer")
+        mock_server_class = mocker.patch("main.Server")
         mock_app = mocker.Mock()
+        mock_logger = mocker.Mock()
         mock_config = mocker.Mock()
         mock_server = mocker.Mock()
         mock_server.serve = mocker.AsyncMock()
 
+        mock_get_logger.return_value = mock_logger
         mock_uvicorn_config.return_value = mock_config
         mock_server_class.return_value = mock_server
 
-        with caplog.at_level(logging.INFO, logger="main"):
-            await run_server(mock_app, "localhost", 8080, "Test Server")
+        # Call function
+        await run_server(mock_app, "localhost", 8080, "Test Server")
 
-        assert "Starting Test Server server on localhost:8080" in caplog.text
+        # Assertions
+        mock_logger.info.assert_called_once_with(
+            "Starting Test Server server on localhost:8080"
+        )
         mock_uvicorn_config.assert_called_once_with(
             mock_app,
             host="localhost",
             port=8080,
             loop="none",
             log_level="info",
-            timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_SECONDS,
         )
         mock_server_class.assert_called_once_with(config=mock_config)
         mock_server.serve.assert_called_once()
@@ -266,27 +254,19 @@ class TestMain:
         mock_config.vulquantafs.cache.enabled = False
         mock_config.vulquantafs.listing.message_cache_size = 1024
         mock_config.replication_queue_file = None
-        mock_config.network.kill_switch = False
-        mock_config.network.configured = {}
-        mock_config.uses_backend = {"telegram": False, "discord": False}
-        mock_config.filesystems = {}
 
         mock_clients = mocker.Mock()
         stats = mocker.Mock()
         stats.close = mocker.AsyncMock()
         metadata_api = mocker.Mock()
         metadata_api.close = mocker.AsyncMock()
-        mock_client = mocker.Mock(
-            file_api=mocker.Mock(stats=stats), metadata_api=metadata_api
-        )
-        mock_clients.values.return_value = [mock_client]
-        mock_clients.items.return_value = [("fs", mock_client)]
-        backend = mocker.Mock()
-        backend.close = mocker.AsyncMock()
+        mock_clients.values.return_value = [
+            mocker.Mock(file_api=mocker.Mock(stats=stats), metadata_api=metadata_api)
+        ]
         mock_app = mocker.Mock()
 
         mock_get_config.return_value = mock_config
-        mock_create_clients.return_value = (mock_clients, [backend])
+        mock_create_clients.return_value = mock_clients
         mock_create_app.return_value = mock_app
         mock_run_server.return_value = None
 
@@ -303,201 +283,3 @@ class TestMain:
             mock_app, "0.0.0.0", 9000, "VulquantaFS"
         )
         stats.close.assert_awaited_once()
-        backend.close.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_the_kill_switch_refuses_to_start_past_a_dead_proxy(self):
-        config = Config.from_dict(
-            {
-                **CONFIG,
-                "network": {
-                    "kill_switch": True,
-                    "backends": {"telegram": "socks5://127.0.0.1:9"},
-                },
-            }
-        )
-
-        with pytest.raises(SystemExit, match="kill_switch is on"):
-            await check_kill_switch(config)
-
-    @pytest.mark.asyncio
-    async def test_the_kill_switch_passes_a_reachable_proxy(self):
-        server = await asyncio.start_server(self._accept, "127.0.0.1", 0)
-        port = server.sockets[0].getsockname()[1]
-        try:
-            config = Config.from_dict(
-                {
-                    **CONFIG,
-                    "network": {
-                        "kill_switch": True,
-                        "backends": {
-                            "telegram": f"socks5://user:pass@127.0.0.1:{port}"
-                        },
-                    },
-                }
-            )
-
-            await check_kill_switch(config)
-        finally:
-            server.close()
-            await server.wait_closed()
-
-    @pytest.mark.asyncio
-    async def test_the_kill_switch_only_checks_platforms_in_use(self):
-        config = Config.from_dict(
-            {
-                **CONFIG,
-                "network": {
-                    "kill_switch": True,
-                    # Telegram is used, GitHub is not; the dead GitHub
-                    # proxy must not stop the start-up.
-                    "backends": {
-                        "telegram": "socks5://127.0.0.1:9",
-                        "github": "http://127.0.0.1:9",
-                    },
-                },
-            }
-        )
-        config.network.telegram = None
-
-        await check_kill_switch(config)
-
-    @pytest.mark.asyncio
-    async def test_the_kill_switch_off_skips_the_proxy_check(self):
-        config = Config.from_dict(
-            {
-                **CONFIG,
-                "network": {
-                    "kill_switch": False,
-                    "backends": {"telegram": "socks5://127.0.0.1:9"},
-                },
-            }
-        )
-
-        await check_kill_switch(config)
-
-
-class TestLoggedServer:
-    @pytest.mark.asyncio
-    async def test_the_shutdown_phase_is_narrated(self, mocker, caplog):
-        mocker.patch("uvicorn.server.Server.shutdown", new=mocker.AsyncMock())
-        server = LoggedServer(mocker.Mock())
-
-        with caplog.at_level(logging.INFO, logger="main"):
-            await server.shutdown(None)
-
-        assert (
-            f"open client connections get up to "
-            f"{GRACEFUL_SHUTDOWN_SECONDS} seconds to finish" in caplog.text
-        )
-        assert "the backends and the background workers are closed next" in caplog.text
-
-
-class TestShutdownSignals:
-    def test_the_first_shutdown_signal_is_announced(self, mocker, caplog):
-        server = LoggedServer(mocker.Mock())
-
-        with caplog.at_level(logging.INFO, logger="main"):
-            server.handle_exit(signal.SIGINT, None)
-
-        assert (
-            "Shutdown signal received; VulquantaFS is shutting down "
-            "cleanly (press Ctrl+C again to force it)" in caplog.text
-        )
-        assert server.should_exit is True
-        main_module._stop_heartbeat()
-        assert main_module._heartbeat_thread is None
-
-    def test_a_second_shutdown_signal_forces_the_exit(self, mocker, caplog):
-        server = LoggedServer(mocker.Mock())
-        server.should_exit = True
-
-        with caplog.at_level(logging.INFO, logger="main"):
-            server.handle_exit(signal.SIGINT, None)
-
-        assert "Shutdown forced; the remaining connections are dropped" in caplog.text
-        assert server.force_exit is True
-
-    def test_the_heartbeat_keeps_beating_until_it_is_stopped(self, monkeypatch, caplog):
-        monkeypatch.setattr(main_module, "SHUTDOWN_HEARTBEAT_SECONDS", 0.01)
-
-        with caplog.at_level(logging.INFO, logger="main"):
-            main_module._start_heartbeat()
-            time.sleep(0.05)
-            main_module._stop_heartbeat()
-
-        assert caplog.text.count("Still shutting down...") >= 2
-
-    async def test_a_cleanup_step_that_never_finishes_is_abandoned(
-        self, monkeypatch, caplog
-    ):
-        monkeypatch.setattr(main_module, "SHUTDOWN_STEP_TIMEOUT_SECONDS", 0.05)
-
-        async def hang():
-            await asyncio.sleep(30)
-
-        with caplog.at_level(logging.INFO, logger="main"):
-            await main_module._shutdown_step(
-                logging.getLogger("main"), "closing a hung session", hang
-            )
-
-        assert (
-            "closing a hung session: did not finish within 0s; it is "
-            "abandoned and the shutdown continues" in caplog.text
-        )
-
-    async def test_leftover_tasks_are_cancelled(self, caplog):
-        released = asyncio.Event()
-
-        async def linger():
-            try:
-                await released.wait()
-            except asyncio.CancelledError:
-                return
-
-        task = asyncio.create_task(linger())
-
-        with caplog.at_level(logging.INFO, logger="main"):
-            await main_module._cancel_leftover_tasks(logging.getLogger("main"))
-
-        assert task.cancelled()
-        assert "ignored the shutdown" not in caplog.text
-
-    def test_a_sigint_during_the_cleanup_is_ignored(self, caplog, monkeypatch):
-        monkeypatch.setattr(main_module, "_cleanup_ctrl_c_presses", 0)
-        main_module._shutdown_cleanup_running.set()
-        try:
-            with caplog.at_level(logging.INFO, logger="main"):
-                main_module._handle_sigint(signal.SIGINT, None)
-        finally:
-            main_module._shutdown_cleanup_running.clear()
-
-        assert (
-            "The shutdown is already running; every remaining step is "
-            "bounded, there is nothing to wait out" in caplog.text
-        )
-
-    def test_a_second_sigint_during_the_cleanup_force_exits(self, caplog, monkeypatch):
-        monkeypatch.setattr(main_module, "_cleanup_ctrl_c_presses", 1)
-        main_module._shutdown_cleanup_running.set()
-        try:
-            with caplog.at_level(logging.INFO, logger="main"):
-                main_module._handle_sigint(signal.SIGINT, None)
-        finally:
-            main_module._shutdown_cleanup_running.clear()
-
-        assert "Force exit; the cleanup was abandoned mid-way" in caplog.text
-
-    def test_a_sigint_outside_the_cleanup_raises(self):
-        assert main_module._shutdown_cleanup_running.is_set() is False
-
-        with pytest.raises(KeyboardInterrupt):
-            main_module._handle_sigint(signal.SIGINT, None)
-
-    def test_the_goodbye_boxes_the_success_verdict(self, caplog):
-        with caplog.at_level(logging.INFO, logger="main"):
-            main_module._log_goodbye(logging.getLogger("main"), 3.2)
-
-        text = "\n".join(record.getMessage() for record in caplog.records)
-        assert "VulquantaFS shut down successfully in 3.2s. Goodbye!" in text
-        assert "┌" in text and "└" in text

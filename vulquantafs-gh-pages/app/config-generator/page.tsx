@@ -23,7 +23,7 @@ import yaml from "js-yaml";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { vscDarkPlus } from "react-syntax-highlighter/dist/esm/styles/prism";
-import { DOCKERHUB_IMAGE, GHCR_IMAGE } from "../lib/coordinates";
+import { DOCKERHUB_IMAGE, GHCR_IMAGE, PAGES_URL } from "../lib/coordinates";
 import { ColumnResizeHandle } from "../appearance/ColumnResizeHandle";
 import { CustomizePanel } from "../appearance/CustomizePanel";
 import { DEFAULT_SETTINGS, useAppearance } from "../appearance/AppearanceProvider";
@@ -50,12 +50,6 @@ import {
   FilesystemConfig,
   LISTING_DEFAULTS,
   ListingConfig,
-  LOOPBACK_HOST_PATTERN,
-  NETWORK_PLATFORMS,
-  NetworkPlatform,
-  PROXY_PROTOCOLS,
-  ProxyLocation,
-  ProxyProtocol,
   SftpConfig,
   StoreConfig,
   SyncMode,
@@ -67,7 +61,6 @@ import {
   needsReupload,
   newFilesystem,
   newMetadataEntry,
-  proxyHostOf,
   GITLAB_DEFAULTS,
   METADATA_PUSH_DEFAULTS,
   MetadataEntry,
@@ -75,13 +68,6 @@ import {
 } from "./types";
 
 // Type-safe path mapping for updateConfig
-const PROXY_LABELS: Record<NetworkPlatform, string> = {
-  telegram: "Telegram Proxy",
-  discord: "Discord Proxy",
-  github: "GitHub Proxy",
-  gitlab: "GitLab Proxy",
-};
-
 type ConfigUpdatePaths = {
   "telegram.enabled": boolean;
   "telegram.api_id": string;
@@ -102,19 +88,6 @@ type ConfigUpdatePaths = {
   "vulquantafs.encryption": EncryptionConfig;
   "vulquantafs.cache": CacheConfig;
   "vulquantafs.listing": ListingConfig;
-  "network.kill_switch": boolean;
-  "network.proxies.telegram": string;
-  "network.proxies.discord": string;
-  "network.proxies.github": string;
-  "network.proxies.gitlab": string;
-  "network.protocols.telegram": ProxyProtocol;
-  "network.protocols.discord": ProxyProtocol;
-  "network.protocols.github": ProxyProtocol;
-  "network.protocols.gitlab": ProxyProtocol;
-  "network.locations.telegram": ProxyLocation;
-  "network.locations.discord": ProxyLocation;
-  "network.locations.github": ProxyLocation;
-  "network.locations.gitlab": ProxyLocation;
 };
 
 // One metadata store as it reaches the YAML: only the fields of the
@@ -232,33 +205,6 @@ const generateRandomSecret = (): string => {
   return result;
 };
 
-// The address field holds everything behind the scheme (ip:port, with
-// optional user:pass@ in front).
-const proxyAddressOf = (url: string): string =>
-  url.replace(/^[a-z0-9]+:\/\//i, "");
-
-const composeProxyUrl = (scheme: ProxyProtocol, address: string): string =>
-  `${scheme}://${address}`;
-
-// A host-side proxy is only reachable from the container through
-// host.docker.internal, so loopback addresses in its url are rewritten at
-// yaml time; other addresses (a lan ip, a real hostname) pass through.
-const HOST_REWRITE_PATTERN =
-  /^([a-z0-9]+:\/\/)(?:([^/@]*)@)?(localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[::1\])(?=:)/i;
-
-const proxyUrlForYaml = (url: string, location: ProxyLocation): string =>
-  location === "host"
-    ? url.replace(
-        HOST_REWRITE_PATTERN,
-        (_match, scheme: string, auth: string | undefined) =>
-          `${scheme}${auth ? `${auth}@` : ""}host.docker.internal`,
-      )
-    : url;
-
-const proxyNeedsHostGateway = (url: string, location: ProxyLocation): boolean =>
-  location === "host" ||
-  (url.trim() !== "" && LOOPBACK_HOST_PATTERN.test(proxyHostOf(url) ?? ""));
-
 export default function ConfigGenerator() {
   const { settings, mounted, setSidebarWidth } = useAppearance();
   const columnsRef = useRef<HTMLDivElement>(null);
@@ -321,32 +267,6 @@ export default function ConfigGenerator() {
         newConfig.vulquantafs.cache = value as CacheConfig;
       } else if (path === "vulquantafs.listing") {
         newConfig.vulquantafs.listing = value as ListingConfig;
-      } else if (path === "network.kill_switch") {
-        newConfig.network.kill_switch = value as boolean;
-      } else if (path === "network.proxies.telegram") {
-        newConfig.network.proxies.telegram = value as string;
-      } else if (path === "network.proxies.discord") {
-        newConfig.network.proxies.discord = value as string;
-      } else if (path === "network.proxies.github") {
-        newConfig.network.proxies.github = value as string;
-      } else if (path === "network.proxies.gitlab") {
-        newConfig.network.proxies.gitlab = value as string;
-      } else if (path === "network.protocols.telegram") {
-        newConfig.network.protocols.telegram = value as ProxyProtocol;
-      } else if (path === "network.protocols.discord") {
-        newConfig.network.protocols.discord = value as ProxyProtocol;
-      } else if (path === "network.protocols.github") {
-        newConfig.network.protocols.github = value as ProxyProtocol;
-      } else if (path === "network.protocols.gitlab") {
-        newConfig.network.protocols.gitlab = value as ProxyProtocol;
-      } else if (path === "network.locations.telegram") {
-        newConfig.network.locations.telegram = value as ProxyLocation;
-      } else if (path === "network.locations.discord") {
-        newConfig.network.locations.discord = value as ProxyLocation;
-      } else if (path === "network.locations.github") {
-        newConfig.network.locations.github = value as ProxyLocation;
-      } else if (path === "network.locations.gitlab") {
-        newConfig.network.locations.gitlab = value as ProxyLocation;
       }
 
       setConfig(newConfig);
@@ -840,28 +760,7 @@ export default function ConfigGenerator() {
       })
     );
 
-    const networkYaml = () => {
-      const backends: { [platform: string]: { url: string } } = {};
-      NETWORK_PLATFORMS.forEach((platform) => {
-        const url = config.network.proxies[platform].trim();
-        if (url !== "")
-          backends[platform] = {
-            url: proxyUrlForYaml(url, config.network.locations[platform]),
-          };
-      });
-      if (Object.keys(backends).length === 0 && !config.network.kill_switch) {
-        return {};
-      }
-      return {
-        network: {
-          ...(config.network.kill_switch ? { kill_switch: true } : {}),
-          ...(Object.keys(backends).length > 0 ? { backends } : {}),
-        },
-      };
-    };
-
     const configForYaml = {
-      ...networkYaml(),
       backends: {
         ...(config.telegram.enabled && telegramUsed
           ? {
@@ -910,11 +809,10 @@ export default function ConfigGenerator() {
             acc[user.username] = {
               password: user.password,
               ...(user.readonly ? { readonly: true } : {}),
-              ...(user.admin ? { admin: true } : {}),
             };
           }
           return acc;
-        }, {} as { [key: string]: { password: string; readonly?: boolean; admin?: boolean } }),
+        }, {} as { [key: string]: { password: string; readonly?: boolean } }),
         jwt: config.vulquantafs.jwt,
         server: config.vulquantafs.server,
         ...(() => {
@@ -1043,7 +941,7 @@ export default function ConfigGenerator() {
   const addUser = () => {
     const newUsers = [
       ...config.vulquantafs.users,
-      { username: "", password: "", readonly: false, admin: false },
+      { username: "", password: "", readonly: false },
     ];
     updateConfig("vulquantafs.users", newUsers);
   };
@@ -1481,99 +1379,6 @@ export default function ConfigGenerator() {
               )}
             </FormSection>
 
-            <FormSection title="Network (Optional)">
-              <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-                Route every connection to a backend through a proxy of your
-                own. Each platform gets its own proxy; a platform left empty
-                connects directly. Pick the protocol and where the proxy
-                runs, then fill in <code>ip:port</code> (with credentials:
-                <code>user:pass@ip:port</code>). With socks5h the hostname is
-                resolved at the proxy instead of locally. When a proxy runs
-                on the host, the generated docker command maps
-                <code>host.docker.internal</code> to it.
-              </Typography>
-              {NETWORK_PLATFORMS.map((platform) => (
-                <FieldRow key={platform} alignItems="center">
-                  <FormControl sx={{ width: { xs: "100%", sm: 140 } }}>
-                    <InputLabel shrink>{PROXY_LABELS[platform]} protocol</InputLabel>
-                    <Select
-                      value={config.network.protocols[platform]}
-                      label={`${PROXY_LABELS[platform]} protocol`}
-                      onChange={(e) => {
-                        const scheme = e.target.value as ProxyProtocol;
-                        updateConfig(`network.protocols.${platform}`, scheme);
-                        const address = proxyAddressOf(
-                          config.network.proxies[platform],
-                        );
-                        if (address !== "") {
-                          updateConfig(
-                            `network.proxies.${platform}`,
-                            composeProxyUrl(scheme, address),
-                          );
-                        }
-                      }}
-                    >
-                      {PROXY_PROTOCOLS.map((protocol) => (
-                        <MenuItem key={protocol} value={protocol}>
-                          {protocol}
-                        </MenuItem>
-                      ))}
-                    </Select>
-                  </FormControl>
-                  <FormControl sx={{ width: { xs: "100%", sm: 190 } }}>
-                    <InputLabel shrink>Proxy runs on</InputLabel>
-                    <Select
-                      value={config.network.locations[platform]}
-                      label="Proxy runs on"
-                      onChange={(e) =>
-                        updateConfig(
-                          `network.locations.${platform}`,
-                          e.target.value as ProxyLocation,
-                        )
-                      }
-                    >
-                      <MenuItem value="container">in the container</MenuItem>
-                      <MenuItem value="host">on the host</MenuItem>
-                    </Select>
-                  </FormControl>
-                  <ConfigTextField
-                    label={`${PROXY_LABELS[platform]} address`}
-                    placeholder="direct connection (ip:port)"
-                    value={proxyAddressOf(config.network.proxies[platform])}
-                    onChange={(e) => {
-                      const address = e.target.value.trim();
-                      updateConfig(
-                        `network.proxies.${platform}`,
-                        address === ""
-                          ? ""
-                          : composeProxyUrl(
-                              config.network.protocols[platform],
-                              address,
-                            ),
-                      );
-                    }}
-                    width={300}
-                  />
-                </FieldRow>
-              ))}
-              <FormControlLabel
-                label="Kill switch: refuse to start when a proxy is unreachable"
-                control={
-                  <Checkbox
-                    checked={config.network.kill_switch}
-                    onChange={(e) =>
-                      updateConfig("network.kill_switch", e.target.checked)
-                    }
-                  />
-                }
-              />
-              <Typography variant="body2" color="text.secondary">
-                With the kill switch on, the server checks every configured
-                proxy at startup and refuses to come up when one does not
-                answer, so no backend traffic can leak past a broken tunnel.
-              </Typography>
-            </FormSection>
-
             <FormSection title="VulquantaFS">
               <Box>
                 <Typography variant="h6" sx={{ mb: 2 }}>
@@ -1585,7 +1390,6 @@ export default function ConfigGenerator() {
                     username={user.username}
                     password={user.password}
                     readonly={user.readonly}
-                    admin={user.admin}
                     onUsernameChange={(username) =>
                       updateUser(index, "username", username)
                     }
@@ -1594,9 +1398,6 @@ export default function ConfigGenerator() {
                     }
                     onReadonlyChange={(readonly) =>
                       updateUser(index, "readonly", readonly)
-                    }
-                    onAdminChange={(admin) =>
-                      updateUser(index, "admin", admin)
                     }
                     onDelete={index > 0 ? () => removeUser(index) : undefined}
                     canDelete={index > 0}
@@ -1668,9 +1469,9 @@ export default function ConfigGenerator() {
                 <code>
                   http://{config.vulquantafs.server.host}:{config.vulquantafs.server.port}
                 </code>{" "}
-                {"("}Used by WebDAV clients{" "}
-                <a href="https://vulcanosoftware.github.io/VulquantaFS/docs/users/connecting-clients/">
-                  <u>such as the tested client apps</u>
+                {"("}Used in the{" "}
+                <a href={`${PAGES_URL}/telegram-mini-app/`}>
+                  <u>Telegram Mini App</u>
                 </a>
                 {")"}.
               </Typography>
@@ -2459,12 +2260,6 @@ export default function ConfigGenerator() {
                   ? [config.vulquantafs.encryption.passphrase_env.trim()]
                   : []
               }
-              needsHostGateway={NETWORK_PLATFORMS.some((platform) =>
-                proxyNeedsHostGateway(
-                  config.network.proxies[platform],
-                  config.network.locations[platform],
-                ),
-              )}
             />
           </Paper>
         </Box>

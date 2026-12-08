@@ -169,7 +169,7 @@ docker run -d \
   vulquantafs-fe:local
 ```
 
-Access the web frontend at `http://localhost:8080/vulquantafs/`.
+Access the frontend mini-app at `http://localhost:8080/vulquantafs/`.
 
 #### Smoke-Testing Frontend Image via CLI:
 ```bash

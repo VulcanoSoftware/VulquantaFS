@@ -29,13 +29,7 @@ from vulquantafs.backends.telegram.impl.telethon import (
     open_extra_connections,
 )
 from vulquantafs.config import TransferConfig
-from vulquantafs.config import (
-    Config,
-    TelegramConfig,
-    BotConfig,
-    AccountConfig,
-    NetworkConfig,
-)
+from vulquantafs.config import Config, TelegramConfig, BotConfig, AccountConfig
 from vulquantafs.errors import TechnicalError, UnDownloadableMessage
 from vulquantafs.utils.chunk_cache import ChunkCache
 from vulquantafs.utils.message_cache import global_message_cache
@@ -658,7 +652,6 @@ class TestTelethonAPI:
         reader.connect.side_effect = connect
         reader.iter_download = download
         mock_client.get_messages.return_value = TotalList([mock_document_message])
-        mock_client.connect = mocker.Mock()
         api = TelethonAPI(mock_client, [reader])
         # The metadata client was already used by the preceding transfer.
         assert api._transfer_client is mock_client
@@ -667,7 +660,7 @@ class TestTelethonAPI:
 
         assert b"".join([chunk async for chunk in resp.chunks]) == b"aylo"
         reader.connect.assert_awaited_once()
-        mock_client.connect.assert_not_called()
+        mock_client.connect.assert_not_awaited()
 
     @pytest.mark.parametrize("cancel_rpc", [False, True])
     async def test_download_file_resumes_at_exact_byte_after_disconnect(
@@ -1013,7 +1006,6 @@ class TestLoginAsAccount:
     @pytest.fixture
     def mock_config(self, mocker):
         config = mocker.Mock(spec=Config)
-        config.network = NetworkConfig()
         config.telegram = mocker.Mock(spec=TelegramConfig)
         config.telegram.account = mocker.Mock(spec=AccountConfig)
         config.telegram.account.session_file = "/path/to/account.session"
@@ -1024,7 +1016,6 @@ class TestLoginAsAccount:
     @pytest.mark.asyncio
     async def test_login_as_account_no_account_config(self, mocker):
         config = mocker.Mock(spec=Config)
-        config.network = NetworkConfig()
         config.telegram = mocker.Mock(spec=TelegramConfig)
         config.telegram.account = None
 
@@ -1055,11 +1046,7 @@ class TestLoginAsAccount:
         result = await login_as_account(mock_config)
 
         MockTelegramClient.assert_called_once_with(
-            mock_session_string,
-            12345,
-            "test_api_hash",
-            receive_updates=False,
-            proxy=None,
+            mock_session_string, 12345, "test_api_hash", receive_updates=False
         )
         mock_client.connect.assert_called_once()
         assert result == mock_client
@@ -1211,7 +1198,6 @@ class TestLoginAsBots:
     @pytest.fixture
     def mock_config(self, mocker):
         config = mocker.Mock(spec=Config)
-        config.network = NetworkConfig()
         config.telegram = mocker.Mock(spec=TelegramConfig)
         config.telegram.api_id = 12345
         config.telegram.api_hash = "test_api_hash"
@@ -1225,7 +1211,6 @@ class TestLoginAsBots:
     @pytest.fixture
     def mock_config_single_token(self, mocker):
         config = mocker.Mock(spec=Config)
-        config.network = NetworkConfig()
         config.telegram = mocker.Mock(spec=TelegramConfig)
         config.telegram.api_id = 12345
         config.telegram.api_hash = "test_api_hash"
@@ -1339,11 +1324,7 @@ class TestLoginAsBots:
         result = await login_as_bots(mock_config_single_token)
 
         MockTelegramClient.assert_called_once_with(
-            existing_session,
-            12345,
-            "test_api_hash",
-            receive_updates=False,
-            proxy=None,
+            existing_session, 12345, "test_api_hash", receive_updates=False
         )
         mock_client.connect.assert_called_once()
         mock_client.start.assert_not_called()  # Should not start if session exists
@@ -1521,7 +1502,9 @@ class TestLoginAsBots:
             )
             client.disconnect = mocker.AsyncMock()
             client.get_me = mocker.AsyncMock(return_value=mocker.Mock(username="b"))
-            client.start = mocker.AsyncMock(side_effect=RpcCallFailError(request=None))
+            client.start = mocker.AsyncMock(
+                side_effect=RpcCallFailError(request=None)
+            )
             clients.append(client)
             return client
 
@@ -1529,9 +1512,7 @@ class TestLoginAsBots:
             "vulquantafs.backends.telegram.impl.telethon._RPCOnlyTelegramClient",
             side_effect=make_client,
         )
-        mocker.patch(
-            "vulquantafs.backends.telegram.impl.telethon.BOT_LOGIN_RETRY_DELAY", 0
-        )
+        mocker.patch("vulquantafs.backends.telegram.impl.telethon.BOT_LOGIN_RETRY_DELAY", 0)
 
         with pytest.raises(TechnicalError):
             await login_as_bots(mock_config_single_token)
