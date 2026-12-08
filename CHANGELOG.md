@@ -187,6 +187,18 @@ the fact on the commits that shipped them.
 
 ### Fixed
 
+- A download no longer fails because the store was away for a moment. The
+  read of a file's descriptor used to give up on the first refusal, so a
+  transfer that started while the primary store was reconnecting -- a
+  Telegram bot session coming back after a ban, a dropped network -- ended
+  in an error for a file that was there all along. The read is tried again
+  while the failure looks like a store outage: three attempts at most,
+  one second apart and inside a four-second budget, each retry bounded by
+  the short three-second probe so the client still gets its answer within
+  the 20 s it waits. Only when every attempt is spent is the store marked
+  down for the rest of the failover, and a failure that is not an outage
+  -- a request that cannot be built, a descriptor that is really gone --
+  still fails at once.
 - A slow store no longer leaves a file behind a transfer the client has
   already retried, which FileZilla reported as "The target file already
   exists" for a file the operator had only uploaded once. An SFTP client

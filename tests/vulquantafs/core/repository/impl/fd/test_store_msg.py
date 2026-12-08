@@ -853,11 +853,23 @@ class TestDeadPrimaryDescriptorReads:
         assert fd.get_latest_version().id == "v1"
 
     @pytest.mark.asyncio
-    async def test_a_silent_primary_read_gives_up_within_the_part_bound(self, mocker):
-        """A hanging store read returns inside the first-byte bound
-        instead of freezing the caller for ``rpc_timeout_s``."""
+    async def test_a_silent_primary_read_gives_up_within_the_read_budget(self, mocker):
+        """A hanging store read returns inside the first-byte budget
+        instead of freezing the caller for ``rpc_timeout_s``.
+
+        The read retries a store outage (three attempts, a second apart
+        at most), so the budget is the part bound plus the retries -- still
+        well inside the twenty seconds a client waits."""
         mocker.patch(
             "vulquantafs.core.repository.impl.fd.store_msg.PART_LOOKUP_TIMEOUT_S", 0.2
+        )
+        mocker.patch(
+            "vulquantafs.core.repository.impl.fd.store_msg.UNREACHABLE_PROBE_TIMEOUT_S",
+            0.2,
+        )
+        mocker.patch(
+            "vulquantafs.core.repository.impl.fd.store_msg.FD_READ_RETRY_DELAY_SECONDS",
+            0.05,
         )
         primary = Mock(spec=TelegramStore)
         primary.key = "tg:111"

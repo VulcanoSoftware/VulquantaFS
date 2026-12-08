@@ -490,3 +490,129 @@ class TestContentReadsDuringAnOutage:
 
         assert data == b"12345"
         assert elapsed < 5
+
+
+class FlakyStore(FakeStore):
+    """A store that refuses a few times and then answers.
+
+    What a Telegram bot does while its session reconnects after a ban or
+    a dropped network: the first reads fail, the next one works.
+    """
+
+    def __init__(self, failures: int, error: Optional[Exception] = None, **kwargs):
+        super().__init__(**kwargs)
+        self.remaining = failures
+        self.error = error or TechnicalError("Connection to Telegram failed")
+
+    async def get_messages(self, ids):
+        self.calls.append("get_messages")
+        if self.remaining > 0:
+            self.remaining -= 1
+            raise self.error
+        return [m.to_resp() if (m := self.messages.get(i)) else None for i in ids]
+
+
+class TestATemporaryOutageIsRiddenOut:
+    """A store that refuses for a moment is not a file that is gone.
+
+    A download that starts while the primary reconnects -- Telegram
+    refuses the bot and lets it in again, the network drops and returns --
+    used to fail on the first refusal, and the client showed an error for
+    a file that was there all along. The read is tried again while the
+    failure looks like an outage.
+    """
+
+    @pytest.fixture(autouse=True)
+    def fast_retries(self, mocker):
+        # The budget is about wall-clock patience, not about waiting in a
+        # test; the delay itself is asserted separately.
+        mocker.patch.object(store_msg, "FD_READ_RETRY_DELAY_SECONDS", 0.01)
+
+    @pytest.mark.asyncio
+    async def test_a_store_that_refuses_once_still_serves_the_descriptor(self, caplog):
+        primary = FlakyStore(failures=1, key="tg:111")
+        _with_part(primary, 42)
+        repo = StoreFDRepository(primary, mirror_group=_group(primary))
+        fr = TGFSDirectory.root_dir().create_file_ref("a.txt", 42)
+
+        with caplog.at_level(logging.WARNING):
+            fd = await repo.get(fr)
+
+        assert fd.complete is True
+        assert fd.get_latest_version().part_sizes == [5]
+        # One refusal, then the answer the retry went to fetch.
+        assert primary.remaining == 0
+        assert "trying again" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_every_attempt_is_spent_before_the_read_gives_up(self):
+        primary = FlakyStore(failures=99, key="tg:111")
+        _with_part(primary, 42)
+        group = _group(primary)
+        repo = StoreFDRepository(primary, mirror_group=group)
+        fr = TGFSDirectory.root_dir().create_file_ref("a.txt", 42)
+
+        fd = await repo.get(fr)
+
+        assert fd.complete is False
+        assert primary.calls.count("get_messages") == store_msg.FD_READ_ATTEMPTS
+        # Only after the budget is gone does the breaker hear about it.
+        assert group.primary_dead()
+
+    @pytest.mark.asyncio
+    async def test_a_retry_is_probed_with_the_short_timeout(self, mocker):
+        primary = FlakyStore(failures=1, key="tg:111")
+        _with_part(primary, 42)
+        repo = StoreFDRepository(primary, mirror_group=_group(primary))
+        fr = TGFSDirectory.root_dir().create_file_ref("a.txt", 42)
+        timeouts: list = []
+        original = store_msg._bounded_read
+
+        def spy(what, action, timeout=None):
+            timeouts.append(timeout)
+            return original(what, action, timeout)
+
+        mocker.patch.object(store_msg, "_bounded_read", side_effect=spy)
+
+        await repo.get(fr)
+
+        descriptor_reads = [t for t in timeouts if t is not None]
+        assert descriptor_reads[0] == store_msg.PART_LOOKUP_TIMEOUT_S
+        assert store_msg.UNREACHABLE_PROBE_TIMEOUT_S in descriptor_reads
+
+    @pytest.mark.asyncio
+    async def test_a_bad_request_is_not_retried(self):
+        primary = BrokenStore(ValueError("cannot encode"), key="tg:111")
+        repo = StoreFDRepository(primary, mirror_group=_group(primary))
+        fr = TGFSDirectory.root_dir().create_file_ref("a.txt", 42)
+
+        await repo.get(fr)
+
+        # A request that cannot be built will not build itself a second
+        # time: the retry is for a store that is away, not for a bad id.
+        assert primary.calls.count("get_messages") == 1
+
+    @pytest.mark.asyncio
+    async def test_a_descriptor_that_is_really_gone_is_not_retried(self):
+        primary = FakeStore(key="tg:111")
+        repo = StoreFDRepository(primary, mirror_group=_group(primary))
+        fr = TGFSDirectory.root_dir().create_file_ref("a.txt", 42)
+        ids = _record_ids(primary)
+
+        await repo.get(fr)
+
+        assert ids == [42]
+
+    @pytest.mark.asyncio
+    async def test_the_retry_waits_between_attempts(self, mocker):
+        mocker.patch.object(store_msg, "FD_READ_RETRY_DELAY_SECONDS", 0.05)
+        sleep = mocker.patch.object(store_msg.asyncio, "sleep", mocker.AsyncMock())
+        primary = FlakyStore(failures=99, key="tg:111")
+        _with_part(primary, 42)
+        repo = StoreFDRepository(primary, mirror_group=_group(primary))
+        fr = TGFSDirectory.root_dir().create_file_ref("a.txt", 42)
+
+        await repo.get(fr)
+
+        assert sleep.await_count == store_msg.FD_READ_ATTEMPTS - 1
+        assert sleep.await_args.args[0] <= 0.05
