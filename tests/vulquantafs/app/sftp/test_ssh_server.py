@@ -435,3 +435,67 @@ def test_a_refused_session_is_closed_for_the_client():
             await acceptor.wait_closed()
 
     asyncio.run(scenario())
+
+
+class TestMemoryAdmission:
+    """Near the memory ceiling a new session is turned away, not admitted.
+
+    A client that opens one connection per file would otherwise keep
+    feeding a process that is already out of room, and every transfer on
+    the host dies together under the kernel's OOM killer.
+    """
+
+    @pytest.fixture
+    def tight_memory(self, mocker):
+        from vulquantafs.utils import memory
+
+        previous = memory.guard()
+        guard = memory.MemoryGuard(max_mb=100)
+        mocker.patch.object(
+            type(guard), "usage_bytes", new=property(lambda _: 95 * memory.MIB)
+        )
+        mocker.patch.object(
+            type(guard), "limit_bytes", new=property(lambda _: 100 * memory.MIB)
+        )
+        memory.set_guard(guard)
+        try:
+            yield guard
+        finally:
+            memory.set_guard(previous)
+
+    def test_a_session_is_refused_near_the_ceiling(self, mocker, tight_memory):
+        factory = make_server_factory(build_config(mocker))
+
+        server = factory()
+
+        assert isinstance(server, RefusingSSHServer)
+        assert "memory ceiling" in server._reason
+
+    def test_a_refusal_costs_no_session_slot(self, mocker, tight_memory):
+        factory = make_server_factory(build_config(mocker))
+
+        factory()
+        factory()
+
+        # The gate was never entered, so nothing has to be released.
+        with_room = factory()
+        assert isinstance(with_room, RefusingSSHServer)
+
+    def test_sessions_are_admitted_below_the_ceiling(self, mocker):
+        from vulquantafs.utils import memory
+
+        previous = memory.guard()
+        guard = memory.MemoryGuard(max_mb=100)
+        mocker.patch.object(
+            type(guard), "usage_bytes", new=property(lambda _: 20 * memory.MIB)
+        )
+        mocker.patch.object(
+            type(guard), "limit_bytes", new=property(lambda _: 100 * memory.MIB)
+        )
+        memory.set_guard(guard)
+        try:
+            assert isinstance(
+                make_server_factory(build_config(mocker))(), TGFSSSHServer
+            )
+        finally:
+            memory.set_guard(previous)

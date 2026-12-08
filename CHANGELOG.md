@@ -126,6 +126,15 @@ the fact on the commits that shipped them.
   container no swap to fall back on, so the server frees unused memory
   instead of slowing down; the deployment guide gained a Memory section, and
   sample ceilings are 2048 MB, or at least 1500 MB with several bots.
+- A new top-level `memory` block with `memory.max_mb` puts a ceiling on the
+  server's own memory use. Past 90% of it the server refuses new uploads and
+  new SFTP sessions -- with a message the client can retry -- while the
+  transfers that are already running finish; without it a host that runs out
+  of memory lost every transfer at once to the OOM killer. A lower container
+  limit still wins, so the setting never fights `--memory`: the server pulls
+  back before the kernel does. `0` is the default and leaves the ceiling to
+  the container. The config generator's Maximum RAM section gained a matching
+  field, and the configuration reference documents the block.
 
 ### Removed
 

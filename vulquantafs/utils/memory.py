@@ -34,6 +34,8 @@ import time
 import tracemalloc
 from typing import List, Optional
 
+from vulquantafs.errors import LowMemory
+
 logger = logging.getLogger(__name__)
 
 MIB = 1024 * 1024
@@ -264,6 +266,24 @@ def set_guard(guard: MemoryGuard) -> None:
 def guard() -> MemoryGuard:
     """The guard in effect; unlimited until ``main`` installs one."""
     return _guard
+
+
+def refuse_new_work(what: str) -> None:
+    """Raise ``LowMemory`` when the process cannot take on more work.
+
+    Called where new work starts -- an upload, an SFTP session -- and not
+    on anything already running: the point is to let those finish.
+    """
+    current = guard()
+    if not current.refuses():
+        return
+    pressure = current.pressure or 0.0
+    raise LowMemory(
+        f"The server is at {pressure * 100:.0f}% of its memory ceiling "
+        f"({current.describe()}); it will not start another {what} until the "
+        f"transfers that are running have finished",
+        cause="memory pressure",
+    )
 
 
 class MemoryKeeper:

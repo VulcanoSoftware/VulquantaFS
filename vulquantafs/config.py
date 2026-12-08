@@ -1109,6 +1109,50 @@ class NetworkConfig:
 
 
 @dataclass
+class MemoryConfig:
+    """How much memory the server may use before it stops taking work.
+
+    ``max_mb`` is a soft ceiling: the server refuses new uploads and new
+    SFTP sessions once it is 90 % of the way there, so the work already
+    running finishes instead of everything dying at once. ``0`` leaves the
+    ceiling to the container. A cgroup limit -- docker's ``--memory`` --
+    wins whenever it is lower than ``max_mb``: the guard then trips before
+    the kernel does, instead of fighting a limit it cannot win.
+    """
+
+    max_mb: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Optional[dict]) -> "MemoryConfig":
+        if not data:
+            return cls()
+        if not isinstance(data, dict):
+            raise ValueError("memory must be a mapping")
+        unknown = set(data) - {"max_mb"}
+        if unknown:
+            raise ValueError(
+                f"memory: unknown option(s) {', '.join(sorted(unknown))}; "
+                "available options: max_mb"
+            )
+        value = data.get("max_mb", 0)
+        if value is None:
+            return cls()
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            raise ValueError(
+                f"memory.max_mb must be a whole number of megabytes, not {value!r}"
+            )
+        try:
+            max_mb = int(str(value).strip())
+        except ValueError:
+            raise ValueError(
+                f"memory.max_mb must be a whole number of megabytes, not {value!r}"
+            ) from None
+        if max_mb < 0:
+            raise ValueError("memory.max_mb cannot be negative; use 0 for no ceiling")
+        return cls(max_mb=max_mb)
+
+
+@dataclass
 class TGFSConfig:
     users: dict[str, UserConfig]
     jwt: JWTConfig
@@ -1826,6 +1870,7 @@ class Config:
     filesystems: Dict[str, FilesystemConfig] = field(default_factory=dict)
     discord: Optional[DiscordConfig] = None
     network: NetworkConfig = field(default_factory=NetworkConfig)
+    memory: MemoryConfig = field(default_factory=MemoryConfig)
 
     def filesystem_for_store(self, store_name: str) -> Optional[FilesystemConfig]:
         """The file system whose primary is ``store_name``."""
@@ -1937,6 +1982,7 @@ class Config:
             filesystems=filesystems,
             discord=discord,
             network=NetworkConfig.from_dict(data.get("network")),
+            memory=MemoryConfig.from_dict(data.get("memory")),
         )
 
 

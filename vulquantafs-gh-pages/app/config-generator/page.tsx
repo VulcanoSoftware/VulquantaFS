@@ -99,6 +99,7 @@ type ConfigUpdatePaths = {
   "network.proxies": Record<NetworkPlatform, string>;
   "network.protocols": Record<NetworkPlatform, ProxyProtocol>;
   "network.locations": Record<NetworkPlatform, ProxyLocation>;
+  "memory.max_mb": number;
 };
 
 // One metadata store as it reaches the YAML: only the fields of the
@@ -358,6 +359,8 @@ export default function ConfigGenerator() {
           ...newConfig.network,
           locations: value as Record<NetworkPlatform, ProxyLocation>,
         };
+      } else if (path === "memory.max_mb") {
+        newConfig.memory = { ...newConfig.memory, max_mb: value as number };
       }
 
       setConfig(newConfig);
@@ -877,6 +880,11 @@ export default function ConfigGenerator() {
 
     const configForYaml = {
       ...networkForYaml,
+      // The server's own ceiling; left out at 0, where the container (or
+      // nothing at all) decides.
+      ...(config.memory.max_mb > 0
+        ? { memory: { max_mb: config.memory.max_mb } }
+        : {}),
       backends: {
         ...(config.telegram.enabled && telegramUsed
           ? {
@@ -2363,11 +2371,12 @@ export default function ConfigGenerator() {
 
             <FormSection title="Maximum RAM (Optional)">
               <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-                How much RAM VulquantaFS may use at most. The config file has
-                no setting for this: the ceiling is put on the container, so
-                it holds for everything the server does, whatever the load.
-                Leave it at 0 when the container may use the memory of the
-                whole machine.
+                How much RAM VulquantaFS may use at most. There are two
+                ceilings, and they mean different things: the container cap is
+                hard, and the server setting is the point where it starts
+                refusing new uploads and SFTP sessions so the transfers already
+                running can finish. Leave both at 0 when the container may use
+                the memory of the whole machine.
               </Typography>
               <ConfigTextField
                 label="Maximum RAM (MB, 0 = no limit)"
@@ -2388,6 +2397,30 @@ export default function ConfigGenerator() {
                 container gets no swap and frees memory instead of slowing to
                 a crawl. Count on at least 1500 MB with several bots, and leave
                 room for the operating system on top.
+              </Typography>
+              <ConfigTextField
+                label="Server memory ceiling (MB, 0 = container only)"
+                type="number"
+                value={config.memory.max_mb}
+                onChange={(e) =>
+                  updateConfig("memory.max_mb", parseInt(e.target.value) || 0)
+                }
+                helperText={
+                  config.memory.max_mb > 0
+                    ? `memory.max_mb: ${config.memory.max_mb} in config.yaml`
+                    : "No server ceiling: only the container cap applies"
+                }
+                width={260}
+                sx={{ mt: 2 }}
+              />
+              <Typography variant="body2" color="text.secondary">
+                The server setting is the soft ceiling: at 90% of it the server
+                refuses new uploads and new SFTP sessions, so the transfers
+                that are already running keep their room instead of everything
+                dying together. Keep it at or below the container cap; when the
+                container cap is lower, that one decides and the setting does
+                nothing. A value here is written to the config file as{" "}
+                <code>memory.max_mb</code>; 0 leaves the file without the block.
               </Typography>
             </FormSection>
           </Paper>

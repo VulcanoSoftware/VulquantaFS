@@ -17,7 +17,7 @@ class FakeLibc:
     """Stands in for glibc: records mallopt/malloc_trim, answers ``1``."""
 
     def __init__(self, mallopt_result: int = 1, trim_result: int = 1):
-        self.calls = []
+        self.calls: list[tuple[str, tuple]] = []
         self.mallopt = MagicMock(return_value=mallopt_result)
         self.malloc_trim = MagicMock(return_value=trim_result)
 

@@ -615,3 +615,86 @@ class TestOps:
 
         with pytest.raises(InvalidPath):
             Ops._validate_path("no/leading/slash")
+
+
+class TestUploadAdmission:
+    """Past the memory ceiling a new upload is refused, not started.
+
+    The transfers already running keep their room; the client gets an
+    answer it can retry instead of the process dying under the kernel.
+    """
+
+    @pytest.fixture
+    def ops(self, mocker) -> Ops:
+        client = mocker.Mock(spec=Client)
+        client.name = "test_client"
+        client.dir_api = mocker.Mock()
+        client.file_api = mocker.Mock()
+        client.message_api = mocker.Mock()
+        return Ops(client)
+
+    @pytest.fixture
+    def tight_memory(self):
+        from vulquantafs.utils import memory
+
+        previous = memory.guard()
+        memory.set_guard(memory.MemoryGuard(max_mb=100))
+        try:
+            yield memory.MemoryGuard(max_mb=100)
+        finally:
+            memory.set_guard(previous)
+
+    @pytest.mark.asyncio
+    async def test_an_upload_is_refused_near_the_ceiling(
+        self, ops, mocker, tight_memory
+    ):
+        from vulquantafs.errors import LowMemory
+        from vulquantafs.utils import memory
+
+        mocker.patch.object(
+            type(tight_memory), "usage_bytes", new=property(lambda _: 95 * memory.MIB)
+        )
+        mocker.patch.object(
+            type(tight_memory),
+            "limit_bytes",
+            new=property(lambda _: 100 * memory.MIB),
+        )
+        memory.set_guard(tight_memory)
+        create = mocker.patch("vulquantafs.core.ops.create_upload_task")
+        ops._client.file_api.upload = mocker.AsyncMock()
+
+        message = mocker.Mock()
+        message.name = "big.bin"
+        message.get_size.return_value = 1024
+
+        with pytest.raises(LowMemory, match="memory ceiling"):
+            await ops._upload("/remote", message)
+
+        create.assert_not_called()
+        ops._client.file_api.upload.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_an_upload_starts_below_the_ceiling(self, ops, mocker, tight_memory):
+        from vulquantafs.utils import memory
+
+        mocker.patch.object(
+            type(tight_memory), "usage_bytes", new=property(lambda _: 20 * memory.MIB)
+        )
+        mocker.patch.object(
+            type(tight_memory),
+            "limit_bytes",
+            new=property(lambda _: 100 * memory.MIB),
+        )
+        memory.set_guard(tight_memory)
+        tracker = mocker.Mock()
+        tracker.mark_completed = mocker.AsyncMock()
+        mocker.patch("vulquantafs.core.ops.create_upload_task", return_value=tracker)
+        desc = mocker.Mock(spec=TGFSFileDesc)
+        ops._client.file_api.upload = mocker.AsyncMock(return_value=desc)
+        mocker.patch.object(ops, "cd", return_value=mocker.Mock(spec=TGFSDirectory))
+
+        message = mocker.Mock()
+        message.name = "small.bin"
+        message.get_size.return_value = 10
+
+        assert await ops._upload("/remote", message) is desc

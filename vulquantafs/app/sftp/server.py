@@ -48,6 +48,7 @@ from vulquantafs.errors import (
     InvalidName,
     InvalidPath,
 )
+from vulquantafs.utils.memory import guard as guard_memory
 
 from .attrs import dir_attrs, file_attrs, root_attrs
 from .handles import HandleClosedError, ReadHandle, WriteHandle
@@ -121,6 +122,15 @@ MAX_SESSIONS = 32
 # uploads it was refusing came from the same client.
 KEEPALIVE_INTERVAL = 30.0
 KEEPALIVE_COUNT_MAX = 4
+
+
+def _out_of_memory_reason() -> str:
+    """What a refused client is told when the server is out of room."""
+    return (
+        f"The server is too close to its memory ceiling ({guard_memory().describe()}); "
+        f"it refuses new SFTP sessions until the transfers that are running "
+        f"have finished, so retry then"
+    )
 
 
 class SessionGate:
@@ -860,6 +870,12 @@ def make_server_factory(config: Config) -> Callable[[], asyncssh.SSHServer]:
         # taken before the handshake starts, which is the expensive part.
         # A refusal returns a server that closes the connection itself;
         # raising here would leave asyncssh holding an open transport.
+        # Near the memory ceiling a new session is turned away for the same
+        # reason the session cap exists: a client that opens one connection
+        # per file would otherwise keep feeding a process that is already
+        # out of room, and every transfer on the host dies together.
+        if guard_memory().refuses():
+            return RefusingSSHServer(_out_of_memory_reason())
         try:
             gate.enter()
         except ConnectionRefusedError as ex:

@@ -468,7 +468,7 @@ async def main():
     # The memory keeper trims the allocator and switches tracemalloc on
     # when the process nears its ceiling; new uploads and sessions are
     # refused by the same guard once it is nearly there.
-    guard = MemoryGuard()
+    guard = MemoryGuard(config.memory.max_mb)
     set_guard(guard)
     memory_keeper = MemoryKeeper(guard)
     memory_keeper.start()
