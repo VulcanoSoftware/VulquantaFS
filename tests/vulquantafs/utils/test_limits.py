@@ -233,3 +233,47 @@ async def test_sftp_sessions_beyond_the_cap_are_refused(tmp_path):
     finally:
         acceptor.close()
         await acceptor.wait_closed()
+
+
+async def test_a_handshake_that_never_gets_to_authentication_frees_its_slot(
+    tmp_path, monkeypatch
+):
+    """A dead handshake must not hold a session slot for ever."""
+    from vulquantafs.app import sftp as sftp_package
+
+    monkeypatch.setattr(sftp_package, "LOGIN_TIMEOUT_SECONDS", 1)
+    config = Mock()
+    config.vulquantafs.users = {}
+    config.vulquantafs.sftp = SFTPConfig(
+        enabled=True,
+        host="127.0.0.1",
+        port=0,
+        host_key_file=str(tmp_path / "key"),
+        authorized_keys_dir=None,
+        upload_buffer_size_mb=1,
+        upload_buffer_dir=None,
+        max_ahead_gap_mb=1024,
+    )
+    sessions = SessionRegistry(limit=1)
+    acceptor = await start_sftp_server({}, config, sessions)
+    assert acceptor is not None
+    try:
+        # A TCP connection that sends nothing at all.
+        reader, writer = await asyncio.open_connection("127.0.0.1", acceptor.get_port())
+        for _ in range(100):
+            if len(sessions) == 1:
+                break
+            await asyncio.sleep(0.01)
+        assert len(sessions) == 1
+
+        # The server hangs up on it once the login time is over.
+        await asyncio.wait_for(reader.read(), 5)
+        for _ in range(100):
+            if len(sessions) == 0:
+                break
+            await asyncio.sleep(0.01)
+        assert len(sessions) == 0
+        writer.close()
+    finally:
+        acceptor.close()
+        await acceptor.wait_closed()
