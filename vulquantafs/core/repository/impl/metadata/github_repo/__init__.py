@@ -7,7 +7,7 @@ import json
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, Iterable, NamedTuple, Optional, Sequence, Set, cast
+from typing import Callable, Iterable, List, NamedTuple, Optional, Sequence, Set, cast
 
 from github import Github, GithubException, InputGitTreeElement
 from github.ContentFile import ContentFile
@@ -913,7 +913,18 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             if keep and not await self.load_stats(directory):
                 unreadable.append(directory.stats_path)
                 continue
-            content = self._stats_content(directory) if keep else None
+            # Serializing a folder's stats is pure CPU over every file it
+            # holds; on the event loop it froze whole sessions for seconds
+            # (the watchdog kept sampling the loop thread inside it). The
+            # snapshot is taken here, the serialization runs on a worker
+            # thread, and the loop gets a turn between folders.
+            files = list(directory.find_files()) if keep else None
+            content = (
+                await asyncio.to_thread(self._stats_content_of, files)
+                if files is not None
+                else None
+            )
+            await asyncio.sleep(0)
             if content is None:
                 if directory.stats_sha is not None:
                     changes.append((directory, None))
@@ -940,15 +951,17 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             )
 
     @staticmethod
-    def _stats_content(directory: GithubDirectory) -> Optional[str]:
+    def _stats_content_of(files: List[TGFSFileRef]) -> Optional[str]:
         entries = {
-            str(fr.message_id): fr.stat.to_dict()
-            for fr in directory.find_files()
-            if fr.stat is not None
+            str(fr.message_id): fr.stat.to_dict() for fr in files if fr.stat is not None
         }
         if not entries:
             return None
         return json.dumps(entries, sort_keys=True, separators=(",", ":"))
+
+    @classmethod
+    def _stats_content(cls, directory: "GithubDirectory") -> Optional[str]:
+        return cls._stats_content_of(list(directory.find_files()))
 
     def _commit_stats(self, writes: list[tuple[str, Optional[str]]]) -> None:
         """One commit on top of the branch head; retried when another
