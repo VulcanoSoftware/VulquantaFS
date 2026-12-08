@@ -279,6 +279,18 @@ the fact on the commits that shipped them.
   the bots do not hammer Telegram's auth endpoint together. A bot that
   still cannot log in is excluded from startup as before; only a
   permanent error (broken session, bad credentials) aborts the boot.
+- The allocator no longer holds memory the kernel could take back. RSS
+  climbed while the caches were steady because glibc grows a heap arena
+  per allocating thread and keeps freed memory in that arena's free lists
+  instead of returning it; a server with dozens of threads then sits on
+  the slack of all of them. The arenas are bounded at startup
+  (`mallopt(M_ARENA_MAX, 2)` with a lower trim threshold), a keeper task
+  calls `malloc_trim` every 30 seconds once the process is above half of
+  its ceiling, and tracemalloc switches itself on at four fifths of that
+  ceiling -- logging the ten largest live allocations and switching off
+  again after ten minutes, so the diagnostic costs nothing in normal
+  operation. The ceiling is the container's cgroup limit when there is
+  one.
 - A tunnel that cannot reach a platform for a moment no longer aborts the
   boot, and a boot that does fail says why in one line instead of dumping
   an `ExceptionGroup`. During a test run the WARP tunnel dropped for about

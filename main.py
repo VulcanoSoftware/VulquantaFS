@@ -9,6 +9,12 @@ import time
 from typing import Any, Callable, Coroutine, List, Optional, Tuple
 
 from vulquantafs.utils.logger import setup_logging
+from vulquantafs.utils.memory import (
+    MemoryGuard,
+    MemoryKeeper,
+    set_guard,
+    tune_allocator,
+)
 from vulquantafs.utils.proxy import verify_proxy
 from vulquantafs.utils.startup_report import log_proxy_egress, log_startup_report
 from vulquantafs.utils.watchdog import EventLoopWatchdog
@@ -445,6 +451,9 @@ def _close_sftp_server(acceptor: Any) -> Callable[[], Coroutine[Any, Any, None]]
 async def main():
     config = get_config()
     log_startup_report(config)
+    # Bound the heap arenas before the backend sessions and the store
+    # writers exist: the setting only limits arenas created after it.
+    tune_allocator()
     # Size and dates read by listings since the last write (see the
     # shutdown): the watchdog reads the loop's pace off them while a
     # stall is ongoing, before any handler could log it.
@@ -455,6 +464,15 @@ async def main():
 
     await check_kill_switch(config)
     await log_proxy_egress(config)
+
+    # The memory keeper trims the allocator and switches tracemalloc on
+    # when the process nears its ceiling; new uploads and sessions are
+    # refused by the same guard once it is nearly there.
+    guard = MemoryGuard()
+    set_guard(guard)
+    memory_keeper = MemoryKeeper(guard)
+    memory_keeper.start()
+    logger.info("Memory ceiling: %s", guard.describe())
 
     replication = ReplicationQueue(config.replication_queue_file)
     cache = create_cache(config)
@@ -489,6 +507,7 @@ async def main():
             "VulquantaFS",
         )
     finally:
+        await shutdown_step("Stopping the memory keeper", memory_keeper.stop)
         await shutdown(
             clients, workers, heal_worker, sweeper, sftp_acceptor, backends, watchdog
         )
