@@ -11,7 +11,7 @@ from vulquantafs.utils.lifecycle import (
     Shutdown,
 )
 from vulquantafs.utils.logger import setup_logging
-from vulquantafs.utils.memory import governor
+from vulquantafs.utils.memory import governor, tune_allocator
 from vulquantafs.utils.outage import registry as outage_registry
 from vulquantafs.utils.watchdog import EventLoopWatchdog
 
@@ -365,6 +365,8 @@ async def main(shutdown: Optional[Shutdown] = None):
 def run() -> None:
     """Run the shared server loop without changing the process-wide policy."""
     logger = logging.getLogger(__name__)
+    if tune_allocator():
+        logger.info("Allocator tuned: large buffers are mmapped, two arenas")
     loop_name = os.environ.get("VULQUANTAFS_EVENT_LOOP", "asyncio").strip().lower()
     run_loop: Callable[[Any], Any] = asyncio.run
     if loop_name == "uvloop":

@@ -40,13 +40,54 @@ def resident_bytes() -> Optional[int]:
         return None
 
 
-def _give_back_to_the_system() -> None:
-    gc.collect()
+# glibc mallopt() parameters (malloc.h).
+_M_TRIM_THRESHOLD = -1
+_M_MMAP_THRESHOLD = -3
+_M_ARENA_MAX = -8
+
+
+def tune_allocator() -> bool:
+    """Keep glibc's allocator from holding on to freed memory.
+
+    Every upload moves buffers of hundreds of KiB through a dozen threads.
+    glibc raises its mmap threshold after the first such buffer is freed, so
+    later ones come from per-thread arenas, and a process that does this for
+    hours grows (in one test run by about 0.3 MB per uploaded file, to 2 GB)
+    without the Python heap growing. A fixed threshold keeps big buffers
+    mmapped, so they go back to the system when freed, and two arenas cannot
+    fragment as much as one per thread. Must run before the threads start.
+    ``False`` where there is no glibc (or the user set the environment
+    variables, which then win).
+    """
+    if not sys.platform.startswith("linux") or "MALLOC_ARENA_MAX" in os.environ:
+        return False
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        mallopt = libc.mallopt
+    except (OSError, AttributeError):
+        return False
+    return all(
+        mallopt(option, value) == 1
+        for option, value in (
+            (_M_MMAP_THRESHOLD, 256 * 1024),
+            (_M_TRIM_THRESHOLD, 1024 * 1024),
+            (_M_ARENA_MAX, 2),
+        )
+    )
+
+
+def trim() -> None:
+    """Return the allocator's free pages to the system."""
     if sys.platform.startswith("linux"):
         try:
             ctypes.CDLL("libc.so.6").malloc_trim(0)
         except (OSError, AttributeError):
             pass
+
+
+def _give_back_to_the_system() -> None:
+    gc.collect()
+    trim()
 
 
 class MemoryGovernor:

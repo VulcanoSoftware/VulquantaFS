@@ -105,3 +105,43 @@ def test_sessions_are_refused_while_over_the_memory_limit(usage):
         assert sessions.admit(Mock())
     finally:
         governor.configure(0)
+
+
+def test_the_allocator_is_tuned_with_mallopt(mocker, monkeypatch):
+    monkeypatch.delenv("MALLOC_ARENA_MAX", raising=False)
+    mallopt = mocker.Mock(return_value=1)
+    mocker.patch.object(
+        memory.ctypes, "CDLL", return_value=mocker.Mock(mallopt=mallopt)
+    )
+    mocker.patch.object(memory.sys, "platform", "linux")
+
+    assert memory.tune_allocator() is True
+
+    options = {call.args[0]: call.args[1] for call in mallopt.call_args_list}
+    assert options == {-3: 256 * 1024, -1: 1024 * 1024, -8: 2}
+
+
+def test_the_allocator_is_left_alone_when_the_user_configured_it(mocker, monkeypatch):
+    monkeypatch.setenv("MALLOC_ARENA_MAX", "8")
+    cdll = mocker.patch.object(memory.ctypes, "CDLL")
+    assert memory.tune_allocator() is False
+    cdll.assert_not_called()
+
+
+def test_the_allocator_tuning_is_skipped_without_glibc(mocker, monkeypatch):
+    monkeypatch.delenv("MALLOC_ARENA_MAX", raising=False)
+    mocker.patch.object(memory.sys, "platform", "linux")
+    mocker.patch.object(memory.ctypes, "CDLL", side_effect=OSError)
+    assert memory.tune_allocator() is False
+
+
+def test_the_memory_tick_of_the_watchdog_trims_the_allocator(mocker):
+    from vulquantafs.utils import watchdog
+
+    trim = mocker.patch.object(watchdog.memory, "trim")
+    mocker.patch.object(watchdog, "memory_summary", return_value="x")
+    dog = watchdog.EventLoopWatchdog()
+    mocker.patch.object(watchdog, "MEMORY_LOG_SECONDS", 0.0)
+    mocker.patch.object(dog._sampler_stop, "wait", side_effect=[False, True])
+    dog._sample()
+    trim.assert_called()

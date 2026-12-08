@@ -18,6 +18,9 @@ the fact on the commits that shipped them.
 
 ### Added
 
+- The allocator is tuned at start (large buffers mmapped, two arenas, free pages
+  trimmed every five minutes) and the `Memory:` line reports the Python heap
+  blocks, so growth of the process can be told from a leak in the code.
 - `memory.max_mb` (and a field in the config generator): a soft memory limit.
   Near it the server frees memory and holds back new SFTP uploads and sessions
   until the process is below the limit again.

@@ -16,6 +16,8 @@ import time
 import traceback
 from typing import Optional, Tuple
 
+from vulquantafs.utils import memory
+
 logger = logging.getLogger(__name__)
 
 CHECK_INTERVAL_SECONDS = 1.0
@@ -66,8 +68,12 @@ def memory_summary() -> str:
     except OSError:
         return ""
     mib = lambda key, fields: f"{fields.get(key, 0) // 1024} MiB"  # noqa: E731
+    # Blocks live on Python's own heap: growing together with the resident
+    # size it is a leak in the code; flat while the resident size grows, the
+    # allocator is keeping memory it could give back.
     return (
-        f"resident {mib('VmRSS', own)}, swapped out {mib('VmSwap', own)}; "
+        f"resident {mib('VmRSS', own)}, swapped out {mib('VmSwap', own)}, "
+        f"{sys.getallocatedblocks()} Python heap blocks; "
         f"machine: {mib('MemAvailable', machine)} available of "
         f"{mib('MemTotal', machine)}, {mib('SwapFree', machine)} swap free"
     )
@@ -152,6 +158,7 @@ class EventLoopWatchdog:
                 next_memory_log = time.monotonic() + MEMORY_LOG_SECONDS
                 if summary := memory_summary():
                     logger.info("Memory: %s", summary)
+                memory.trim()
             deadline = time.monotonic() + self._interval
             before = _usage()
             if self._sampler_stop.wait(self._interval):

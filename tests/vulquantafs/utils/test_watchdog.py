@@ -90,7 +90,8 @@ def test_the_memory_summary_reports_what_is_held_now(tmp_path, monkeypatch):
 
     text = watchdog.memory_summary()
 
-    assert "resident 1024 MiB, swapped out 200 MiB" in text
+    assert "resident 1024 MiB, swapped out 200 MiB, " in text
+    assert " Python heap blocks; machine:" in text
     assert "97 MiB available of 1953 MiB, 48 MiB swap free" in text
 
 
