@@ -33,6 +33,10 @@ interface DockerRunPanelProps {
   // True when a configured proxy runs on the host: the container then needs
   // host.docker.internal mapped to it to reach that proxy.
   needsHostGateway?: boolean;
+  // The ceiling the visitor picked in the form, in MB. The commands turn it
+  // into a hard cap on the container, which is what actually bounds the
+  // memory of the deployment; 0 leaves the container uncapped.
+  memoryLimitMb?: number;
 }
 
 const defaultHostPath = (style: PathStyle, dirName: string): string =>
@@ -64,6 +68,7 @@ export function DockerRunPanel({
   ports,
   envVars,
   needsHostGateway = false,
+  memoryLimitMb = 0,
 }: DockerRunPanelProps) {
   const [variant, setVariant] = useState<Variant>("run");
   const [registry, setRegistry] = useState<Registry>("dockerhub");
@@ -104,6 +109,11 @@ export function DockerRunPanel({
     "--pull=always",
     `--name ${containerName}`,
     ...(asRoot ? ["--user root"] : []),
+    // The ceiling the visitor picked, with the same amount of swap: a server
+    // that has to swap serves slower than one that frees unused memory.
+    ...(memoryLimitMb > 0
+      ? [`--memory=${memoryLimitMb}m`, `--memory-swap=${memoryLimitMb}m`]
+      : []),
     ...(needsHostGateway
       ? ["--add-host=host.docker.internal:host-gateway"]
       : []),
@@ -124,6 +134,12 @@ export function DockerRunPanel({
     ...(asRoot ? ["    user: root"] : []),
     "    pull_policy: always",
     "    restart: unless-stopped",
+    ...(memoryLimitMb > 0
+      ? [
+          `    mem_limit: ${memoryLimitMb}m`,
+          `    memswap_limit: ${memoryLimitMb}m`,
+        ]
+      : []),
     ...(uniquePorts.length > 0
       ? ["    ports:", ...uniquePorts.map((p) => `      - "${p}:${p}"`)]
       : []),
@@ -165,6 +181,14 @@ export function DockerRunPanel({
         Put the downloaded config.yaml into the directory below; the
         sessions, the salt and the cache are written next to it.
       </Typography>
+      {memoryLimitMb > 0 && (
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+          The container is capped at {memoryLimitMb} MB of memory, with the
+          same amount of swap, so the server frees memory instead of swapping.
+          A container that goes over the cap is killed, so leave room for what
+          VulquantaFS needs; the ceiling belongs above that, not on it.
+        </Typography>
+      )}
       {needsHostGateway && (
         <Typography variant="body2" color="warning.main" sx={{ mb: 2 }}>
           A proxy in the config runs on the host. Inside the container a
