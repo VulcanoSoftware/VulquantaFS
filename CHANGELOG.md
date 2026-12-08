@@ -214,6 +214,22 @@ the fact on the commits that shipped them.
   of the process is no longer cut the moment the loop resumes, which
   completed the upload on the mirror and sent the replication worker off
   to restore it right when the system was busiest.
+- An upload the mirrors already hold no longer dies on a silent primary.
+  Under a simulated Telegram outage (the `/outage` page, `mode: silent`)
+  every byte still reached the mirror in about a second, yet uploads went
+  one after another with FileZilla saying the store did not confirm within
+  15 s. The tee supervisor measures the primary's silence in runnable
+  time, subtracting every event-loop freeze from the same window, so on a
+  loop that keeps stalling the recorded freezes cancel the whole
+  5-second grace: the silent primary was never cut and the upload waited
+  out the client's CLOSE deadline. Both windows now have a wall-clock
+  backstop as well -- 8 seconds once the last byte has gone out to every
+  branch, 12 seconds for a full branch mid-stream -- and the first one
+  does not wait for the mirror task to return either: a primary that has
+  not moved for that long is cut whatever the freeze bookkeeping says, and
+  the upload completes on the mirror well inside the deadline. The cut
+  marks the primary dead as before, so the retries that follow go straight
+  to the mirror instead of each waiting out the deadline again.
 - A backend outage no longer escalates into a total stall. Under a
   simulated multi-minute Telegram outage with a client opening one SFTP
   connection per file, the event loop's stalls grew with every retry

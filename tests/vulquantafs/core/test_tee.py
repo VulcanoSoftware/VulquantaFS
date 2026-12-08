@@ -458,6 +458,43 @@ class TestWritePath:
         assert all(part.store == dc.key for part in sent)
         assert b"".join(dc.document_of(part.message_id) for part in sent) == DATA
 
+    async def test_a_primary_that_stalls_the_loop_still_lands_the_write_on_the_mirror(
+        self, mocker, caplog
+    ):
+        """The whole write path, on a loop whose freezes eat every grace.
+
+        This is the shape of a simulated Telegram outage on a busy server:
+        the mirror holds every byte within a second, the primary never
+        confirms, and the freeze bookkeeping must not keep the upload
+        waiting until the client's CLOSE deadline drops it.
+        """
+        mocker.patch("vulquantafs.core.tee.active_watchdog", return_value=FrozenLoop())
+        mocker.patch("vulquantafs.core.tee.PRIMARY_STALL_POLL_SECONDS", POLL)
+        mocker.patch("vulquantafs.core.tee.PRIMARY_DONE_GRACE_SECONDS", DONE_GRACE)
+        mocker.patch(
+            "vulquantafs.core.tee.PRIMARY_DONE_SILENT_BACKSTOP_SECONDS", DONE_BACKSTOP
+        )
+
+        tg, dc = telegram_like(), discord_like()
+        stack = Stack(tg, dc)
+
+        async def silent_primary(file_msg):
+            while await file_msg.read(64):
+                pass
+            await asyncio.Event().wait()  # silent for ever after the last byte
+
+        mocker.patch.object(tg, "upload", silent_primary)
+
+        with caplog.at_level("INFO"):
+            sent = await asyncio.wait_for(
+                stack.fc_repo.save(FileMessageFromBuffer.new(DATA, "a.bin")), timeout=5
+            )
+
+        assert all(part.store == dc.key for part in sent)
+        assert b"".join(dc.document_of(part.message_id) for part in sent) == DATA
+        assert "completed on acting store dc:9" in caplog.text
+        assert stack.mirror_group.primary_dead()
+
     async def test_disconnect_cancels_the_producer_and_all_store_uploads(self, mocker):
         tg, dc = telegram_like(), discord_like()
         stack = Stack(tg, dc)
@@ -982,6 +1019,8 @@ class TestStallAccounting:
 
 DONE_GRACE = 0.05
 STALLED_GRACE = 0.05
+DONE_BACKSTOP = 0.3
+STALLED_BACKSTOP = 0.4
 POLL = 0.01
 
 
@@ -1010,6 +1049,30 @@ def stalling_primary(branch, started: asyncio.Event | None = None):
 
     _ = branch
     return upload
+
+
+def primary_that_never_confirms(branch):
+    """A primary that takes every byte and then sits on its confirm-or-fail."""
+
+    async def upload(message):
+        while await message.read(256):
+            pass
+        await asyncio.Event().wait()
+
+    _ = branch
+    return upload
+
+
+class FrozenLoop:
+    """A watchdog for a loop that stalls so much that no time is runnable.
+
+    A flooding log or a burst of held RPCs records freeze after freeze, and
+    the stall-tolerant windows subtract every one of them. This stands in
+    for those: within any window, all of it looks frozen.
+    """
+
+    def frozen_within(self, start: float, end: float) -> float:
+        return max(0.0, end - start)
 
 
 def reading_primary(branch, payload_size):
@@ -1046,6 +1109,14 @@ class TestSupervisor:
             "vulquantafs.core.tee.PRIMARY_STALLED_GRACE_SECONDS", STALLED_GRACE
         )
         mocker.patch("vulquantafs.core.tee.PRIMARY_DONE_GRACE_SECONDS", DONE_GRACE)
+        mocker.patch(
+            "vulquantafs.core.tee.PRIMARY_DONE_SILENT_BACKSTOP_SECONDS",
+            DONE_BACKSTOP,
+        )
+        mocker.patch(
+            "vulquantafs.core.tee.PRIMARY_STALLED_SILENT_BACKSTOP_SECONDS",
+            STALLED_BACKSTOP,
+        )
 
     async def test_a_primary_that_never_consumes_is_cut_and_the_mirror_finishes(
         self, caplog
@@ -1071,15 +1142,6 @@ class TestSupervisor:
         payload = bytes(range(256))
         tee = build_tee(payload, ["dc:9"])
 
-        # Reads everything, then sits on its confirm-or-fail for ever.
-        def primary_that_never_confirms(branch):
-            async def upload(message):
-                while await message.read(256):
-                    pass
-                await asyncio.Event().wait()
-
-            return upload
-
         with caplog.at_level("INFO"):
             result = await asyncio.wait_for(
                 tee.run("tg:1", primary_that_never_confirms(None), capacity=64),
@@ -1089,6 +1151,86 @@ class TestSupervisor:
         assert isinstance(result.primary, TechnicalError)
         assert isinstance(result.mirrors["dc:9"], Replica)
         assert "every mirror finished" in caplog.text
+
+    async def test_a_silent_primary_is_cut_even_when_the_loop_keeps_freezing(
+        self, mocker, caplog
+    ):
+        """Freeze bookkeeping must not postpone the failover for ever.
+
+        Every recorded freeze is subtracted from the runnable silence, so a
+        loop that stalls often enough keeps the grace at zero: the primary
+        is never cut and the client loses the upload at its CLOSE deadline
+        with every byte already on the mirror.
+        """
+        mocker.patch("vulquantafs.core.tee.active_watchdog", return_value=FrozenLoop())
+        payload = bytes(range(256))
+        tee = build_tee(payload, ["dc:9"])
+
+        with caplog.at_level("INFO"):
+            result = await asyncio.wait_for(
+                tee.run("tg:1", primary_that_never_confirms(None), capacity=64),
+                timeout=5,
+            )
+
+        assert isinstance(result.primary, TechnicalError)
+        assert isinstance(result.mirrors["dc:9"], Replica)
+        assert result.mirrors["dc:9"].size == len(payload)
+        assert "after the last byte of the stream" in caplog.text
+        assert "completing on the mirror store" in caplog.text
+
+    async def test_a_silent_primary_is_cut_while_a_mirror_is_still_writing(
+        self, caplog
+    ):
+        """The last byte is out, so the primary's copy can no longer join.
+
+        Waiting for the mirror task to return first is what a slow mirror
+        turns into another way to blow the client's CLOSE deadline.
+        """
+        payload = bytes(range(256))
+        gate = asyncio.Event()
+
+        async def slow_mirror(branch) -> Replica:
+            total = 0
+            async for chunk in branch.stream():
+                total += len(chunk)
+            await gate.wait()
+            return Replica(message_ids=[7], part_sizes=[total])
+
+        branches = [TeeBranch("dc:9", capacity=64)]
+        message = TeeFileMessage.wrap(
+            FileMessageFromBuffer.new(buffer=payload, name="a.bin"), branches
+        )
+        tee = TeeUpload(message, {"dc:9": slow_mirror})
+        asyncio.get_running_loop().call_later(0.6, gate.set)
+
+        with caplog.at_level("INFO"):
+            result = await asyncio.wait_for(
+                tee.run("tg:1", primary_that_never_confirms(None), capacity=64),
+                timeout=5,
+            )
+
+        assert isinstance(result.primary, TechnicalError)
+        assert isinstance(result.mirrors["dc:9"], Replica)
+        assert result.mirrors["dc:9"].size == len(payload)
+        assert "after the last byte of the stream" in caplog.text
+
+    async def test_a_stalling_primary_is_cut_even_when_the_loop_keeps_freezing(
+        self, mocker, caplog
+    ):
+        mocker.patch("vulquantafs.core.tee.active_watchdog", return_value=FrozenLoop())
+        payload = bytes(range(256)) * 4
+        tee = build_tee(payload, ["dc:9"])
+
+        with caplog.at_level("INFO"):
+            result = await asyncio.wait_for(
+                tee.run("tg:1", stalling_primary(None), capacity=64), timeout=5
+            )
+
+        assert isinstance(result.primary, TechnicalError)
+        assert isinstance(result.mirrors["dc:9"], Replica)
+        assert result.mirrors["dc:9"].size == len(payload)
+        assert "through event-loop stalls" in caplog.text
+        assert "stopped consuming the upload stream" in caplog.text
 
     async def test_a_healthy_primary_is_not_cut(self):
         payload = bytes(range(256)) * 2
