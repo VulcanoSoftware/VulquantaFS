@@ -1083,6 +1083,33 @@ class NetworkConfig:
 
 
 @dataclass
+class MemoryConfig:
+    """The process's memory budget, used to refuse new work under pressure.
+
+    ``max_mb`` is the budget in MiB. When it is not set, the cap is
+    taken from the container's cgroup memory limit -- the docker limits
+    the config generator writes -- so the gate works by default and
+    never fights an explicitly configured one. Under the cap, new
+    uploads and new SFTP sessions are refused while the resident memory
+    sits too close to the limit; the work already running continues.
+    """
+
+    max_mb: Optional[int] = None
+
+    @classmethod
+    def from_dict(cls, data: Optional[dict]) -> "MemoryConfig":
+        if not data:
+            return cls()
+        max_mb = data.get("max_mb")
+        if max_mb is None:
+            return cls()
+        max_mb = int(max_mb)
+        if max_mb <= 0:
+            raise ValueError("memory.max_mb must be a positive number of MiB")
+        return cls(max_mb=max_mb)
+
+
+@dataclass
 class TGFSConfig:
     users: dict[str, UserConfig]
     jwt: JWTConfig
@@ -1800,6 +1827,7 @@ class Config:
     filesystems: Dict[str, FilesystemConfig] = field(default_factory=dict)
     discord: Optional[DiscordConfig] = None
     network: NetworkConfig = field(default_factory=NetworkConfig)
+    memory: MemoryConfig = field(default_factory=MemoryConfig)
 
     def filesystem_for_store(self, store_name: str) -> Optional[FilesystemConfig]:
         """The file system whose primary is ``store_name``."""
@@ -1911,6 +1939,7 @@ class Config:
             filesystems=filesystems,
             discord=discord,
             network=NetworkConfig.from_dict(data.get("network")),
+            memory=MemoryConfig.from_dict(data.get("memory")),
         )
 
 

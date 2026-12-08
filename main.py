@@ -18,6 +18,7 @@ from typing import (
 from vulquantafs.utils.logger import setup_logging
 from vulquantafs.utils.memory import (
     configure_allocator,
+    configure_memory_gate,
     freeze_boot_objects,
     maybe_start_tracemalloc,
 )
@@ -431,6 +432,9 @@ def _log_goodbye(logger: logging.Logger, elapsed: float) -> None:
 async def main():
     logger = logging.getLogger(__name__)
     config = get_config()
+    # Before any client can upload: the gate decides whether new work is
+    # admitted, and the cap is read from the config or the cgroup limit.
+    configure_memory_gate(config.memory.max_mb)
     # First thing after the config exists: the environment and the
     # secret-free config, so every later log (and bug report) starts
     # from the same clear picture.
