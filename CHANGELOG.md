@@ -241,10 +241,14 @@ the fact on the commits that shipped them.
   They are module constants rather than settings, so the server cannot be
   configured back into the failure mode.
 - A full metadata-tree sync (`push_full`) no longer freezes the event
-  loop for the length of the walk: the diff against the repository runs
-  on a worker thread now, and the deterministic per-name path encryption
-  is memoized, so repeated full-tree syncs become lookups instead of an
-  AES-SIV construction per name.
+  loop for the length of the walk: the tree diff hands the loop back every
+  128 entries, so the SFTP sessions waiting on it keep their turn while a
+  large store is compared, and the deterministic per-name path encryption
+  stays memoized so repeated full-tree syncs become lookups instead of an
+  AES-SIV construction per name. The walk stays on the event loop: it
+  reads the live tree that the incremental writes mutate, and moving it to
+  a worker thread bought nothing but a thread hop and a lock the callers
+  had to reason about.
 - When the tee supervisor cut a stalled primary and every mirror had
   failed too, the client saw the cut's "Primary upload cancelled" instead
   of the mirror's own error, and the mirror errors were dropped without a
