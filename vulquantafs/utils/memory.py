@@ -20,13 +20,16 @@ so the growing metadata tree never drags the whole start-up heap
 through a gen-2 collection.
 
 tracemalloc no longer waits for the operator: when the resident memory
-passes :data:`TRACEMALLOC_TRIGGER_MIB` -- the lethal phase of the
-test runs, where the box still had room but the next growth hour ended
-in swap-thrash -- the sampler starts it automatically and every
-allocation from then on is attributed. Growth past the trigger
+passes the tracemalloc trigger, the sampler starts it automatically and
+every allocation from then on is attributed. Growth past the trigger
 therefore lands in the log with its top allocation sites without
 anyone setting an environment variable; ``VULQUANTAFS_TRACEMALLOC``
-still forces tracing from boot for a whole-run picture.
+still forces tracing from boot for a whole-run picture. The trigger
+rides under the memory gate (see :class:`MemoryGate`): a gate that
+does its job stops the growth at 90% of the cap, so a trigger above
+that line could never fire again -- exactly what the December runs
+showed, where the process flattened out a few MiB under the cap and
+the retention that put it there stayed unnamed.
 
 Every lever here is safe to call anywhere and cheap enough to leave
 on; each can be switched off through its environment variable for an
@@ -61,10 +64,15 @@ TRACEMALLOC_DIFF_INTERVAL_SECONDS = 1800.0
 TRACEMALLOC_TOP_SITES = 10
 TRACEMALLOC_FRAME_DEPTH = 25
 
-# The resident memory at which tracing starts by itself. The test runs
-# grew past 3.5 GiB and died in swap-thrash with their allocations
-# unattributed because the operator had not opted into tracemalloc; a
-# trigger turns the next growth into a named culprit in the log. "0"
+# The resident memory at which tracing starts by itself when no memory
+# gate is armed. The test runs grew past 3.5 GiB and died in swap-thrash
+# with their allocations unattributed because the operator had not opted
+# into tracemalloc; a trigger turns the next growth into a named culprit
+# in the log. With a gate armed the effective trigger is the gate's
+# pressure line instead (see :func:`_tracemalloc_trigger_mib`), because
+# a working gate stops the growth below this number and the culprit
+# would otherwise stay unnamed forever.
+# ``VULQUANTAFS_TRACEMALLOC_TRIGGER_MIB`` overrides either way; "0"
 # disables the trigger.
 TRACEMALLOC_TRIGGER_MIB = 2048.0
 
@@ -73,6 +81,20 @@ TRACEMALLOC_TRIGGER_MIB = 2048.0
 # pushing the process into swap-thrash, which is where the test runs
 # died; below the fraction the running uploads are left alone.
 MEMORY_PRESSURE_FRACTION = 0.9
+
+# While the gate is closed it re-runs a bounded relief pass -- one full
+# collection plus one malloc trim -- at least this often, because a
+# closed gate whose resident memory never drops turns one busy hour
+# into a manual restart. The pass runs on the caller's context; its
+# collection pause is the price of a real chance to reopen.
+GATE_RELIEF_INTERVAL_SECONDS = 1800.0
+
+# The gate's closed warning repeats at most once per this many seconds;
+# every refusal in between only counts toward the next line's suppressed
+# total. A client that marches through its whole queue against a closed
+# gate used to write one warning per refused open -- tens of thousands
+# of identical lines in one run.
+GATE_WARNING_INTERVAL_SECONDS = 300.0
 
 _libc: Optional[ctypes.CDLL] = None
 _arena_cap_logged = False
@@ -192,6 +214,10 @@ class MemoryGate:
 
     def __init__(self, max_mb: Optional[int] = None):
         self._cap_mib = float(max_mb) if max_mb else _cgroup_memory_limit_mib()
+        self._closed_since: Optional[float] = None
+        self._last_relief = 0.0
+        self._last_warning = 0.0
+        self._suppressed_warnings = 0
 
     @property
     def cap_mib(self) -> Optional[float]:
@@ -213,14 +239,79 @@ class MemoryGate:
         if resident is None:
             return True
         if resident < cap * MEMORY_PRESSURE_FRACTION:
+            self._reopened(resident)
             return True
+        self._refused(resident, cap)
+        return False
+
+    def _reopened(self, resident: float) -> None:
+        if self._closed_since is None:
+            return
+        closed_for = time.monotonic() - self._closed_since
+        self._closed_since = None
+        self._suppressed_warnings = 0
+        logger.info(
+            "Memory gate reopened after %.0f s: %.0f MiB resident; new "
+            "uploads and SFTP sessions are accepted again",
+            closed_for,
+            resident,
+        )
+
+    def _refused(self, resident: float, cap: float) -> None:
+        now = time.monotonic()
+        if self._closed_since is None:
+            self._closed_since = now
+            self._last_relief = now - GATE_RELIEF_INTERVAL_SECONDS
+        if now - self._last_relief >= GATE_RELIEF_INTERVAL_SECONDS:
+            self._relief_pass(resident, cap)
+            self._last_relief = time.monotonic()
+        if now - self._last_warning >= GATE_WARNING_INTERVAL_SECONDS:
+            if self._suppressed_warnings:
+                logger.warning(
+                    "Memory gate closed: %.0f MiB resident of a %.0f MiB cap; "
+                    "refusing new uploads and SFTP sessions until it drops "
+                    "(%d refusals since the previous warning)",
+                    resident,
+                    cap,
+                    self._suppressed_warnings,
+                )
+            else:
+                logger.warning(
+                    "Memory gate closed: %.0f MiB resident of a %.0f MiB cap; "
+                    "refusing new uploads and SFTP sessions until it drops",
+                    resident,
+                    cap,
+                )
+            self._last_warning = now
+            self._suppressed_warnings = 0
+        else:
+            self._suppressed_warnings += 1
+
+    def _relief_pass(self, resident: float, cap: float) -> None:
+        """One bounded attempt to make the gate reopenable again.
+
+        A closed gate whose resident memory never drops used to be a
+        restart: nothing in the process gave memory back on its own, so
+        the gate stayed shut for the rest of the run and every upload
+        behind it was refused. The pass runs a full collection and a
+        malloc trim; what they free is exactly the memory the process
+        can give back by itself, and freeing it may drop the resident
+        reading below the pressure line so the gate reopens. When the
+        pass frees nothing, that verdict is logged too -- it means the
+        memory is live objects, and the tracemalloc diffs the sampler
+        writes from the pressure line on (its trigger rides under this
+        gate) are what name them."""
+        collected = gc.collect()
+        released = trim_if_enabled() or 0.0
         logger.warning(
-            "Memory gate closed: %.0f MiB resident of a %.0f MiB cap; "
-            "refusing new uploads and SFTP sessions until it drops",
+            "Memory gate relief pass: gc.collect() collected %d object(s) "
+            "and malloc_trim returned %.1f MiB; resident %.0f MiB of a "
+            "%.0f MiB cap",
+            collected,
+            released,
             resident,
             cap,
         )
-        return False
 
 
 _memory_gate: Optional[MemoryGate] = None
@@ -297,6 +388,31 @@ _tracemalloc_state: Dict[str, Any] = {"snapshot": None, "rss": None, "next": 0.0
 _pressure_started = False
 
 
+def _tracemalloc_trigger_mib() -> float:
+    """The resident memory at which tracemalloc starts by itself.
+
+    With a memory gate armed the trigger is the gate's pressure line
+    (or the static trigger, whichever is lower): the gate stops the
+    growth at 90% of the cap, so a trigger above that line is dead code
+    on every deployment it protects -- the December run flattened out
+    four MiB under the static trigger, the gate stayed shut for the
+    rest of the day, and the retention that put it there was never
+    named. From the pressure line on, the sampler traces and every
+    further growth lands in the log with its top allocation sites.
+    ``VULQUANTAFS_TRACEMALLOC_TRIGGER_MIB`` overrides; "0" disables.
+    """
+    env = os.environ.get("VULQUANTAFS_TRACEMALLOC_TRIGGER_MIB")
+    if env is not None and env.strip():
+        try:
+            return float(env)
+        except ValueError:
+            pass
+    gate = _memory_gate
+    if gate is not None and gate.pressure_mib is not None:
+        return min(TRACEMALLOC_TRIGGER_MIB, gate.pressure_mib)
+    return TRACEMALLOC_TRIGGER_MIB
+
+
 def ensure_tracemalloc_for_pressure(resident_mib: Optional[float]) -> None:
     """Start tracemalloc by itself once the resident memory is dangerous.
 
@@ -307,20 +423,14 @@ def ensure_tracemalloc_for_pressure(resident_mib: Optional[float]) -> None:
     trigger -- which is exactly the phase that killed the test runs:
     two audits had already cleared the caches by the time the process
     was at 2 GiB, and what grew from there was never named. The trigger
-    is read per call so a test run can lower it through
-    ``VULQUANTAFS_TRACEMALLOC_TRIGGER_MIB``; "0" disables it.
+    comes from :func:`_tracemalloc_trigger_mib`, so it rides under an
+    armed memory gate; ``VULQUANTAFS_TRACEMALLOC_TRIGGER_MIB`` overrides
+    it, and "0" disables the trigger.
     """
     global _pressure_started
     if resident_mib is None or tracemalloc.is_tracing():
         return
-    try:
-        trigger = float(
-            os.environ.get(
-                "VULQUANTAFS_TRACEMALLOC_TRIGGER_MIB", str(TRACEMALLOC_TRIGGER_MIB)
-            )
-        )
-    except ValueError:
-        trigger = TRACEMALLOC_TRIGGER_MIB
+    trigger = _tracemalloc_trigger_mib()
     if trigger <= 0 or resident_mib < trigger:
         return
     _pressure_started = True

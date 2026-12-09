@@ -159,6 +159,30 @@ disappears.
 
 ### Fixed
 
+- The memory gate no longer turns one busy hour into a manual restart.
+  The December 8 test run uploaded 4,230 files in an hour, flattened
+  out at 2,022 MiB of a 2,048 MiB cap and stayed there for the
+  remaining fourteen: the gate closed at 90% of the cap and refused
+  47,795 further uploads until the operator stopped the server, because
+  nothing in the process gave memory back on its own. Three changes:
+  the first closure (and every half hour the gate stays closed) runs a
+  bounded relief pass -- one full collection plus one malloc trim --
+  and logs what it freed, so a gate whose memory is live objects says
+  so in the log instead of shutting up behind thousands of identical
+  warnings; the gate reopens with a line of its own once the reading
+  drops below the pressure line; and the closed warning repeats at
+  most once per five minutes with a refusal count, instead of one
+  warning per refused open.
+- The automatic tracemalloc trigger now rides under the memory gate.
+  The trigger sat at 2,048 MiB while the gate refuses past 90% of the
+  cap -- 1,843 MiB on this deployment -- so on every run where the gate
+  did its job the growth stopped below the trigger and the retention
+  that caused it was never attributed; this run flattened out four MiB
+  under the trigger. With a gate armed the trigger is the gate's
+  pressure line, so the sampler is already tracing when the gate
+  closes and every further growth lands in the log with its top
+  allocation sites. `VULQUANTAFS_TRACEMALLOC_TRIGGER_MIB` still
+  overrides.
 - A backend outage no longer takes the whole server down with it. A
   simulated five-minute Telegram downtime with a client streaming
   hundreds of files (one fresh SFTP connection per file, FileZilla
