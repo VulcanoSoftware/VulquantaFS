@@ -56,12 +56,12 @@ from vulquantafs.netproxy import (
 )
 
 __all__ = [
-    "SERVICES",
     "BackendNetwork",
     "ExtConfig",
     "MemoryConfig",
     "NetworkConfig",
     "REDACTED",
+    "SERVICES",
     "load_ext_config",
     "parse_ext_config",
     "peek_raw_config",
