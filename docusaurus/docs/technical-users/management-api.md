@@ -27,7 +27,7 @@ Tokens are issued by the login endpoint on the same server:
 
 Body: `{"username": "...", "password": "..."}`. Returns `{"token": "<jwt_token>"}`. The token carries the user's `readonly` flag and expires after `vulquantafs.jwt.life` seconds. `/login` itself requires no `Authorization` header. When no users are configured at all, an anonymous read-only token is returned without credentials.
 
-Read-only users may call read-only endpoints; write operations (such as `POST /api/cache/evict`, `POST /api/import` or replication retries) answer `403 Forbidden` for them.
+Read-only users may call read-only endpoints; write operations (such as `POST /api/cache/evict` or replication retries) answer `403 Forbidden` for them.
 
 ---
 
@@ -140,11 +140,24 @@ Returns a single task; `404` when unknown.
 #### `DELETE /api/tasks/{task_id}`
 Deletes a task record; `404` when unknown.
 
-#### `GET /api/message/{channel_id}/{message_id}`
-Looks up a Telegram message (used by the Mini App import flow); returns id, file size, caption and MIME type.
+---
 
-#### `POST /api/import`
-Imports a pre-existing Telegram message document into the virtual file system. Body: `directory`, `name`, `channel_id`, `message_id`. The message must already be in the primary Telegram channel of the file system that owns `directory`; otherwise the call answers `400` (forward the message to that channel first).
+### 4. Memory & Outage Simulation
+
+#### `GET /api/memory`
+Process RSS against the optional soft budget (`vulquantafs.memory.max_mb`, see the [configuration reference](./configuration.md)): current MiB, the configured maximum (`null` when none), whether the budget is exceeded, and whether new heavyweight work may start. The budget never kills the process; exceeding it only defers new heavyweight operations and logs.
+
+#### `GET /api/outage`
+Current **simulated** statuses for Telegram, Discord, GitHub and GitLab (each `operational`, `degraded`, `partial_outage`, `major_outage` or `maintenance`, with an optional message and estimated resolution). The payload carries `"simulated": true`. Simulations never affect the real connections to those services.
+
+#### `PUT /api/outage/{service}`
+Sets one service's simulated status. **Administrators only** (users with `admin: true` under `vulquantafs.users`; enforced server-side) and requires an `X-Requested-With: XMLHttpRequest` header — cross-origin changes are refused. Body: `{"status": "...", "message": "...", "eta": "2026-12-09T18:00:00Z"}` (`message` and `eta` optional). Unknown services answer `404`, unknown statuses `400`. Services are independent; setting one never touches another.
+
+#### `GET /api/outage/history`
+Recorded simulated-status changes (service, previous/new status, administrator, timestamp, message), newest first. Administrators only. State and history persist in the data directory across restarts.
+
+#### `GET /api/outage/page`
+The admin dashboard page (same-origin; your browser login is reused). Administrators only.
 
 ---
 
@@ -160,4 +173,4 @@ When `vulquantafs.users` is empty, any Basic credentials are accepted (as the re
 
 ### Transport security and CORS
 
-The server speaks plain HTTP: there is no TLS option in `config.yaml`. Basic credentials and bearer tokens travel unencrypted unless you put a TLS-terminating reverse proxy in front. The HTTP server also answers CORS requests from any origin (with credentials allowed), which is what lets the hosted Mini App talk to your server.
+The server speaks plain HTTP: there is no TLS option in `config.yaml`. Basic credentials and bearer tokens travel unencrypted unless you put a TLS-terminating reverse proxy in front. The HTTP server also answers CORS requests from any origin (with credentials allowed), which is what lets browser-based tools such as the hosted configuration generator's companion pages and the outage dashboard served by this API talk to your server.
