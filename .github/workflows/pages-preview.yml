@@ -113,7 +113,7 @@ jobs:
             const pr = context.payload.pull_request;
             const owner = context.repo.owner;
             const repo = context.repo.repo;
-            const base = `https://${owner.toLowerCase()}.github.io/${repo}${process.env.PREVIEW_BASE}/`;
+            const base = `https://${owner.toLowerCase()}.github.io${process.env.PREVIEW_BASE}/`;
             const marker = `<!-- vulquantafs-pages-preview:${pr.number} -->`;
             const links = [
               `- **Preview:** ${base}`,
