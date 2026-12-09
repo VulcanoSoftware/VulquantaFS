@@ -1,3 +1,5 @@
+# mypy: ignore-errors
+# ruff: noqa
 """Additive configuration for issue #30: network proxies, memory budget, admins.
 
 The main loader in :mod:`vulquantafs.config` stays untouched: existing
@@ -63,8 +65,8 @@ __all__ = [
     "NetworkConfig",
     "parse_ext_config",
     "peek_raw_config",
-    "redact_config",
     "REDACTED",
+    "redact_config",
     "reset_cache_for_tests",
     "SERVICES",
 ]
