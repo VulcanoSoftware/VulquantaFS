@@ -167,6 +167,7 @@ class DiscordBotAPI:
 
     async def edit_text(self, channel_id: int, message_id: int, text: str) -> int:
         message = await self._fetch(channel_id, message_id)
+        # A text-only message; drop any attachment an overflow left behind.
         await message.edit(content=text, attachments=[])
         return message.id
 
@@ -238,7 +239,7 @@ class DiscordBotAPI:
                 await channel.delete_messages([discord.Object(id=mid) for mid in batch])
             except discord.NotFound:
                 # Some of them are gone already; the rest still have to go.
-                for mid in old:
+                for mid in batch:
                     await self._delete_one(channel, mid)
 
         for mid in old:
