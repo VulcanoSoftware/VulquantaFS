@@ -15,12 +15,15 @@ is deliberately left out (it would need an outbound call at boot).
 from __future__ import annotations
 
 import json
+import logging
 import os
 import platform
 from typing import Optional
 
 from vulquantafs.config_ext import ExtConfig, redact_config
 from vulquantafs.memlimit import MemoryBudget
+
+logger = logging.getLogger(__name__)
 
 
 def _read_os_release_name() -> Optional[str]:
@@ -29,8 +32,8 @@ def _read_os_release_name() -> Optional[str]:
             for line in handle:
                 if line.startswith("NAME="):
                     return line.split("=", 1)[1].strip().strip('"') or None
-    except OSError:
-        pass
+    except OSError as ex:
+        logger.debug("/etc/os-release unreadable (%s); using platform info", ex)
     return None
 
 
@@ -40,16 +43,16 @@ def _read_cpu_model() -> Optional[str]:
             for line in handle:
                 if line.startswith("model name"):
                     return line.split(":", 1)[1].strip() or None
-    except OSError:
-        pass
+    except OSError as ex:
+        logger.debug("/proc/cpuinfo unreadable (%s); using platform.processor()", ex)
     return platform.processor() or None
 
 
 def _total_ram_bytes() -> Optional[int]:
     try:
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")  # type: ignore[attr-defined]
-    except (AttributeError, OSError, ValueError):
-        pass
+    except (AttributeError, OSError, ValueError) as ex:
+        logger.debug("sysconf memory total unavailable (%s); trying /proc/meminfo", ex)
     try:
         with open("/proc/meminfo", encoding="utf-8") as handle:
             for line in handle:
@@ -57,8 +60,8 @@ def _total_ram_bytes() -> Optional[int]:
                     parts = line.split()
                     if len(parts) >= 2:
                         return int(parts[1]) * 1024
-    except (OSError, ValueError):
-        pass
+    except (OSError, ValueError) as ex:
+        logger.debug("/proc/meminfo unreadable (%s); reporting unknown RAM total", ex)
     return None
 
 
