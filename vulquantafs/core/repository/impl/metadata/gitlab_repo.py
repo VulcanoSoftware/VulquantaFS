@@ -98,9 +98,8 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
 
     async def _ensure_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
-            connector = (
-                make_aiohttp_connector(self._proxy_url) if self._proxy_url else None
-            )
+            proxy_url = self._proxy_url
+            connector = make_aiohttp_connector(proxy_url) if proxy_url else None
             self._session = aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS),
                 headers=self._headers(),
