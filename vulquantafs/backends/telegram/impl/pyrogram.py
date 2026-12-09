@@ -77,6 +77,7 @@ class PyrogramAPI(ITDLibClient):
 
         for m in messages:
             if not m:
+                res.append(None)
                 continue
 
             message_resp = MessageResp(
