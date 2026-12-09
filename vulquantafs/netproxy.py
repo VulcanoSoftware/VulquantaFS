@@ -258,8 +258,8 @@ def github_client(token: str, proxy_url: Optional[str] = None):
         return Github(
             token, retry=GithubRetry(total=1), http_session=session  # type: ignore[call-arg]
         )
-    except TypeError:
-        pass
+    except TypeError as ex:
+        logger.debug("PyGithub http_session argument unsupported (%s); falling back", ex)
     client = Github(token, retry=GithubRetry(total=1))
     requester = getattr(client, "_Github__requester", None)
     candidates = ("_Requester__session", "__session", "_session", "session")
