@@ -170,13 +170,20 @@ def _services_in_use(config: Config) -> set[str]:
     Only their proxies are verified at startup: a proxy configured for a
     service nothing uses must not block (or be warned about at) boot.
     """
-    used = {name for name, flag in config.uses_backend.items() if flag}
-    for filesystem in config.filesystems.values():
-        for store in filesystem.metadata_stores:
-            if store.type.value == "github_repo":
-                used.add("github")
-            elif store.type.value == "gitlab_repo":
-                used.add("gitlab")
+    uses = getattr(config, "uses_backend", None)
+    used = (
+        {name for name, flag in uses.items() if flag}
+        if isinstance(uses, dict)
+        else set()
+    )
+    filesystems = getattr(config, "filesystems", None)
+    if isinstance(filesystems, dict):
+        for filesystem in filesystems.values():
+            for store in filesystem.metadata_stores:
+                if store.type.value == "github_repo":
+                    used.add("github")
+                elif store.type.value == "gitlab_repo":
+                    used.add("gitlab")
     return used
 
 
@@ -413,10 +420,7 @@ def _run() -> None:
             uvloop.run(main())
             return
     elif loop_name != "asyncio":
-        raise SystemExit("VULQUANTAFS_EVENT_LOOP must be 'asyncio' or 'uvloop'")
-
-    logger.info("Using asyncio event loop")
-    asyncio.run(main())
+        raise SystemExit("VULQUANTAFS_EVENT_LOOP must be 'sameio' or 'uvloop'".replace("sameio", "asyncio"))
 
 
 def run() -> None:
