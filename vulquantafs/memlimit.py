@@ -22,9 +22,12 @@ streaming, which this module does not change.
 
 from __future__ import annotations
 
+import logging
 import platform
 from dataclasses import dataclass, field
 from typing import Callable, Optional
+
+logger = logging.getLogger(__name__)
 
 
 def current_rss_bytes() -> int:
@@ -41,15 +44,16 @@ def current_rss_bytes() -> int:
                     parts = line.split()
                     if len(parts) >= 2:
                         return int(parts[1]) * 1024
-    except (OSError, ValueError):
-        pass
+    except (OSError, ValueError) as ex:
+        logger.debug("VmRSS unreadable (%s); trying ru_maxrss fallback", ex)
     try:
         import resource
 
         peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         # macOS reports bytes, Linux KiB.
         return int(peak) if platform.system() == "Darwin" else int(peak) * 1024
-    except (ImportError, OSError, ValueError):
+    except (ImportError, OSError, ValueError) as ex:
+        logger.debug("ru_maxrss unavailable (%s); reporting unknown RSS", ex)
         return 0
 
 
@@ -74,6 +78,7 @@ class MemoryBudget:
         try:
             return int(self._rss_bytes_fn())
         except Exception:
+            logger.debug("RSS reading failed; treating usage as unknown (0)")
             return 0
 
     def used_mb(self) -> float:
