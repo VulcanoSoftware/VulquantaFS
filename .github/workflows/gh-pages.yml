@@ -3,7 +3,14 @@ name: Deploy site to GitHub Pages
 # One Pages site per repository: the Next.js web frontend at the site root and
 # the Docusaurus documentation under /docs/, both served beneath the
 # repository's own name (e.g. /VulquantaFS/ and /VulquantaFS/docs/) and
-# assembled into a single artifact below.
+# assembled into a single tree below.
+#
+# Publishing pushes that tree to the gh-pages branch (preserving the
+# pr-preview/<pr>/ directories owned by pages-preview.yml), so the
+# repository's Pages source must be "Deploy from a branch" (gh-pages,
+# root folder). Production content is identical to the previous
+# artifact-based deployment; only the publishing mechanism changed so
+# that per-PR previews can share the same site.
 
 on:
   push:
@@ -11,16 +18,14 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
-  pages: write
-  id-token: write
+  contents: write
 
 concurrency:
   group: "pages"
   cancel-in-progress: false
 
 jobs:
-  build:
+  build-and-publish:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -34,11 +39,6 @@ jobs:
           cache-dependency-path: |
             ./vulquantafs-gh-pages/package-lock.json
             ./docusaurus/package-lock.json
-
-      - name: Setup Pages
-        uses: actions/configure-pages@v6
-        with:
-          static_site_generator: next
 
       - name: Restore cache
         uses: actions/cache@v5
@@ -73,24 +73,36 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
 
-      - name: Assemble the Pages artifact
+      - name: Assemble the site
         run: |
           mkdir -p site
           cp -r vulquantafs-gh-pages/out/. site/
           cp -r docusaurus/build/. site/docs/
 
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v4
-        with:
-          path: ./site
-
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    needs: build
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v5
+      - name: Publish site to the gh-pages branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch origin gh-pages || true
+          if git rev-parse --verify origin/gh-pages >/dev/null 2>&1; then
+            git worktree add public origin/gh-pages
+          else
+            mkdir public
+            git -C public init -b gh-pages
+            git -C public remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          fi
+          # Replace production content, preserving per-PR previews.
+          find public -mindepth 1 -maxdepth 1 ! -name pr-preview ! -name .git -exec rm -rf {} +
+          cp -a site/. public/
+          cd public
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Site unchanged."
+          else
+            git commit -m "Deploy site (${GITHUB_SHA})"
+            git pull --rebase origin gh-pages || true
+            git push origin HEAD:gh-pages
+          fi
