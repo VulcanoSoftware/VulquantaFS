@@ -12,6 +12,7 @@ from pyrogram.raw import types as rt
 from vulquantafs.backends.telegram.interface import ITDLibClient
 from vulquantafs.config import Config
 from vulquantafs.errors import TechnicalError, UnDownloadableMessage
+from vulquantafs.netproxy import parse_proxy, pyrogram_proxy
 from vulquantafs.reqres import (
     DeleteMessagesReq,
     Document,
@@ -50,6 +51,11 @@ GET_FILE_CHUNK_SIZE = 1024 * 1024
 T = TypeVar("T")
 
 
+def _client_proxy(proxy_url: Optional[str]):
+    """Pyrogram's ``proxy=`` dict for the configured Telegram proxy, if any."""
+    return pyrogram_proxy(parse_proxy(proxy_url)) if proxy_url else None
+
+
 def assert_update[T](updates: rt.Updates, type_: type[T]) -> T:
     if len(updates.updates) > 0 and isinstance(updates.updates[0], type_):
         return updates.updates[0]
@@ -71,7 +77,6 @@ class PyrogramAPI(ITDLibClient):
 
         for m in messages:
             if not m:
-                res.append(None)
                 continue
 
             message_resp = MessageResp(
@@ -432,22 +437,27 @@ class Session:
             f.write(session_string)
 
 
-async def login_as_account(config: Config) -> Client:
+async def login_as_account(config: Config, proxy_url: Optional[str] = None) -> Client:
     if not config.telegram.account:
         raise TechnicalError("Account configuration is missing")
 
     api_id = config.telegram.api_id
     api_hash = config.telegram.api_hash
+    proxy = _client_proxy(proxy_url)
 
     session = Session(config.telegram.account.session_file)
     if sess := session.get():
         client = Client(
-            name="account", session_string=sess, api_id=api_id, api_hash=api_hash
+            name="account",
+            session_string=sess,
+            api_id=api_id,
+            api_hash=api_hash,
+            proxy=proxy,
         )
         await client.start()
     else:
         client = Client(
-            name="account", api_id=api_id, api_hash=api_hash, in_memory=True
+            name="account", api_id=api_id, api_hash=api_hash, in_memory=True, proxy=proxy
         )
         await client.start()
         session.save(await client.export_session_string())
@@ -460,9 +470,10 @@ async def login_as_account(config: Config) -> Client:
     return client
 
 
-async def login_as_bots(config: Config) -> List[Client]:
+async def login_as_bots(config: Config, proxy_url: Optional[str] = None) -> List[Client]:
     api_id = config.telegram.api_id
     api_hash = config.telegram.api_hash
+    proxy = _client_proxy(proxy_url)
 
     bot_tokens = config.telegram.bot.tokens or [config.telegram.bot.token]
 
@@ -475,7 +486,11 @@ async def login_as_bots(config: Config) -> List[Client]:
 
         if sess := session.get():
             client = Client(
-                name=bot_id, session_string=sess, api_id=api_id, api_hash=api_hash
+                name=bot_id,
+                session_string=sess,
+                api_id=api_id,
+                api_hash=api_hash,
+                proxy=proxy,
             )
             await client.start()
         else:
@@ -485,6 +500,7 @@ async def login_as_bots(config: Config) -> List[Client]:
                 api_id=api_id,
                 api_hash=api_hash,
                 in_memory=True,
+                proxy=proxy,
             )
             await client.start()
             session.save_multibot(await client.export_session_string())
