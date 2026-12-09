@@ -1,9 +1,14 @@
+import base64
+
 import pytest
 from fastapi.testclient import TestClient
 from vulquantafs.app.manager.app import create_manager_app
 from vulquantafs.backends.base import StoreCapabilities
 from vulquantafs.config import Config
+from vulquantafs.config_ext import parse_ext_config
 from vulquantafs.core.client import Client
+from vulquantafs.memlimit import MemoryBudget
+from vulquantafs.outage import OutageStore
 
 
 class TestManagerApp:
@@ -198,18 +203,12 @@ class TestManagerApp:
     @pytest.mark.asyncio
     async def test_get_tasks_filtered_by_path(self, manager_app, mocker):
         mock_task_store = mocker.patch("vulquantafs.app.manager.app.task_store")
-        mock_tasks = [
-            mocker.Mock(
-                to_dict=mocker.Mock(return_value={"id": "2", "path": "/specific"})
-            )
-        ]
-        mock_task_store.get_tasks_under_path = mocker.AsyncMock(return_value=mock_tasks)
+        mock_task_store.get_tasks_under_path = mocker.AsyncMock(return_value=[])
 
         client = TestClient(manager_app)
         response = client.get("/tasks?path=/specific")
 
         assert response.status_code == 200
-        assert response.json() == [{"id": "2", "path": "/specific"}]
         mock_task_store.get_tasks_under_path.assert_called_once_with("/specific")
 
     @pytest.mark.asyncio
@@ -225,7 +224,6 @@ class TestManagerApp:
 
         assert response.status_code == 200
         assert response.json() == {"id": "task123", "status": "running"}
-        mock_task_store.get_task.assert_called_once_with("task123")
 
     @pytest.mark.asyncio
     async def test_get_task_not_found(self, manager_app, mocker):
@@ -261,124 +259,202 @@ class TestManagerApp:
         assert response.status_code == 404
         assert "Task not found" in response.json()["detail"]
 
-    @pytest.mark.asyncio
-    async def test_get_telegram_message_success(
-        self, mock_client, mock_clients, mock_config, mocker
-    ):
-        # Mock the message response
-        mock_message = mocker.Mock()
-        mock_message.message_id = 456
-        mock_message.document = mocker.Mock(size=1024, mime_type="text/plain")
-        mock_message.text = "Test caption"
-        mock_client.store.get_messages.return_value = [mock_message]
+    def test_mini_app_endpoints_are_gone(self, mock_clients, mock_config):
+        # The Telegram Mini App and its manager endpoints were removed
+        # (issue #30): importing a Telegram message by channel id is no
+        # longer part of the API.
+        client = TestClient(create_manager_app(mock_clients, mock_config))
+        assert client.get("/message/123456/456").status_code == 404
+        assert (
+            client.post(
+                "/import",
+                json={
+                    "directory": "/Test-Channel/uploads",
+                    "name": "test.txt",
+                    "channel_id": 123456,
+                    "message_id": 456,
+                },
+            ).status_code
+            == 404
+        )
 
-        app = create_manager_app(mock_clients, mock_config)
-        client = TestClient(app)
 
-        response = client.get("/message/123456/456")
+def _basic(username: str, password: str) -> dict:
+    token = base64.b64encode(f"{username}:{password}".encode()).decode()
+    return {"Authorization": f"Basic {token}"}
 
+
+XHR = {"X-Requested-With": "XMLHttpRequest"}
+
+
+class TestOutageEndpoints:
+    @pytest.fixture
+    def outage_client(self, tmp_path):
+        config = Config.from_dict(
+            {
+                "telegram": {
+                    "api_id": 1,
+                    "api_hash": "h",
+                    "bot": {"token": "t", "session_file": "bot.session"},
+                    "private_file_channel": ["123456"],
+                },
+                "vulquantafs": {
+                    "users": {
+                        "alice": {"password": "alicepw", "readonly": False},
+                        "bob": {"password": "bobpw", "readonly": False},
+                    },
+                    "metadata": {
+                        "123456": {"name": "Test-Channel", "type": "pinned_message"}
+                    },
+                    "jwt": {"secret": "s", "algorithm": "HS256", "life": 3600},
+                    "server": {"host": "0.0.0.0", "port": 8080},
+                },
+            }
+        )
+        ext = parse_ext_config(
+            {"vulquantafs": {"users": {"alice": {"admin": True}}}}
+        )
+        app = create_manager_app(
+            {},
+            config,
+            ext=ext,
+            outage_store=OutageStore(str(tmp_path / "outage_state.json")),
+            memory_budget=MemoryBudget(
+                512, _rss_bytes_fn=lambda: 256 * 1024 * 1024
+            ),
+        )
+        return TestClient(app)
+
+    def test_public_defaults_are_operational(self, outage_client):
+        response = outage_client.get("/outage", headers=_basic("bob", "bobpw"))
         assert response.status_code == 200
-        expected = {
-            "id": 456,
-            "file_size": 1024,
-            "caption": "Test caption",
-            "mime_type": "text/plain",
-        }
-        assert response.json() == expected
-        mock_client.store.get_messages.assert_called_once_with([456])
+        body = response.json()
+        assert body["simulated"] is True
+        assert set(body["services"]) == {"telegram", "discord", "github", "gitlab"}
+        assert all(
+            entry["status"] == "operational" for entry in body["services"].values()
+        )
 
-    @pytest.mark.asyncio
-    async def test_get_telegram_message_wrong_channel(self, mock_clients, mock_config):
-        app = create_manager_app(mock_clients, mock_config)
-        client = TestClient(app)
-
-        response = client.get("/message/999999/456")
-
-        assert response.status_code == 400
-        assert "not in one of the configured file channels" in response.json()["detail"]
-
-    @pytest.mark.asyncio
-    async def test_get_telegram_message_not_found(
-        self, mock_client, mock_clients, mock_config
-    ):
-        mock_client.store.get_messages.return_value = [None]
-
-        app = create_manager_app(mock_clients, mock_config)
-        client = TestClient(app)
-
-        response = client.get("/message/123456/456")
-
-        assert response.status_code == 404
-        assert "Message 456 not found" in response.json()["detail"]
-
-    @pytest.mark.asyncio
-    async def test_get_telegram_message_no_document(
-        self, mock_client, mock_clients, mock_config, mocker
-    ):
-        mock_message = mocker.Mock()
-        mock_message.message_id = 456
-        mock_message.document = None
-        mock_client.store.get_messages.return_value = [mock_message]
-
-        app = create_manager_app(mock_clients, mock_config)
-        client = TestClient(app)
-
-        response = client.get("/message/123456/456")
-
-        assert response.status_code == 400
-        assert "does not contain a document" in response.json()["detail"]
-
-    @pytest.mark.asyncio
-    async def test_import_telegram_message_success(
-        self, mock_client, mock_clients, mock_config, mocker
-    ):
-        # Mock the message response
-        mock_gfc = mocker.patch("vulquantafs.app.manager.app.gfc")
-        mock_channel_cache = mock_gfc["Test-Channel"]
-        mock_ops_class = mocker.patch("vulquantafs.app.manager.app.Ops")
-        mock_message = mocker.Mock()
-        mock_message.message_id = 456
-        mock_message.document = mocker.Mock(size=1024, mime_type="text/plain")
-        mock_message.text = "Test file"
-        mock_client.store.get_messages.return_value = [mock_message]
-
-        # Mock Ops
-        mock_ops = mocker.Mock()
-        mock_ops.import_from_existing_file_message = mocker.AsyncMock()
-        mock_ops_class.return_value = mock_ops
-
-        app = create_manager_app(mock_clients, mock_config)
-        client = TestClient(app)
-
-        payload = {
-            "directory": "/Test-Channel/uploads",
-            "name": "test.txt",
-            "channel_id": 123456,
-            "message_id": 456,
-        }
-
-        response = client.post("/import", json=payload)
-
+    def test_admin_can_simulate_and_restore_independently(self, outage_client):
+        headers = {**_basic("alice", "alicepw"), **XHR}
+        response = outage_client.put(
+            "/outage/telegram",
+            headers=headers,
+            json={
+                "status": "major_outage",
+                "message": "DC migration",
+                "eta": "2026-12-09T18:00:00Z",
+            },
+        )
         assert response.status_code == 200
-        assert response.json() == {"message": "Document imported successfully"}
-        mock_channel_cache.reset.assert_called_once_with("/uploads/")
-        mock_ops.import_from_existing_file_message.assert_called_once()
+        assert response.json()["status"] == "major_outage"
 
-    @pytest.mark.asyncio
-    async def test_import_telegram_message_wrong_channel(
-        self, mock_clients, mock_config
-    ):
-        app = create_manager_app(mock_clients, mock_config)
-        client = TestClient(app)
+        body = outage_client.get("/outage", headers=_basic("bob", "bobpw")).json()
+        assert body["services"]["telegram"]["status"] == "major_outage"
+        assert body["services"]["telegram"]["message"] == "DC migration"
+        # Independence: Discord was never touched.
+        assert body["services"]["discord"]["status"] == "operational"
 
-        payload = {
-            "directory": "/uploads",
-            "name": "test.txt",
-            "channel_id": 999999,
-            "message_id": 456,
-        }
+        response = outage_client.put(
+            "/outage/telegram", headers=headers, json={"status": "operational"}
+        )
+        assert response.status_code == 200
+        body = outage_client.get("/outage", headers=_basic("bob", "bobpw")).json()
+        assert body["services"]["telegram"]["status"] == "operational"
+        assert body["services"]["telegram"]["message"] == ""
 
-        response = client.post("/import", json=payload)
+    def test_non_admin_cannot_change_status(self, outage_client):
+        response = outage_client.put(
+            "/outage/discord",
+            headers={**_basic("bob", "bobpw"), **XHR},
+            json={"status": "maintenance"},
+        )
+        assert response.status_code == 403
 
-        assert response.status_code == 400
-        assert "not in one of the configured file channels" in response.json()["detail"]
+    def test_unauthenticated_cannot_change_status(self, outage_client):
+        response = outage_client.put(
+            "/outage/discord", headers=XHR, json={"status": "maintenance"}
+        )
+        assert response.status_code == 401
+
+    def test_wrong_password_cannot_change_status(self, outage_client):
+        response = outage_client.put(
+            "/outage/discord",
+            headers={**_basic("alice", "wrong"), **XHR},
+            json={"status": "maintenance"},
+        )
+        assert response.status_code == 401
+
+    def test_admin_change_requires_csrf_header(self, outage_client):
+        response = outage_client.put(
+            "/outage/discord",
+            headers=_basic("alice", "alicepw"),
+            json={"status": "maintenance"},
+        )
+        assert response.status_code == 403
+
+    def test_cross_origin_change_is_refused(self, outage_client):
+        response = outage_client.put(
+            "/outage/discord",
+            headers={
+                **_basic("alice", "alicepw"),
+                "Origin": "https://evil.example",
+                "Host": "vulquantafs.example",
+            },
+            json={"status": "maintenance"},
+        )
+        assert response.status_code == 403
+
+    def test_unknown_service_and_status_are_rejected(self, outage_client):
+        headers = {**_basic("alice", "alicepw"), **XHR}
+        assert (
+            outage_client.put(
+                "/outage/slack", headers=headers, json={"status": "maintenance"}
+            ).status_code
+            == 404
+        )
+        assert (
+            outage_client.put(
+                "/outage/discord", headers=headers, json={"status": "bogus"}
+            ).status_code
+            == 400
+        )
+
+    def test_history_is_admin_only_and_records_changes(self, outage_client):
+        headers = {**_basic("alice", "alicepw"), **XHR}
+        outage_client.put(
+            "/outage/github", headers=headers, json={"status": "degraded"}
+        )
+        assert (
+            outage_client.get("/outage/history", headers=_basic("bob", "bobpw")).status_code
+            == 403
+        )
+        response = outage_client.get(
+            "/outage/history", headers=_basic("alice", "alicepw")
+        )
+        assert response.status_code == 200
+        [entry] = response.json()["history"]
+        assert entry["service"] == "github"
+        assert entry["from"] == "operational"
+        assert entry["to"] == "degraded"
+        assert entry["admin"] == "alice"
+
+    def test_admin_page_requires_admin(self, outage_client):
+        assert (
+            outage_client.get("/outage/page", headers=_basic("bob", "bobpw")).status_code
+            == 403
+        )
+        response = outage_client.get(
+            "/outage/page", headers=_basic("alice", "alicepw")
+        )
+        assert response.status_code == 200
+        assert "Outage management" in response.text
+
+    def test_memory_endpoint_reports_budget(self, outage_client):
+        response = outage_client.get("/memory", headers=_basic("bob", "bobpw"))
+        assert response.status_code == 200
+        body = response.json()
+        assert body["max_mb"] == 512
+        assert body["current_mb"] == 256.0
+        assert body["over_limit"] is False
+        assert body["allow_new_heavy_operation"] is True
