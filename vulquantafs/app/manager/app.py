@@ -1,14 +1,15 @@
 import asyncio
+import base64
+import hmac
 import logging
-import os
 from typing import List, Optional
+from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException, Query
-from pydantic import BaseModel
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse
 
-from vulquantafs.app.fs_cache import gfc
-from vulquantafs.app.utils import split_global_path
-from vulquantafs.config import Config
+from vulquantafs.config import Config, expand_path
+from vulquantafs.config_ext import ExtConfig, load_ext_config, parse_ext_config
 from vulquantafs.core import Clients
 from vulquantafs.core.backfill import (
     backfill_mirrors,
@@ -16,9 +17,9 @@ from vulquantafs.core.backfill import (
     create_backfill_task,
 )
 from vulquantafs.core.local_cache import LocalCache
-from vulquantafs.core.ops import Ops
 from vulquantafs.core.replication import ReplicationQueue
-from vulquantafs.reqres import MessageRespWithDocument
+from vulquantafs.memlimit import MemoryBudget
+from vulquantafs.outage import SERVICES, STATUSES, OutageStore, render_admin_page
 from vulquantafs.tasks import task_store
 
 logger = logging.getLogger(__name__)
@@ -29,17 +30,106 @@ def create_manager_app(
     config: Config,
     replication: Optional[ReplicationQueue] = None,
     cache: Optional[LocalCache] = None,
+    ext: Optional[ExtConfig] = None,
+    outage_store: Optional[OutageStore] = None,
+    memory_budget: Optional[MemoryBudget] = None,
 ) -> FastAPI:
-    ops = {name: Ops(client) for name, client in clients.items()}
+    # The additive issue-#30 configuration (proxies/memory/admins). main()
+    # loads (and validates) it before first use, so this is normally the
+    # cached parse; the quiet fallback only serves direct API consumers
+    # (tests) and fails closed for administration: no admins, no writes.
+    if ext is None:
+        try:
+            ext = load_ext_config()
+        except Exception as ex:
+            logger.warning(
+                "Outage administration disabled: invalid network/memory/user-admin "
+                "configuration (%s)",
+                ex,
+            )
+            ext = parse_ext_config({})
+    outage = (
+        outage_store
+        if outage_store is not None
+        else OutageStore(expand_path("outage_state.json"))
+    )
+    budget = (
+        memory_budget
+        if memory_budget is not None
+        else MemoryBudget(ext.memory.max_mb)
+    )
 
-    def get_name_by_channel_id(channel_id: int) -> Optional[str]:
-        """File system whose primary is the Telegram channel ``channel_id``.
+    def current_username(request: Request) -> str:
+        """The authenticated user, verified against this app's own config.
 
-        The mini app imports messages by Telegram channel id, so this
-        lookup stays keyed by channel rather than by store name.
+        The outer app's auth middleware already authenticated the request
+        (Basic or Bearer); this re-derives the username from the header so
+        the outage endpoints can authorize administrators server-side --
+        hiding buttons in a frontend would not be authorization. The
+        injected ``config`` (not the auth modules' import-time global) is
+        authoritative here.
         """
-        fs = config.filesystem_for_channel("telegram", str(channel_id))
-        return fs.name if fs else None
+        auth = request.headers.get("authorization") or ""
+        users = config.vulquantafs.users
+        try:
+            if auth.startswith("Basic "):
+                if not users:
+                    return "anonymous"
+                decoded = base64.b64decode(auth[6:]).decode("utf-8", "replace")
+                username, _, password = decoded.partition(":")
+                entry = users.get(username)
+                if entry is not None and hmac.compare_digest(entry.password, password):
+                    return username
+                raise HTTPException(status_code=401, detail="invalid credentials")
+            if auth.startswith("Bearer "):
+                import jwt
+
+                payload = jwt.decode(
+                    auth[7:],
+                    key=config.vulquantafs.jwt.secret,
+                    algorithms=[config.vulquantafs.jwt.algorithm],
+                )
+                username = payload.get("username")
+                if not isinstance(username, str) or not username:
+                    raise HTTPException(status_code=401, detail="invalid token")
+                return username
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(status_code=401, detail="authentication failed")
+        raise HTTPException(status_code=401, detail="authentication required")
+
+    def require_admin(request: Request) -> str:
+        username = current_username(request)
+        if not ext.is_admin(username):
+            raise HTTPException(
+                status_code=403, detail="administrator permission required"
+            )
+        return username
+
+    def check_csrf(request: Request) -> None:
+        """Refuse cross-site forgeries of outage changes.
+
+        The dashboard's ``fetch`` always sends ``X-Requested-With`` (a
+        custom header a cross-site form cannot set). A cross-origin
+        ``Origin`` is refused outright; anything else without the header
+        is refused too, so the only way in is the same-origin page (or a
+        deliberate API client setting the header with admin credentials).
+        """
+        if request.headers.get("x-requested-with") == "XMLHttpRequest":
+            return
+        origin = request.headers.get("origin") or ""
+        host = request.headers.get("host") or ""
+        origin_host = urlparse(origin).netloc if origin else ""
+        if origin_host and host and origin_host != host:
+            raise HTTPException(
+                status_code=403, detail="cross-origin outage change refused"
+            )
+        raise HTTPException(
+            status_code=403,
+            detail="outage changes require the X-Requested-With header "
+            "(use the /outage page)",
+        )
 
     app = FastAPI()
 
@@ -230,74 +320,72 @@ def create_manager_app(
         asyncio.get_running_loop().create_task(run())
         return {"task_id": task_id}
 
-    async def get_message(channel_id: int, message_id: int) -> MessageRespWithDocument:
-        if (client_name := get_name_by_channel_id(channel_id)) is None:
+    @app.get("/memory")
+    async def get_memory():
+        """Process RSS against the soft memory budget (issue #30)."""
+        return budget.status_dict()
+
+    @app.get("/outage")
+    async def get_outage_status():
+        """Current simulated service statuses (public to signed-in users).
+
+        Simulated only -- see the ``simulated`` flag in the payload. These
+        never reflect (or affect) real service connectivity.
+        """
+        return outage.get_public()
+
+    @app.get("/outage/history")
+    async def get_outage_history(
+        request: Request, limit: int = Query(100, ge=1, le=1000)
+    ):
+        """Recorded simulated-status changes; administrators only."""
+        require_admin(request)
+        return {"history": outage.history(limit)}
+
+    @app.put("/outage/{service}")
+    async def set_outage_status(service: str, request: Request):
+        """Simulate a status for one service; administrators only.
+
+        Requires admin permission (server-side) and the dashboard's
+        ``X-Requested-With`` header (CSRF protection). Simulated only:
+        the real backends are never touched.
+        """
+        admin = require_admin(request)
+        check_csrf(request)
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(status_code=400, detail="JSON body required")
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="JSON object required")
+        status = body.get("status")
+        if status not in STATUSES:
             raise HTTPException(
                 status_code=400,
-                detail="The message is not in one of the configured file channels. "
-                "Please forward the message to the file channel of your importing location first.",
+                detail=f"status must be one of {', '.join(STATUSES)}",
             )
-
-        client = clients[client_name]
-
-        message = (await client.store.get_messages([message_id]))[0]
-
-        if not message:
+        message = body.get("message") or ""
+        if not isinstance(message, str):
+            raise HTTPException(status_code=400, detail="message must be a string")
+        eta = body.get("eta")
+        if eta is not None and not isinstance(eta, str):
             raise HTTPException(
-                status_code=404,
-                detail=f"Message {message_id} not found in the file channel.",
+                status_code=400, detail="eta must be an ISO-8601 string or null"
             )
-
-        if not message.document:
+        try:
+            updated = outage.set_status(
+                service, status, admin, message=message[:500], eta=eta
+            )
+        except ValueError as ex:
             raise HTTPException(
-                status_code=400, detail="The message does not contain a document."
+                status_code=404 if service not in SERVICES else 400, detail=str(ex)
             )
+        return updated.to_dict()
 
-        return MessageRespWithDocument(
-            message_id=message.message_id,
-            document=message.document,
-            text=message.text,
-        )
-
-    @app.get("/message/{channel_id}/{message_id}")
-    async def get_telegram_message(channel_id: int, message_id: int):
-        message = await get_message(channel_id, message_id)
-
-        # Return message info regardless of whether it has a document
-        return {
-            "id": message.message_id,
-            "file_size": message.document.size,
-            "caption": message.text or "",
-            "mime_type": message.document.mime_type,
-        }
-
-    class ImportTelegramMessageData(BaseModel):
-        directory: str
-        name: str
-        channel_id: int
-        message_id: int
-
-    @app.post("/import")
-    async def import_telegram_message(body: ImportTelegramMessageData):
-        message = await get_message(body.channel_id, body.message_id)
-        if not body.directory.endswith("/"):
-            directory = body.directory + "/"
-        else:
-            directory = body.directory
-        client_name, sub_path = split_global_path(directory)
-
-        if client_name != get_name_by_channel_id(body.channel_id):
-            raise HTTPException(
-                status_code=400,
-                detail=f"The file is not in the channel managing the current folder {client_name}",
-            )
-
-        gfc[client_name].reset(f"/{sub_path}")
-
-        await ops[client_name].import_from_existing_file_message(
-            message, os.path.join(f"/{sub_path}", body.name)
-        )
-
-        return {"message": "Document imported successfully"}
+    @app.get("/outage/page", response_class=HTMLResponse)
+    async def get_outage_page(request: Request):
+        """The admin dashboard (same-origin; browser login is reused)."""
+        require_admin(request)
+        return HTMLResponse(render_admin_page())
 
     return app
