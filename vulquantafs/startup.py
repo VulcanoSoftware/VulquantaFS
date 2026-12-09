@@ -112,13 +112,15 @@ def _used_services(config, ext: ExtConfig) -> list[str]:
     uses = getattr(config, "uses_backend", None)
     if isinstance(uses, dict):
         used.update(name for name, flag in uses.items() if flag)
-    for filesystem in getattr(config, "filesystems", {}).values():
-        for store in getattr(filesystem, "metadata_stores", []):
-            kind = getattr(getattr(store, "type", None), "value", None)
-            if kind == "github_repo":
-                used.add("github")
-            elif kind == "gitlab_repo":
-                used.add("gitlab")
+    filesystems = getattr(config, "filesystems", None)
+    if isinstance(filesystems, dict):
+        for filesystem in filesystems.values():
+            for store in getattr(filesystem, "metadata_stores", []):
+                kind = getattr(getattr(store, "type", None), "value", None)
+                if kind == "github_repo":
+                    used.add("github")
+                elif kind == "gitlab_repo":
+                    used.add("gitlab")
     return sorted(used)
 
 
@@ -142,8 +144,10 @@ def format_banner(config, ext: ExtConfig, raw: Optional[dict] = None) -> str:
     version = vulquantafs_version()
     commit = git_commit()
     used = _used_services(config, ext)
-    filesystems = sorted(getattr(config, "filesystems", {}))
-    store_count = len(getattr(config, "stores", {}))
+    filesystems_map = getattr(config, "filesystems", None)
+    filesystems = sorted(filesystems_map) if isinstance(filesystems_map, dict) else []
+    stores_map = getattr(config, "stores", None)
+    store_count = len(stores_map) if isinstance(stores_map, dict) else 0
     budget = MemoryBudget(ext.memory.max_mb)
 
     lines = [
