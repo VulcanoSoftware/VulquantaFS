@@ -5,6 +5,7 @@ import logging
 from typing import List, Optional
 
 from vulquantafs.config import Config, StoreConfig
+from vulquantafs.config_ext import load_ext_config
 
 from .client import DiscordBotAPI, login_as_bot
 from .store import DiscordStore
@@ -22,8 +23,12 @@ async def login(config: Config) -> List[DiscordBotAPI]:
     already made it in, like the sequential login did."""
     if config.discord is None:
         raise ValueError("configuration block 'backends.discord' is missing")
+    # Per-service outbound proxy (issue #30): when configured, every
+    # Discord008 connection -- gateway, REST and CDN downloads -- goes
+    # through it and never falls back to a direct connection.
+    proxy_url = load_ext_config().network.for_service("discord").proxy
     results = await asyncio.gather(
-        *(login_as_bot(token) for token in config.discord.bot_tokens),
+        *(login_as_bot(token, proxy_url=proxy_url) for token in config.discord.bot_tokens),
         return_exceptions=True,
     )
     bots: List[DiscordBotAPI] = []
@@ -33,7 +38,13 @@ async def login(config: Config) -> List[DiscordBotAPI]:
             failure = failure or result
             continue
         client = result
-        bots.append(DiscordBotAPI(client, name=client.user.name if client.user else ""))
+        bots.append(
+            DiscordBotAPI(
+                client,
+                name=client.user.name if client.user else "",
+                proxy_url=proxy_url,
+            )
+        )
     if failure is not None:
         for bot in bots:
             await bot.close()
