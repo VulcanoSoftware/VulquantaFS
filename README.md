@@ -7,6 +7,8 @@
 [![Tests](https://img.shields.io/github/actions/workflow/status/VulcanoSoftware/VulquantaFS/test.yml?branch=master&style=for-the-badge&label=tests)](https://github.com/VulcanoSoftware/VulquantaFS/actions/workflows/test.yml)
 [![Docker build](https://img.shields.io/github/actions/workflow/status/VulcanoSoftware/VulquantaFS/docker-publish.yml?branch=master&style=for-the-badge&label=docker%20build)](https://github.com/VulcanoSoftware/VulquantaFS/actions/workflows/docker-publish.yml)
 [![Docker](https://img.shields.io/badge/docker-%230db7ed.svg?style=for-the-badge&logo=docker&logoColor=white)](https://hub.docker.com/r/vulcanosoftware/vulquantafs)
+[![Telegram Support](https://img.shields.io/badge/Telegram-Support-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/VulquantaFS)
+[![Discord Support](https://img.shields.io/badge/Discord-Support-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/4ZQWkffjWt)
 
 </div>
 <!-- badges-end -->
