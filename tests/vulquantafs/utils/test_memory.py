@@ -275,6 +275,20 @@ class TestMemoryGate:
             record for record in caplog.records if "Memory gate closed" in record.msg
         ]
 
+    def test_the_first_refusal_of_a_fresh_gate_warns_on_a_young_process(
+        self, caplog, monkeypatch
+    ):
+        monkeypatch.setattr(memory.time, "monotonic", lambda: 10.0)
+        monkeypatch.setattr(memory, "_cgroup_memory_limit_mib", lambda: 1000.0)
+        monkeypatch.setattr(memory, "_resident_mib", lambda: 950.0)
+
+        gate = memory.MemoryGate()
+
+        assert gate.admit() is False
+        assert [
+            record for record in caplog.records if "Memory gate closed" in record.msg
+        ]
+
     def test_a_resident_reading_below_the_pressure_line_is_admitted(self, monkeypatch):
         monkeypatch.setattr(memory, "_cgroup_memory_limit_mib", lambda: 1000.0)
         monkeypatch.setattr(memory, "_resident_mib", lambda: 500.0)

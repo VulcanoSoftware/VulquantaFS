@@ -216,7 +216,7 @@ class MemoryGate:
         self._cap_mib = float(max_mb) if max_mb else _cgroup_memory_limit_mib()
         self._closed_since: Optional[float] = None
         self._last_relief = 0.0
-        self._last_warning = 0.0
+        self._last_warning = -GATE_WARNING_INTERVAL_SECONDS
         self._suppressed_warnings = 0
 
     @property
