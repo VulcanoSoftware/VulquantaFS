@@ -34,7 +34,7 @@ export default function Home() {
                       strokeLinecap="round"
                       strokeLinejoin="round"
                       strokeWidth={2}
-                      d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"
+                      d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573-1.066c-1.101-.29-1.933.66-1.865 1.756a2.724 2.724 0 00-2.064 2.064c-.22 1.09.66 2.064 1.756 1.865a2.724 2.724 0 002.064 2.064c1.09.22 2.064-.66 1.865-1.756a2.724 2.724 0 002.064-2.064c.29-1.101-.66-1.933-1.756-1.865a2.724 2.724 0 00-2.064-2.064z"
                     />
                     <path
                       strokeLinecap="round"
@@ -54,7 +54,7 @@ export default function Home() {
             </div>
           </Link>
 
-          <Link href="/telegram-mini-app" className="group">
+          <Link href="/outage" className="group">
             <div className="bg-slate-800 rounded-xl p-8 shadow-lg hover:shadow-xl transition-all duration-300 border border-slate-700 group-hover:border-green-600">
               <div className="flex items-center mb-4">
                 <div className="w-12 h-12 bg-green-500 rounded-lg flex items-center justify-center mr-4">
@@ -64,20 +64,20 @@ export default function Home() {
                     stroke="currentColor"
                     viewBox="0 0 24 24"
                   >
-                    <path
+                    <polyline
+                      points="22 12 18 12 15 21 9 3 6 12 2 12"
                       strokeLinecap="round"
                       strokeLinejoin="round"
                       strokeWidth={2}
-                      d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
                     />
                   </svg>
                 </div>
                 <h2 className="text-2xl font-semibold text-white">
-                  Telegram Mini App
+                  Service Status
                 </h2>
               </div>
               <div className="text-green-400 font-medium group-hover:text-green-300">
-                Open Mini App →
+                View Status →
               </div>
             </div>
           </Link>
