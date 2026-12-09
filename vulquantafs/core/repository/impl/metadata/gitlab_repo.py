@@ -24,6 +24,7 @@ from urllib.parse import quote
 import aiohttp
 
 from vulquantafs.config import GitlabRepoConfig
+from vulquantafs.config_ext import load_ext_config
 from vulquantafs.core.model import TGFSMetadata
 from vulquantafs.core.repository.impl.metadata.gitlab_throttle import gate_for
 from vulquantafs.core.repository.interface import IMetaDataRepository
@@ -33,6 +34,7 @@ from vulquantafs.crypto.metadata_blob import (
     is_encrypted_metadata_blob,
 )
 from vulquantafs.errors import MetadataNotInitialized, NoStoredMetadata, TechnicalError
+from vulquantafs.netproxy import make_aiohttp_connector
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +65,9 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
         # blobs left behind by tgdcfs before the rebrand.
         self._blob_key = blob_key
         self._legacy_blob_key = legacy_blob_key
+        # Per-service proxy (issue #30): ``network.backends.gitlab`` when
+        # configured; the aiohttp session below rides it exclusively.
+        self._proxy_url = load_ext_config().network.for_service("gitlab").proxy
         self._session: Optional[aiohttp.ClientSession] = None
         # Whether the document exists in the repo; ``None`` until the first
         # successful read or write answered the question.
@@ -93,9 +98,13 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
 
     async def _ensure_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
+            connector = (
+                make_aiohttp_connector(self._proxy_url) if self._proxy_url else None
+            )
             self._session = aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS),
                 headers=self._headers(),
+                connector=connector,
             )
         return self._session
 
