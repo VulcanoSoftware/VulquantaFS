@@ -45,7 +45,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 from vulquantafs.netproxy import (
     SERVICES,
@@ -233,7 +233,7 @@ _SECRET_MARKERS = (
 _NEVER_REDACT_KEYS = frozenset({"passphrase_env"})
 
 
-def _redact_value(value: object) -> object:
+def _redact_value(value: Any) -> Any:
     if isinstance(value, str):
         return REDACTED if value.strip() else value
     if isinstance(value, list):
@@ -244,12 +244,13 @@ def _redact_value(value: object) -> object:
     return redact_config(value)
 
 
-def redact_config(node: object) -> object:
+def redact_config(node: Any) -> Any:
     """Deep-copy a config structure with every secret value redacted.
 
     The single place that decides what is secret, so the startup banner
     (and anything else printing configuration) cannot forget a field.
-    Proxy URLs keep scheme/host/port but lose their userinfo.
+    Proxy URLs keep scheme/host/port but lose their userinfo. The return
+    value mirrors the input's shape, hence ``Any``.
     """
     if isinstance(node, dict):
         redacted: dict = {}
