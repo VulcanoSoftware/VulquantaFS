@@ -93,6 +93,19 @@ GITHUB_PAGE_SIZE = 100
 REPLICATION_BACKUP_PATH = "replication-queue-backup.b64"
 
 
+def _create_github_client(config: GithubRepoConfig):
+    """The PyGithub client, through the configured proxy when there is one."""
+    from vulquantafs.proxy import active_service_proxy, pygithub_client
+
+    assignment = active_service_proxy("github")
+    retry = Retry(total=1, status=0, respect_retry_after_header=False)
+    if assignment is not None:
+        return pygithub_client(
+            assignment, config.access_token, per_page=GITHUB_PAGE_SIZE, retry=retry
+        )
+    return Github(config.access_token, per_page=GITHUB_PAGE_SIZE, retry=retry)
+
+
 def _blob_sha(content: str) -> str:
     """The git blob sha of ``content``, as GitHub will report it."""
     data = content.encode()
@@ -123,11 +136,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
 
         # Keep bounded connection retries, but don't sleep through GitHub
         # rate limits on the single metadata writer or the SFTP event loop.
-        gh = Github(
-            config.access_token,
-            per_page=GITHUB_PAGE_SIZE,
-            retry=Retry(total=1, status=0, respect_retry_after_header=False),
-        )
+        gh = _create_github_client(config)
         # Injectable for a store that speaks the PyGithub surface without
         # being GitHub (the GitLab tree mirror); the default client talks
         # to GitHub itself. The lazy flag keeps the resolution request out

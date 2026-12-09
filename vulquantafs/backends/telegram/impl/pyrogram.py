@@ -432,22 +432,43 @@ class Session:
             f.write(session_string)
 
 
+def pyrogram_proxy(config: Config) -> Optional[dict]:
+    """The Pyrogram proxy dict when the config assigns one."""
+    if config.proxies is None:
+        return None
+    assignment = config.proxies.for_service("telegram")
+    if assignment is None:
+        return None
+    proxy = assignment.entry.pyrogram_proxy()
+    logger.info("Telegram: routing through proxy %s", assignment.entry.masked)
+    return proxy
+
+
 async def login_as_account(config: Config) -> Client:
     if not config.telegram.account:
         raise TechnicalError("Account configuration is missing")
 
     api_id = config.telegram.api_id
     api_hash = config.telegram.api_hash
+    proxy = pyrogram_proxy(config)
 
     session = Session(config.telegram.account.session_file)
     if sess := session.get():
         client = Client(
-            name="account", session_string=sess, api_id=api_id, api_hash=api_hash
+            name="account",
+            session_string=sess,
+            api_id=api_id,
+            api_hash=api_hash,
+            proxy=proxy,
         )
         await client.start()
     else:
         client = Client(
-            name="account", api_id=api_id, api_hash=api_hash, in_memory=True
+            name="account",
+            api_id=api_id,
+            api_hash=api_hash,
+            in_memory=True,
+            proxy=proxy,
         )
         await client.start()
         session.save(await client.export_session_string())
@@ -463,6 +484,7 @@ async def login_as_account(config: Config) -> Client:
 async def login_as_bots(config: Config) -> List[Client]:
     api_id = config.telegram.api_id
     api_hash = config.telegram.api_hash
+    proxy = pyrogram_proxy(config)
 
     bot_tokens = config.telegram.bot.tokens or [config.telegram.bot.token]
 
@@ -475,7 +497,11 @@ async def login_as_bots(config: Config) -> List[Client]:
 
         if sess := session.get():
             client = Client(
-                name=bot_id, session_string=sess, api_id=api_id, api_hash=api_hash
+                name=bot_id,
+                session_string=sess,
+                api_id=api_id,
+                api_hash=api_hash,
+                proxy=proxy,
             )
             await client.start()
         else:
@@ -485,6 +511,7 @@ async def login_as_bots(config: Config) -> List[Client]:
                 api_id=api_id,
                 api_hash=api_hash,
                 in_memory=True,
+                proxy=proxy,
             )
             await client.start()
             session.save_multibot(await client.export_session_string())

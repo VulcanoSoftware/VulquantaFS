@@ -20,8 +20,34 @@ the fact on the commits that shipped them.
 
 - A project logo, now visible across the project: in the README, as the
   favicon, navbar logo, docs hero image and social card of the
-  documentation site, and on the web frontend's landing page and the
-  Telegram Mini App login screen.
+  documentation site, and on the web frontend's landing page.
+- Per-service proxy support. A new `proxies` block defines named proxy
+  entries (schemes `socks4`, `socks5`, `socks5h`, `http` and `https`, with
+  optional username/password) and assigns them per service (`telegram`,
+  `discord`, `github`, `gitlab`, `sftp`, `webdav`). Every backend routes
+  its traffic through its own proxy; `socks5h` lets the proxy resolve
+  hostnames. An optional global `kill_switch` (also per service) aborts
+  the start when a configured proxy is unreachable, so traffic never
+  flows without the tunnel. The config generator configures the whole
+  block, including the kill-switch toggle.
+- A configurable memory cap (`vulquantafs.memory.max_ram_mb`). A guard
+  samples the process RSS and trims the caches as usage approaches the
+  cap, so the limit is a real ceiling rather than an OOM kill; without a
+  configured cap a soft cap (a fraction of the system RAM) keeps a
+  runaway cache from squeezing the host.
+- A fastfetch-style startup banner. Every boot prints the hardware,
+  software and system facts of the host, the running commit and the
+  loaded configuration with every secret redacted, so a pasted startup
+  log never leaks a token.
+- A clean, single-press shutdown. The first Ctrl+C (or SIGTERM) stops
+  every component in order -- SFTP server, replication workers, heal
+  worker, caches, file systems, memory guard, watchdog -- reporting each
+  step on the console; a second press force-quits.
+- A GitHub Pages preview for pull requests from branches starting with
+  `preview/`. The `pages-preview` workflow builds the web frontend and
+  the documentation, publishes them under `previews/pr-<number>/` on the
+  `gh-pages` branch and comments the URLs on the PR; closing the PR
+  removes the preview again.
 - Git-backed metadata stores (GitHub and GitLab, tree layout) take a new
   `squash_history_max_commits` setting (default `0`, off). Once the
   branch's commit history grows past it, the periodic heal rewrites the
@@ -526,6 +552,13 @@ the fact on the commits that shipped them.
   follows the repository name and is now
   `ghcr.io/vulcanosoftware/vulquantafs/vulquantafs`; the Docker Hub image
   `vulcanosoftware/vulquantafs` is unchanged.
+
+### Removed
+
+- The Telegram Mini App. Its file explorer, import dialogs and client
+  code are gone from the web frontend, together with the `telegram
+  mini app` documentation; the WebDAV/SFTP interfaces and the config
+  generator cover its use cases.
 
 ## [0.6.1] - 2026-10-04
 

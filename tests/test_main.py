@@ -244,6 +244,8 @@ class TestMain:
         mock_create_clients = mocker.patch("main.create_clients")
         mock_create_app = mocker.patch("main.create_app")
         mock_run_server = mocker.patch("main.run_server")
+        mock_banner = mocker.patch("main.print_startup_banner")
+        mock_guard = mocker.patch("main.start_memory_guard")
         mocker.patch(
             "main.start_replication_workers",
             new=mocker.AsyncMock(return_value=[]),
@@ -253,6 +255,7 @@ class TestMain:
         mock_config.vulquantafs.server.port = 9000
         mock_config.vulquantafs.cache.enabled = False
         mock_config.vulquantafs.listing.message_cache_size = 1024
+        mock_config.proxies = None
         mock_config.replication_queue_file = None
 
         mock_clients = mocker.Mock()
@@ -260,8 +263,8 @@ class TestMain:
         stats.close = mocker.AsyncMock()
         metadata_api = mocker.Mock()
         metadata_api.close = mocker.AsyncMock()
-        mock_clients.values.return_value = [
-            mocker.Mock(file_api=mocker.Mock(stats=stats), metadata_api=metadata_api)
+        mock_clients.items.return_value = [
+            ("media", mocker.Mock(file_api=mocker.Mock(stats=stats), metadata_api=metadata_api))
         ]
         mock_app = mocker.Mock()
 
@@ -275,6 +278,8 @@ class TestMain:
 
         # Assertions
         mock_get_config.assert_called_once()
+        mock_banner.assert_called_once()
+        mock_guard.assert_called_once_with(mock_config)
         mock_create_clients.assert_called_once()
         assert mock_create_clients.call_args.args[0] is mock_config
         mock_create_app.assert_called_once()

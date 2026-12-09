@@ -56,6 +56,17 @@ def _is_sha_missing(ex: Exception) -> bool:
     return '"sha" wasn\'t supplied' in str(message)
 
 
+def _create_github_client(config: GithubRepoConfig):
+    """The PyGithub client, through the configured proxy when there is one."""
+    from vulquantafs.proxy import active_service_proxy, pygithub_client
+
+    assignment = active_service_proxy("github")
+    retry = GithubRetry(total=1)
+    if assignment is not None:
+        return pygithub_client(assignment, config.access_token, retry=retry)
+    return Github(config.access_token, retry=retry)
+
+
 class GithubDocumentMetadataRepository(IMetaDataRepository):
     def __init__(
         self,
@@ -79,9 +90,7 @@ class GithubDocumentMetadataRepository(IMetaDataRepository):
         # wrapper refuses this store's calls while the service stays
         # unreachable instead of paying the connection timeout per call,
         # mirroring the tree store.
-        raw = Github(config.access_token, retry=GithubRetry(total=1)).get_repo(
-            config.repo, lazy=True
-        )
+        raw = _create_github_client(config).get_repo(config.repo, lazy=True)
         self._breaker = StoreCircuitBreaker(probe_github_branch(raw, config.commit))
         self._repo: Any = FailFastRepository(raw, self._breaker)
         # Whether the document exists in the repo; ``None`` until the first

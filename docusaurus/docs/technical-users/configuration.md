@@ -114,6 +114,30 @@ vulquantafs:
     upload_part_size_kb: 512
     download_piece_size_kb: 4096
     download_pieces_in_flight: 4
+
+  memory:
+    max_ram_mb: 1024          # 0 = no hard cap, a soft cap protects the host
+
+proxies:
+  kill_switch: false          # refuse to start when a proxy is unreachable
+  entries:
+    tg-tunnel:
+      scheme: socks5          # socks4 | socks5 | socks5h | http | https
+      host: "127.0.0.1"
+      port: 1080
+      username: "proxyuser"
+      password: "proxypass"
+    gh-tunnel:
+      scheme: https
+      host: "proxy.example.com"
+      port: 8443
+  services:
+    telegram: tg-tunnel       # shorthand: proxy name only
+    discord:
+      proxy: tg-tunnel
+      kill_switch: true       # per-service override of the global switch
+    github: gh-tunnel
+    gitlab: gh-tunnel
 ```
 
 ---
@@ -186,7 +210,7 @@ Main application parameters:
 - **`users`**: User accounts for WebDAV and SFTP authentication.
   - `readonly: true`: Users can list and download, but upload/delete operations return permission denied.
   - When `users` is empty, every login is served as a read-only `anonymous` user. SFTP needs no credentials then; HTTP/WebDAV still requires an `Authorization` header, but accepts any credentials in it.
-- **`jwt`** *(required)*: Bearer-token settings used by the Manager API, the Telegram Mini App and WebDAV clients that log in via `POST /login` (see [Management API](./management-api.md)). This section has no default; the config loader refuses to start without it.
+- **`jwt`** *(required)*: Bearer-token settings used by the Manager API and WebDAV clients that log in via `POST /login` (see [Management API](./management-api.md)). This section has no default; the config loader refuses to start without it.
   - `secret` *(string)*: Secret used to sign the tokens. Use a long random string.
   - `algorithm` *(string)*: JWT signing algorithm (e.g. `HS256`).
   - `life` *(int)*: Token lifetime in seconds (`604800` = 7 days in `demo-config.yaml`).
@@ -211,6 +235,15 @@ Main application parameters:
   - `connection_pool_size` *(int, default `1`)*: MTProto connections each bot opens.
   - `chunk_cache_mb` *(int, default `0` = off)*, `chunk_cache_readahead` *(int, default `2`)*, `chunk_cache_block_kb` *(int, default `1024`)*: In-memory cache for downloaded bytes.
   - `tee_buffer_mb` *(int, default `64`)*: MiB buffered per store during `sync: tee` writes. Uploads whose size is not known in advance use at most 1 MiB per branch, so less of the transfer is still queued after the last client write.
+- **`memory`**: How much RAM the process may use (every value has a default, so the section can be left out entirely):
+  - `max_ram_mb` *(int, default `0`)*: Upper bound on the process's memory use. When set, the limit is installed with the kernel (`RLIMIT_AS`), so further allocations fail instead of the system running out -- the process degrades, it is never killed. A background guard keeps usage well below the cap by trimming the caches as it approaches it.
+  - `trim_margin_percent` *(int, default `15`)*: How far below the cap the guard starts trimming (as a percentage of the cap).
+  - `check_interval_seconds` *(float, default `2.0`)*: Seconds between the guard's memory samples.
+  - When `max_ram_mb` is `0`, no hard cap is installed and the guard derives a conservative soft cap from the machine's total RAM (60%), so the caches can never grow the process into a system-wide memory squeeze.
+- **`proxies`** *(optional)*: Outbound proxy support, one proxy per service. A deployment may have to reach Telegram, Discord, GitHub and GitLab through different networks; every outbound connection a service makes then goes through its assigned proxy.
+  - `entries`: Named proxies. Each has a `scheme` (`socks4`, `socks5`, `socks5h` -- socks5 with hostnames resolved by the proxy -- `http` or `https`), a `host`, a `port` and optional `username`/`password`.
+  - `services`: Assigns an entry per service: `telegram`, `discord`, `github` and `gitlab`. The shorthand form (`telegram: tg-tunnel`) names the proxy; the full form is a mapping with `proxy` and an optional per-service `kill_switch`.
+  - `kill_switch` *(bool, default `false`)*: Turns a service fail-closed. When its proxy is unreachable at startup, the service refuses to connect at all instead of ever falling back to a direct connection -- with the switch off the service starts anyway, but no direct connection is ever attempted either.
 
 ---
 

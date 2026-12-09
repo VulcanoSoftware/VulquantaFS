@@ -58,7 +58,7 @@ When `encrypt_names: true` is configured:
 2. **GitHub Metadata Repository**: Directory structures and filenames inside the GitHub repo are encrypted into tokenized path segments with the prefix `TGFSP1_`. These use deterministic AES-SIV, so the same logical name always maps to the same on-repo path and navigation keeps working.
 3. **Commit Messages**: GitHub commit messages are obfuscated so repository observers cannot deduce directory activities.
 
-Inside WebDAV, SFTP, the Manager API, and the Telegram Mini App, file and directory names are decrypted on the fly and displayed normally to authenticated users.
+Inside WebDAV, SFTP, and the Manager API, file and directory names are decrypted on the fly and displayed normally to authenticated users.
 
 ---
 

@@ -58,6 +58,22 @@ from vulquantafs.utils.others import exclude_none
 
 logger = logging.getLogger(__name__)
 
+
+def telegram_proxy(config: Config) -> dict:
+    """The Telethon proxy arguments when the config assigns one.
+
+    An empty dict means "no proxy": Telethon treats any falsy value
+    the same as ``None``.
+    """
+    if config.proxies is None:
+        return {}
+    assignment = config.proxies.for_service("telegram")
+    if assignment is None:
+        return {}
+    proxy = assignment.entry.telethon_proxy()
+    logger.info("Telegram: routing through proxy %s", assignment.entry.masked)
+    return proxy
+
 # Telegram answers ``upload.getFile`` requests that straddle a 1 MiB
 # boundary with the bytes up to that boundary only, and Telethon takes any
 # short reply for the end of the file -- so a download starting 8 KiB
@@ -649,6 +665,7 @@ async def open_extra_connections(
                     config.telegram.api_id,
                     config.telegram.api_hash,
                     receive_updates=False,
+                    proxy=telegram_proxy(config),
                 )
                 await pending.connect()
                 connections.append(pending)
@@ -683,12 +700,15 @@ async def login_as_account(config: Config) -> TelegramClient:
     api_hash = config.telegram.api_hash
 
     session = Session(config.telegram.account.session_file)
+    proxy = telegram_proxy(config)
     if sess := session.get():
-        client = _RPCOnlyTelegramClient(sess, api_id, api_hash, receive_updates=False)
+        client = _RPCOnlyTelegramClient(
+            sess, api_id, api_hash, receive_updates=False, proxy=proxy
+        )
         await client.connect()
     else:
         client = _RPCOnlyTelegramClient(
-            StringSession(), api_id, api_hash, receive_updates=False
+            StringSession(), api_id, api_hash, receive_updates=False, proxy=proxy
         )
         await client.connect()
 
@@ -746,12 +766,14 @@ async def login_as_bots(config: Config) -> List[TelegramClient]:
         dc_order = random.sample(TELEGRAM_DATACENTERS, len(TELEGRAM_DATACENTERS))
 
         attempts = 0
+        proxy = telegram_proxy(config)
         while True:
             client = _RPCOnlyTelegramClient(
                 sess if sess is not None else StringSession(),
                 api_id,
                 api_hash,
                 receive_updates=False,
+                proxy=proxy,
             )
             if sess is None:
                 dc_id, dc_ip, dc_port = dc_order[attempts % len(dc_order)]

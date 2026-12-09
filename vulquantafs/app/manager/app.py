@@ -35,8 +35,8 @@ def create_manager_app(
     def get_name_by_channel_id(channel_id: int) -> Optional[str]:
         """File system whose primary is the Telegram channel ``channel_id``.
 
-        The mini app imports messages by Telegram channel id, so this
-        lookup stays keyed by channel rather than by store name.
+        The manager API's message import works by Telegram channel id,
+        so this lookup stays keyed by channel rather than by store name.
         """
         fs = config.filesystem_for_channel("telegram", str(channel_id))
         return fs.name if fs else None
