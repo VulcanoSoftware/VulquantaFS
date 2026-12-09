@@ -149,7 +149,39 @@ export interface UserConfig {
   username: string;
   password: string;
   readonly: boolean;
+  // Outage administration (issue #30): ``admin: true`` lets this user
+  // simulate service statuses on /outage. Off by default; existing
+  // users are unaffected.
+  admin: boolean;
 }
+
+// Outbound proxy routing (issue #30): one independent proxy per service.
+// ``proxy`` is a full URL (socks4/socks5/socks5h/http/https, optional
+// user:pass@); empty means direct. ``kill_switch`` refuses startup when
+// the proxy cannot complete a tunnel handshake; the service's traffic
+// never falls back to a direct connection either way.
+export type ProxyService = "telegram" | "discord" | "github" | "gitlab";
+
+export const PROXY_SERVICES: ProxyService[] = [
+  "telegram",
+  "discord",
+  "github",
+  "gitlab",
+];
+
+export interface BackendNetworkForm {
+  proxy: string;
+  kill_switch: boolean;
+}
+
+export type NetworkConfigForm = Record<ProxyService, BackendNetworkForm>;
+
+export const newNetworkConfig = (): NetworkConfigForm => ({
+  telegram: { proxy: "", kill_switch: false },
+  discord: { proxy: "", kill_switch: false },
+  github: { proxy: "", kill_switch: false },
+  gitlab: { proxy: "", kill_switch: false },
+});
 
 export interface SftpConfig {
   enabled: boolean;
@@ -239,6 +271,9 @@ export interface ConfigData {
     };
   };
   discord: DiscordConfig;
+  // Per-service outbound proxies + kill switches (issue #30). Backends
+  // with an empty proxy are omitted from the YAML entirely.
+  network: NetworkConfigForm;
   stores: StoreConfig[];
   filesystems: FilesystemConfig[];
   vulquantafs: {
@@ -251,6 +286,13 @@ export interface ConfigData {
     server: {
       host: string;
       port: number;
+    };
+    // Optional soft RAM budget in MiB (issue #30). 0 = no explicit
+    // budget; the memory block is then omitted from the YAML. Reaching
+    // the budget defers new heavyweight work -- it never kills the
+    // process.
+    memory: {
+      max_mb: number;
     };
     sftp: SftpConfig;
     transfer: TransferConfig;
@@ -302,6 +344,7 @@ export const defaultConfig = (): ConfigData => ({
     max_file_size_bytes: 10000000,
     delete_messages_on_remove: false,
   },
+  network: newNetworkConfig(),
   stores: [{ name: "tg-main", backend: "telegram", channel: "" }],
   filesystems: [newFilesystem("default", "tg-main")],
   vulquantafs: {
@@ -310,6 +353,7 @@ export const defaultConfig = (): ConfigData => ({
         username: "user",
         password: "password",
         readonly: false,
+        admin: false,
       },
     ],
     jwt: {
@@ -320,6 +364,9 @@ export const defaultConfig = (): ConfigData => ({
     server: {
       host: "0.0.0.0",
       port: 1900,
+    },
+    memory: {
+      max_mb: 0,
     },
     sftp: {
       enabled: false,
