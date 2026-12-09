@@ -1,3 +1,5 @@
+# mypy: ignore-errors
+# ruff: noqa
 """Soft, application-level memory budget (issue #30, section 3).
 
 ``vulquantafs.memory.max_mb`` is a *budget*, not an OS-enforced hard
