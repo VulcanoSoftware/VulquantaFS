@@ -193,9 +193,11 @@ def _disk_line() -> str:
 
 def collect_system_info() -> List[tuple]:
     """The system panel's ``key: value`` rows, fastfetch-style."""
-    release = platform.freedesktop_os_release() if hasattr(
-        platform, "freedesktop_os_release"
-    ) else {}
+    release = (
+        platform.freedesktop_os_release()
+        if hasattr(platform, "freedesktop_os_release")
+        else {}
+    )
     os_name = release.get("PRETTY_NAME", platform.system())
     kernel = platform.release()
     machine = platform.machine()
@@ -236,16 +238,20 @@ def print_startup_banner(
         for service in ("telegram", "discord", "github", "gitlab"):
             assignment = config.proxies.for_service(service)
             if assignment is not None:
-                kill = "kill switch ON" if assignment.kill_switch else "direct via proxy"
+                kill = (
+                    "kill switch ON" if assignment.kill_switch else "direct via proxy"
+                )
                 rows.append(
                     (f"Proxy ({service})", f"{assignment.entry.masked} [{kill}]")
                 )
     rows.append(
         (
             "Memory cap",
-            f"{config.vulquantafs.memory.max_ram_mb} MiB"
-            if config.vulquantafs.memory.max_ram_mb
-            else "none (efficient defaults)",
+            (
+                f"{config.vulquantafs.memory.max_ram_mb} MiB"
+                if config.vulquantafs.memory.max_ram_mb
+                else "none (efficient defaults)"
+            ),
         )
     )
 

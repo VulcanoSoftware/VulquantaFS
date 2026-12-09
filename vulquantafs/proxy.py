@@ -252,9 +252,7 @@ class ProxySettings:
                 proxy_name, service_kill_switch = raw, global_kill_switch
             elif isinstance(raw, dict):
                 proxy_name = str(raw.get("proxy") or "")
-                service_kill_switch = bool(
-                    raw.get("kill_switch", global_kill_switch)
-                )
+                service_kill_switch = bool(raw.get("kill_switch", global_kill_switch))
             else:
                 raise ValueError(
                     f"proxies.services.{service} must be a proxy name or a "
@@ -315,9 +313,9 @@ def aiohttp_session_kwargs(assignment: ServiceProxy) -> Dict[str, object]:
         return {}
     from aiohttp_socks import ProxyConnector
 
-    return {"connector": ProxyConnector.from_url(
-        entry.socks_url, rdns=entry._remote_dns
-    )}
+    return {
+        "connector": ProxyConnector.from_url(entry.socks_url, rdns=entry._remote_dns)
+    }
 
 
 def aiohttp_request_kwargs(assignment: ServiceProxy) -> Dict[str, object]:

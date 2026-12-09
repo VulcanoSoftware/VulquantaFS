@@ -27,23 +27,37 @@ class TestSampling:
             assert 0 < cap < total
 
     def test_the_hard_cap_is_installed_and_enforced(self):
-        installed = apply_hard_cap(1024 * 1024 * 1024)
-        if not installed:
-            pytest.skip("RLIMIT_AS is not available on this platform")
         import resource
 
-        soft, _ = resource.getrlimit(resource.RLIMIT_AS)
-        assert soft == 1024 * 1024 * 1024
+        # RLIMIT_AS is process-wide: whatever the test installs stays
+        # installed for every test after it. Under the capped address
+        # space later tests exhaust their allocations and a thread
+        # creation inside them deadlocks forever, so the original limit
+        # goes back in place even when the assertions fail.
+        original = resource.getrlimit(resource.RLIMIT_AS)
+        try:
+            installed = apply_hard_cap(1024 * 1024 * 1024)
+            if not installed:
+                pytest.skip("RLIMIT_AS is not available on this platform")
+
+            soft, _ = resource.getrlimit(resource.RLIMIT_AS)
+            assert soft == 1024 * 1024 * 1024
+        finally:
+            resource.setrlimit(resource.RLIMIT_AS, original)
 
     def test_a_hard_cap_above_the_hard_ceiling_is_clamped(self):
         import resource
 
-        _, hard = resource.getrlimit(resource.RLIMIT_AS)
-        if hard == resource.RLIM_INFINITY:
-            pytest.skip("no hard ceiling to clamp to")
-        assert apply_hard_cap(hard * 2) is True
-        soft, _ = resource.getrlimit(resource.RLIMIT_AS)
-        assert soft <= hard
+        original = resource.getrlimit(resource.RLIMIT_AS)
+        try:
+            _, hard = resource.getrlimit(resource.RLIMIT_AS)
+            if hard == resource.RLIM_INFINITY:
+                pytest.skip("no hard ceiling to clamp to")
+            assert apply_hard_cap(hard * 2) is True
+            soft, _ = resource.getrlimit(resource.RLIMIT_AS)
+            assert soft <= hard
+        finally:
+            resource.setrlimit(resource.RLIMIT_AS, original)
 
 
 class TestThresholds:
@@ -63,7 +77,7 @@ class TestThresholds:
 
     def test_without_a_limit_everything_is_level_zero(self):
         guard = self.make_guard(None)
-        assert guard._threshold_level(10 ** 12) == 0
+        assert guard._threshold_level(10**12) == 0
 
 
 async def test_a_crossed_threshold_trims_once_and_recovery_resets():
@@ -92,9 +106,7 @@ async def test_run_trims_when_the_rss_crosses_the_threshold(mocker):
     guard = MemoryGuard(1000, trim_margin_percent=50, check_interval_seconds=0.01)
     trims = []
     guard.register_trim_handler("count", lambda: trims.append(1))
-    mocker.patch(
-        "vulquantafs.utils.memory_guard.rss_bytes", return_value=900
-    )
+    mocker.patch("vulquantafs.utils.memory_guard.rss_bytes", return_value=900)
     guard.start()
     try:
         import asyncio

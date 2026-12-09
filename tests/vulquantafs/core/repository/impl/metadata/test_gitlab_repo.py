@@ -359,11 +359,7 @@ class TestReplicationBackup:
             lambda m, u, j: (
                 200,
                 json.dumps(
-                    {
-                        "content": base64.b64encode(
-                            base64.b64encode(payload)
-                        ).decode()
-                    }
+                    {"content": base64.b64encode(base64.b64encode(payload)).decode()}
                 ),
             )
         )

@@ -74,6 +74,7 @@ def telegram_proxy(config: Config) -> dict:
     logger.info("Telegram: routing through proxy %s", assignment.entry.masked)
     return proxy
 
+
 # Telegram answers ``upload.getFile`` requests that straddle a 1 MiB
 # boundary with the bytes up to that boundary only, and Telethon takes any
 # short reply for the end of the file -- so a download starting 8 KiB
