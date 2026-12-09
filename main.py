@@ -313,8 +313,8 @@ def _install_force_exit_handlers() -> None:
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
             signal.signal(sig, handler)
-        except (ValueError, OSError):
-            pass  # not the main thread: graceful path still applies
+        except (ValueError, OSError) as ex:
+            logger.debug("Signal handlers unavailable in this thread (%s)", ex)
 
 
 async def main():
