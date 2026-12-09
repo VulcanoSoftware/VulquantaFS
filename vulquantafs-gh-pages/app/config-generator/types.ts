@@ -150,9 +150,10 @@ export interface UserConfig {
   password: string;
   readonly: boolean;
   // Outage administration (issue #30): ``admin: true`` lets this user
-  // simulate service statuses on /outage. Off by default; existing
-  // users are unaffected.
-  admin: boolean;
+  // simulate service statuses on /outage. Optional so configs and form
+  // literals predating the flag keep compiling/loading; the default
+  // form sets it explicitly.
+  admin?: boolean;
 }
 
 // Outbound proxy routing (issue #30): one independent proxy per service.
@@ -272,8 +273,9 @@ export interface ConfigData {
   };
   discord: DiscordConfig;
   // Per-service outbound proxies + kill switches (issue #30). Backends
-  // with an empty proxy are omitted from the YAML entirely.
-  network: NetworkConfigForm;
+  // with an empty proxy are omitted from the YAML entirely. Optional so
+  // older form/import literals keep compiling; the default form sets it.
+  network?: NetworkConfigForm;
   stores: StoreConfig[];
   filesystems: FilesystemConfig[];
   vulquantafs: {
@@ -287,11 +289,11 @@ export interface ConfigData {
       host: string;
       port: number;
     };
-    // Optional soft RAM budget in MiB (issue #30). 0 = no explicit
+    // Optional soft RAM budget in MiB (issue #30). 0/unset = no explicit
     // budget; the memory block is then omitted from the YAML. Reaching
     // the budget defers new heavyweight work -- it never kills the
     // process.
-    memory: {
+    memory?: {
       max_mb: number;
     };
     sftp: SftpConfig;
