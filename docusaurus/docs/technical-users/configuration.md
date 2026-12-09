@@ -31,6 +31,18 @@ backends:
     max_file_size_bytes: 20000000  # 20 MB attachment limit
     delete_messages_on_remove: false
 
+# Optional (issue #30): route a service's outgoing traffic through a
+# proxy. Omit a service (or the whole block) for a direct connection.
+network:
+  backends:
+    telegram:
+      proxy: "socks5h://user:password@proxy.example.com:1080"
+      kill_switch: true   # refuse to start when the proxy is unreachable
+    discord:
+      proxy: "http://proxy.example.com:3128"
+    github:
+      proxy: "https://proxy.example.com:8080"
+
 stores:
   tg-primary:
     backend: telegram
@@ -69,6 +81,7 @@ vulquantafs:
     admin:
       password: "SuperSecretPassword123"
       readonly: false
+      admin: true          # may simulate outages on /outage (issue #30)
     guest:
       password: "GuestPassword123"
       readonly: true
@@ -81,6 +94,9 @@ vulquantafs:
   server:
     host: "0.0.0.0"
     port: 1900
+
+  memory:
+    max_mb: 512            # optional soft RAM budget (issue #30); omit for none
 
   sftp:
     enabled: true
@@ -185,8 +201,9 @@ Main application parameters:
 - **`users`** and **`server`** are required keys (like `jwt`); `users` may be an empty mapping.
 - **`users`**: User accounts for WebDAV and SFTP authentication.
   - `readonly: true`: Users can list and download, but upload/delete operations return permission denied.
+  - `admin: true` *(bool, default `false`)*: Outage administrator (issue #30). Admins may simulate service statuses via `PUT /api/outage/{service}`, view the incident history and open `/api/outage/page`; authorization is enforced server-side, independently of `readonly`. Multiple admins are supported. Any non-boolean value (including the string `"false"`) is rejected at startup instead of being silently truthy. With no admins configured, outage administration is simply unavailable; everyone else is unaffected.
   - When `users` is empty, every login is served as a read-only `anonymous` user. SFTP needs no credentials then; HTTP/WebDAV still requires an `Authorization` header, but accepts any credentials in it.
-- **`jwt`** *(required)*: Bearer-token settings used by the Manager API, the Telegram Mini App and WebDAV clients that log in via `POST /login` (see [Management API](./management-api.md)). This section has no default; the config loader refuses to start without it.
+- **`jwt`** *(required)*: Bearer-token settings used by the Manager API and WebDAV clients that log in via `POST /login` (see [Management API](./management-api.md)). This section has no default; the config loader refuses to start without it.
   - `secret` *(string)*: Secret used to sign the tokens. Use a long random string.
   - `algorithm` *(string)*: JWT signing algorithm (e.g. `HS256`).
   - `life` *(int)*: Token lifetime in seconds (`604800` = 7 days in `demo-config.yaml`).
@@ -211,6 +228,24 @@ Main application parameters:
   - `connection_pool_size` *(int, default `1`)*: MTProto connections each bot opens.
   - `chunk_cache_mb` *(int, default `0` = off)*, `chunk_cache_readahead` *(int, default `2`)*, `chunk_cache_block_kb` *(int, default `1024`)*: In-memory cache for downloaded bytes.
   - `tee_buffer_mb` *(int, default `64`)*: MiB buffered per store during `sync: tee` writes. Uploads whose size is not known in advance use at most 1 MiB per branch, so less of the transfer is still queued after the last client write.
+- **`memory`** *(optional)*: Soft application-level RAM budget (issue #30).
+  - `max_mb` *(positive int, MiB)*: Budget for the process RSS. This is **not** an OS-enforced hard limit and reaching it never kills the process: new heavyweight work is deferred/throttled (see `allow_new_heavy_operation` in `GET /api/memory`), running operations finish on their bounded buffers, and a workload that needs more than the budget simply stays above it with a warning logged (the event-loop watchdog reports current/swapped memory alongside). Omit the block for no explicit budget; transfers stream through bounded buffers either way.
+
+---
+
+### 5. `network` Section (outbound proxies)
+Optional top-level block routing outgoing traffic per service through a proxy (issue #30). Omitting it (or a service) keeps the previous direct behaviour exactly.
+
+- **`backends`** *(mapping)*: One entry per service — `telegram`, `discord`, `github`, `gitlab` (unknown names are rejected). Each entry takes:
+  - `proxy` *(string or null)*: Full proxy URL, `scheme://[user:password@]host:port`. Supported schemes: `socks4`, `socks5`, `socks5h`, `http`, `https`. Authentication is supported wherever the protocol allows it (SOCKS5 user/pass, HTTP Basic). Credentials are percent-decoded. Treat the URL as a secret: it is never logged (the startup banner and all diagnostics show only `scheme://<redacted>@host:port`).
+  - `kill_switch` *(bool, default `false`)*: When `true`, startup performs a real tunnel handshake (including authentication) to the service's representative host and **refuses to start** if the proxy is unreachable or rejects the credentials. Independently of this flag, a service with a proxy **never silently falls back to a direct connection**: its clients are constructed with the proxy, so an outage fails that service's operations instead of leaking traffic around the proxy. Services without a proxy are unaffected.
+  - A bare string value is accepted as shorthand for `{proxy: "..."}`.
+- **`kill_switch`** *(bool, optional)*: Default applied to backends that do not set their own `kill_switch`.
+- **Scheme limits**: `https` proxies (TLS to the proxy itself) are only valid for `github`/`gitlab`, whose `requests` stacks can open TLS to the proxy. The Telegram (python-socks) and Discord (aiohttp-socks) stacks cannot, so an `https` proxy there is rejected at startup with the service named — use `http` or `socks5h` instead. When a proxy is configured for GitHub/GitLab, the process environment (`HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`) no longer overrides it (`trust_env` is disabled for those sessions).
+- **Dependencies**: Telegram proxies need `python-socks`; Discord and GitLab (aiohttp) proxies need `aiohttp-socks` (`pip install aiohttp-socks python-socks`). They are optional imports: without a configured proxy nothing changes, and with one the missing package is named in the error.
+- **Coverage**: Telegram (account, bots and pooled connections, Telethon and Pyrogram), Discord (gateway, REST and CDN downloads) and the GitHub/GitLab **document** metadata stores honour their service's proxy. The GitHub/GitLab **tree** layouts do not apply the per-service proxy yet (their traffic follows the environment as before); the startup tunnel check still runs for the service. If proxying Git metadata traffic is load-bearing for you, prefer the `document` layout until tree support lands.
+
+The config generator's Network section writes exactly this block (see the [configuration generator](https://vulcanosoftware.github.io/VulquantaFS/config-generator/)).
 
 ---
 
