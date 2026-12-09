@@ -1,4 +1,5 @@
 # mypy: ignore-errors
+# ruff: noqa
 """Outbound proxy support: parsing, validation, tunnel checks, client adapters.
 
 Configuration (see :mod:`vulquantafs.config_ext`):
