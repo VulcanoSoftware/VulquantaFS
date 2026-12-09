@@ -116,6 +116,12 @@ class TestAdapters:
         assert direct.trust_env is True
 
 
+def _server_port(server: asyncio.Server) -> int:
+    sockets = server.sockets
+    assert sockets
+    return sockets[0].getsockname()[1]
+
+
 async def _start_socks5(*, accept_auth: bool, good_user="alice", good_password="secret1"):
     async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         try:
@@ -153,8 +159,7 @@ async def _start_socks5(*, accept_auth: bool, good_user="alice", good_password="
             writer.close()
 
     server = await asyncio.start_server(handler, "127.0.0.1", 0)
-    port = server.sockets[0].getsockname()[1]
-    return port, server
+    return _server_port(server), server
 
 
 @pytest.mark.asyncio
@@ -221,8 +226,7 @@ async def _start_http_connect(status_line: bytes, recorded: list[bytes]):
             writer.close()
 
     server = await asyncio.start_server(handler, "127.0.0.1", 0)
-    port = server.sockets[0].getsockname()[1]
-    return port, server
+    return _server_port(server), server
 
 
 @pytest.mark.asyncio
