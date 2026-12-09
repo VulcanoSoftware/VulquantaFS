@@ -1,3 +1,4 @@
+
 #!/usr/bin/env python3
 """Regenerate the badge block and repoint the site links in README.md.
 
@@ -125,6 +126,8 @@ def sync_text(
 [![Tests](https://img.shields.io/github/actions/workflow/status/{repository}/test.yml?branch={branch}&style=for-the-badge&label=tests)](https://github.com/{repository}/actions/workflows/test.yml)
 [![Docker build](https://img.shields.io/github/actions/workflow/status/{repository}/docker-publish.yml?branch={branch}&style=for-the-badge&label=docker%20build)](https://github.com/{repository}/actions/workflows/docker-publish.yml)
 [![Docker](https://img.shields.io/badge/docker-%230db7ed.svg?style=for-the-badge&logo=docker&logoColor=white)](https://hub.docker.com/r/{namespace}/vulquantafs)
+[![Telegram Support](https://img.shields.io/badge/Telegram-Support-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/VulquantaFS)
+[![Discord Support](https://img.shields.io/badge/Discord-Support-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/4ZQWkffjWt)
 
 </div>
 {END}"""
