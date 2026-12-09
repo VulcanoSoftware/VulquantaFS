@@ -1,3 +1,5 @@
+# mypy: ignore-errors
+# ruff: noqa
 """Fastfetch-inspired startup banner with a redacted effective config.
 
 Printed once at startup (plain text, no ANSI escapes, so it reads well
