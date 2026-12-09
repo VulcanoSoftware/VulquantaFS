@@ -264,7 +264,12 @@ class TestMain:
         metadata_api = mocker.Mock()
         metadata_api.close = mocker.AsyncMock()
         mock_clients.items.return_value = [
-            ("media", mocker.Mock(file_api=mocker.Mock(stats=stats), metadata_api=metadata_api))
+            (
+                "media",
+                mocker.Mock(
+                    file_api=mocker.Mock(stats=stats), metadata_api=metadata_api
+                ),
+            )
         ]
         mock_app = mocker.Mock()
 

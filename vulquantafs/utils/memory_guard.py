@@ -80,8 +80,9 @@ def apply_hard_cap(limit_bytes: int) -> bool:
     try:
         resource.setrlimit(resource.RLIMIT_AS, (limit_bytes, hard))
     except (OSError, ValueError) as ex:
-        logger.warning("Memory cap of %d bytes could not be installed: %s",
-                       limit_bytes, ex)
+        logger.warning(
+            "Memory cap of %d bytes could not be installed: %s", limit_bytes, ex
+        )
         return False
     logger.info(
         "Memory cap installed: the process cannot use more than %d MiB",
@@ -157,9 +158,11 @@ class MemoryGuard:
     async def run(self) -> None:
         logger.info(
             "Memory guard started (%s)",
-            f"cap {self._limit // (1024 * 1024)} MiB"
-            if self._limit
-            else "no configured cap, soft cap active",
+            (
+                f"cap {self._limit // (1024 * 1024)} MiB"
+                if self._limit
+                else "no configured cap, soft cap active"
+            ),
         )
         try:
             while True:

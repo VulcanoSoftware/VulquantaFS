@@ -71,7 +71,9 @@ class TestFromDict:
     @pytest.mark.parametrize("scheme", ["socks", "ftp"])
     def test_an_unknown_scheme_is_rejected(self, scheme):
         with pytest.raises(ValueError, match="scheme"):
-            make_settings(entries={"p": {"scheme": scheme, "host": "h", "port": 1}}, services={})
+            make_settings(
+                entries={"p": {"scheme": scheme, "host": "h", "port": 1}}, services={}
+            )
 
     def test_a_service_without_a_defined_proxy_is_rejected(self):
         with pytest.raises(ValueError, match="not defined"):
@@ -102,8 +104,12 @@ class TestFromDict:
 class TestProxyEntry:
     def test_the_url_carries_the_credentials(self):
         entry = ProxyEntry(
-            name="main", scheme="socks5h", host="h", port=1080,
-            username="u", password="p",
+            name="main",
+            scheme="socks5h",
+            host="h",
+            port=1080,
+            username="u",
+            password="p",
         )
         assert entry.url == "socks5h://u:p@h:1080"
         # Logs never see the credentials.
@@ -122,8 +128,12 @@ class TestProxyEntry:
 
     def test_telethon_proxy_shape(self):
         entry = ProxyEntry(
-            name="p", scheme="socks5", host="h", port=1080,
-            username="u", password="p",
+            name="p",
+            scheme="socks5",
+            host="h",
+            port=1080,
+            username="u",
+            password="p",
         )
         assert entry.telethon_proxy() == {
             "proxy_type": "socks5",
@@ -136,8 +146,12 @@ class TestProxyEntry:
 
     def test_discord_http_proxy_args(self):
         entry = ProxyEntry(
-            name="p", scheme="http", host="h", port=8080,
-            username="u", password="p",
+            name="p",
+            scheme="http",
+            host="h",
+            port=8080,
+            username="u",
+            password="p",
         )
         kwargs = entry.discord_proxy_kwargs()
         assert kwargs["proxy"] == "http://h:8080"
@@ -167,9 +181,7 @@ class TestKillSwitch:
 
         with socket.create_server(("127.0.0.1", 0)) as server:
             port = server.getsockname()[1]
-            entry = ProxyEntry(
-                name="p", scheme="socks5", host="127.0.0.1", port=port
-            )
+            entry = ProxyEntry(name="p", scheme="socks5", host="127.0.0.1", port=port)
             from vulquantafs.proxy import ServiceProxy
 
             ServiceProxy(
@@ -197,9 +209,7 @@ class TestConfigIntegration:
                 },
                 "proxies": {
                     "kill_switch": True,
-                    "entries": {
-                        "main": {"scheme": "socks5h", "host": "h", "port": 1}
-                    },
+                    "entries": {"main": {"scheme": "socks5h", "host": "h", "port": 1}},
                     "services": {"telegram": "main"},
                 },
             }

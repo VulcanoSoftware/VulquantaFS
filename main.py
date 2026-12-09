@@ -304,9 +304,7 @@ async def graceful_shutdown(components: Dict[str, Any]) -> None:
     if (watchdog := components.get("watchdog")) is not None:
         await step("Event-loop watchdog stopped", watchdog.stop)
 
-    print(
-        f"VulquantaFS stopped cleanly in {time.monotonic() - started:.1f}s. Goodbye!"
-    )
+    print(f"VulquantaFS stopped cleanly in {time.monotonic() - started:.1f}s. Goodbye!")
 
 
 async def _close_sftp(acceptor: Any) -> None:
