@@ -191,4 +191,4 @@ def format_banner(config, ext: ExtConfig, raw: Optional[dict] = None) -> str:
 
 def print_banner(config, ext: ExtConfig, raw: Optional[dict] = None) -> None:
     """Print the banner to stdout (not the log: it is operator-facing)."""
-    print(format_banner(config, ext, raw), flush=True)
+    print(format_banner(config, ext, raw), flush=True)  # noqa: T201
