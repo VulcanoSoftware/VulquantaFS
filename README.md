@@ -18,7 +18,7 @@
 # VulquantaFS
 
 Telegram and Discord as storage backends behind one WebDAV and SFTP
-server.
+server. 
 
 [Documentation](https://vulcanosoftware.github.io/VulquantaFS/docs/) ·
 [Getting started](https://vulcanosoftware.github.io/VulquantaFS/getting-started/) ·
