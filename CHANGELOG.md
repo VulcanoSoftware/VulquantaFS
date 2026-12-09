@@ -167,6 +167,16 @@ disappears.
 
 ### Fixed
 
+- The process no longer grows with every uploaded file until the
+  container kills it. The FileZilla test ran 7 206 files through SFTP
+  and the server was killed just past 7 200, after which every retry
+  was refused for the rest of the run: glibc raises its mmap threshold
+  after the first large block is freed, so every following 512 KiB
+  upload buffer came out of a heap arena and stayed there when it was
+  freed -- about a third of a megabyte per file, 895 MiB to 2 GiB over
+  6 000 uploads. The threshold is now pinned at 256 KiB with
+  `mallopt`, below the smallest buffer a transfer moves, so freed
+  buffers leave the process at once and the ceiling is never reached.
 - A stalled console no longer fills the RAM. Every log record went
   through an unbounded queue in front of the background writer thread;
   when the console write blocked for long (a Docker Desktop/WSL2 host

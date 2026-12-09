@@ -93,6 +93,15 @@ To keep the server from taking the whole host down, cap its RAM with
 command panel offers the same field: fill in a memory limit in MB and it
 appears in the generated commands.
 
+The server also keeps its own footprint flat under a sustained upload
+load: the buffers a transfer moves (512 KiB upload pieces, 1 MiB staged
+pieces) are handed back to the kernel as soon as they are freed, instead
+of being kept by the allocator for the next file. Left alone, glibc
+raises its mmap threshold after the first large free and serves every
+following buffer from a heap arena -- a bulk upload then grows by about
+a third of a megabyte per file until the container's ceiling kills it.
+The threshold is pinned at startup so that cannot happen.
+
 ---
 
 ## 2. Docker Compose Deployment
