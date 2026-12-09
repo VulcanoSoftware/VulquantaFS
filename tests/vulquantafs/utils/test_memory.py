@@ -4,6 +4,7 @@ arena cap must be no-ops where the platform lacks them, honor their
 switches, and the tracemalloc diff must report a growth exactly once
 per snapshot."""
 
+import logging
 import tracemalloc
 
 import pytest
@@ -81,6 +82,122 @@ def test_the_pressure_trigger_honors_the_off_switch(monkeypatch):
     finally:
         tracemalloc.stop()
         memory._pressure_started = False
+
+
+def test_the_pressure_trigger_rides_below_the_memory_gate(monkeypatch):
+    monkeypatch.delenv("VULQUANTAFS_TRACEMALLOC_TRIGGER_MIB", raising=False)
+
+    assert memory._tracemalloc_trigger_mib() == memory.TRACEMALLOC_TRIGGER_MIB
+
+    memory.configure_memory_gate(2048)
+    try:
+        # The gate refuses past 90% of the cap, so the static trigger
+        # above that line could never fire on a gated deployment; the
+        # effective trigger moves down to the pressure line.
+        assert memory._tracemalloc_trigger_mib() == pytest.approx(1843.2)
+
+        monkeypatch.setenv("VULQUANTAFS_TRACEMALLOC_TRIGGER_MIB", "100")
+        assert memory._tracemalloc_trigger_mib() == 100.0
+    finally:
+        memory._memory_gate = None
+
+
+def test_a_working_gate_still_gets_its_growth_attributed(caplog, monkeypatch):
+    monkeypatch.delenv("VULQUANTAFS_TRACEMALLOC", raising=False)
+    monkeypatch.delenv("VULQUANTAFS_TRACEMALLOC_TRIGGER_MIB", raising=False)
+    tracemalloc.stop()
+    memory.configure_memory_gate(2048)
+    try:
+        # Past the gate's pressure line the sampler must be tracing:
+        # this is the reading the December run flattened out at, four
+        # MiB under a static trigger that never fired.
+        memory.ensure_tracemalloc_for_pressure(1844.0)
+        assert tracemalloc.is_tracing()
+        assert [
+            record
+            for record in caplog.records
+            if "tracemalloc started automatically" in record.getMessage()
+        ]
+    finally:
+        tracemalloc.stop()
+        memory._pressure_started = False
+        memory._memory_gate = None
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+class TestMemoryGateRelief:
+    def test_the_first_closure_runs_a_relief_pass_and_reopens_on_relief(
+        self, caplog, monkeypatch
+    ):
+        clock = _Clock()
+        monkeypatch.setattr(memory, "time", clock)
+        monkeypatch.setattr(memory.gc, "collect", lambda: 7)
+        monkeypatch.setattr(memory, "trim_if_enabled", lambda: 12.5)
+        monkeypatch.setattr(memory, "_cgroup_memory_limit_mib", lambda: 1000.0)
+        resident = {"mib": 950.0}
+        monkeypatch.setattr(memory, "_resident_mib", lambda: resident["mib"])
+
+        gate = memory.MemoryGate()
+
+        assert gate.admit() is False
+        assert [record for record in caplog.records if "relief pass" in record.msg]
+        assert any(
+            "collected 7 object(s)" in record.getMessage() for record in caplog.records
+        )
+
+        # The relief freed nothing measurable, so the next refusal inside
+        # the relief interval runs no second pass.
+        caplog.clear()
+        clock.now += 60.0
+        assert gate.admit() is False
+        assert not [record for record in caplog.records if "relief pass" in record.msg]
+
+        clock.now += memory.GATE_RELIEF_INTERVAL_SECONDS
+        assert gate.admit() is False
+        assert [record for record in caplog.records if "relief pass" in record.msg]
+
+        # The relief eventually drops the reading below the pressure
+        # line; the gate reopens and says so once.
+        caplog.clear()
+        caplog.set_level(logging.INFO)
+        resident["mib"] = 500.0
+        assert gate.admit() is True
+        assert gate.admit() is True
+        reopens = [
+            record for record in caplog.records if "Memory gate reopened" in record.msg
+        ]
+        assert len(reopens) == 1
+
+    def test_the_closed_warning_repeats_once_per_interval(self, caplog, monkeypatch):
+        clock = _Clock()
+        monkeypatch.setattr(memory, "time", clock)
+        monkeypatch.setattr(memory, "trim_if_enabled", lambda: 0.0)
+        monkeypatch.setattr(memory, "_cgroup_memory_limit_mib", lambda: 1000.0)
+        monkeypatch.setattr(memory, "_resident_mib", lambda: 950.0)
+
+        gate = memory.MemoryGate()
+
+        for _ in range(5):
+            assert gate.admit() is False
+        closed = [
+            record for record in caplog.records if "Memory gate closed" in record.msg
+        ]
+        assert len(closed) == 1
+
+        clock.now += memory.GATE_WARNING_INTERVAL_SECONDS + 1.0
+        assert gate.admit() is False
+        closed = [
+            record for record in caplog.records if "Memory gate closed" in record.msg
+        ]
+        assert len(closed) == 2
+        assert "4 refusals since the previous warning" in closed[1].getMessage()
 
 
 def test_a_memory_growth_logs_the_top_allocation_sites(caplog, monkeypatch):
