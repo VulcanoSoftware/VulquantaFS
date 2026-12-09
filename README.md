@@ -36,7 +36,19 @@ server.
 * Optional RAID-1-style channel redundancy with automatic failover
 * Optional local disk cache with write-back uploads and multi-source
   downloads
-* Telegram Mini App with a file explorer and background task management
+* Optional per-service outbound proxies (SOCKS4/SOCKS5/SOCKS5H, HTTP,
+  HTTPS) for Telegram, Discord, GitHub and GitLab traffic, each with its
+  own kill switch — a configured proxy never silently falls back to a
+  direct connection
+* Configurable soft RAM budget; large transfers always stream through
+  bounded buffers, and reaching the budget defers new heavyweight work
+  instead of killing the process
+* A startup banner with system/software facts and the effective
+  configuration (secrets redacted), plus a narrated one-Ctrl+C graceful
+  shutdown
+* Admin-only simulated outage statuses for Telegram, Discord, GitHub
+  and GitLab, shown on the public status endpoints — simulation never
+  touches the real services
 
 ## Getting started
 
@@ -62,7 +74,7 @@ server.
 | Mirroring, redundancy and the promotion runbook | [Redundancy, Mirroring & Disaster Recovery](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/redundancy-and-mirroring/) |
 | Local cache, transfer tuning and large folders | [Local Cache & Performance Tuning](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/cache-and-performance/) |
 | At-rest encryption, master salt and passphrase | [Security & At-Rest Encryption](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/encryption/) |
-| Manager API and Telegram Mini App | [Management API](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/management-api/) · [Telegram Mini App](https://vulcanosoftware.github.io/VulquantaFS/docs/users/mini-app/) |
+| Manager API, memory budget, proxies and outage simulation | [Management API](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/management-api/) · [Configuration Reference](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/configuration/) |
 | Deployment with Docker, compose, systemd or Kubernetes | [Deployment](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/deployment/) |
 | Fork setup: publish under your own name | [Fork Setup & Self-Publishing](https://vulcanosoftware.github.io/VulquantaFS/docs/developers/fork-setup/) |
 | Questions and known issues | [FAQ](https://vulcanosoftware.github.io/VulquantaFS/docs/users/faq/) |
@@ -76,9 +88,10 @@ poetry run python main.py
 
 The [developer guide](https://vulcanosoftware.github.io/VulquantaFS/docs/developers/)
 covers the local setup, the test suite, the CI workflows, the release
-process and the preview builds. Releases follow
-[SemVer](https://semver.org/) and are recorded in
-[CHANGELOG.md](CHANGELOG.md) under `[Unreleased]`.
+process and the preview builds. Pull requests from `preview/*` branches
+get automatic GitHub Pages previews (linked in a PR comment). Releases
+follow SemVer and are recorded in [CHANGELOG.md](CHANGELOG.md) under
+`[Unreleased]`.
 
 <details>
 <summary>Note for forks</summary>
