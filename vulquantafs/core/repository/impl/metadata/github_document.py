@@ -22,10 +22,11 @@ import logging
 from functools import partial
 from typing import Any, Optional, cast
 
-from github import Github, GithubException, GithubRetry
+from github import GithubException
 from github.ContentFile import ContentFile
 
 from vulquantafs.config import GithubRepoConfig
+from vulquantafs.config_ext import load_ext_config
 from vulquantafs.core.model import TGFSMetadata
 from vulquantafs.core.repository.impl.metadata.breaker import (
     FailFastRepository,
@@ -42,6 +43,7 @@ from vulquantafs.crypto.metadata_blob import (
     is_encrypted_metadata_blob,
 )
 from vulquantafs.errors import MetadataNotInitialized, NoStoredMetadata, TechnicalError
+from vulquantafs.netproxy import github_client
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +81,11 @@ class GithubDocumentMetadataRepository(IMetaDataRepository):
         # wrapper refuses this store's calls while the service stays
         # unreachable instead of paying the connection timeout per call,
         # mirroring the tree store.
-        raw = Github(config.access_token, retry=GithubRetry(total=1)).get_repo(
+        # Per-service proxy (issue #30): when ``network.backends.github``
+        # is configured the PyGithub session rides it (ignoring the
+        # process environment); otherwise construction is unchanged.
+        proxy_url = load_ext_config().network.for_service("github").proxy
+        raw = github_client(config.access_token, proxy_url).get_repo(
             config.repo, lazy=True
         )
         self._breaker = StoreCircuitBreaker(probe_github_branch(raw, config.commit))
@@ -242,9 +248,9 @@ class GithubDocumentMetadataRepository(IMetaDataRepository):
 
         Text exactly as the tree stores commit it, so every store carries an
         interchangeable copy: sealed with the metadata blob key when at-rest
-        encryption is enabled -- the snapshot names files -- and
-        base64-encoded otherwise. ``False`` when the branch does not exist,
-        since without one there is nothing worth backing up.
+        encryption is enabled -- the snapshot names files -- and base64-encoded
+        otherwise. ``False`` when the branch does not exist, since without one
+        there is nothing worth backing up.
         """
         if self._blob_key is not None:
             text = encrypt_metadata_blob(self._blob_key, data)
