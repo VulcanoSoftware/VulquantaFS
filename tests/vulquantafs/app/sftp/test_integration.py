@@ -259,7 +259,12 @@ async def test_cold_listing_and_sequential_remove_do_not_wait_for_backend(
                 flush = asyncio.create_task(api.flush_removals())
                 try:
                     await asyncio.wait_for(mirror_started.wait(), timeout=2)
-                    async with asyncio.timeout(15):
+                    # Journal-backed removes stay fast in isolation, but a
+                    # coverage-instrumented CI runner can slow 2639 sequential
+                    # round trips past a tight bound. A regression blocks until
+                    # mirror_available is released below, so a generous bound
+                    # still catches it.
+                    async with asyncio.timeout(60):
                         for i in range(1, 2640):
                             await sftp.remove(f"/notes/batch/file-{i}")
                     assert not folder.find_files()
