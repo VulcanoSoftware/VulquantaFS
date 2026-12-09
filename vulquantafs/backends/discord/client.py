@@ -29,6 +29,7 @@ import discord
 from discord.utils import snowflake_time
 
 from vulquantafs.errors import MessageNotFound, TechnicalError
+from vulquantafs.netproxy import make_aiohttp_connector
 from vulquantafs.reqres import Document, MessageResp
 
 logger = logging.getLogger(__name__)
@@ -88,16 +89,29 @@ def is_transient(ex: Exception) -> bool:
 class DiscordBotAPI:
     """One logged-in bot, addressing channels by id."""
 
-    def __init__(self, bot: discord.Client, name: str = "discord-bot"):
+    def __init__(
+        self,
+        bot: discord.Client,
+        name: str = "discord-bot",
+        proxy_url: Optional[str] = None,
+    ):
         self._bot = bot
         self.name = name
+        self._proxy_url = proxy_url
         self._http: Optional[aiohttp.ClientSession] = None
 
     # -- plumbing ----------------------------------------------------------
 
     async def _session(self) -> aiohttp.ClientSession:
         if self._http is None or self._http.closed:
-            self._http = aiohttp.ClientSession()
+            if self._proxy_url:
+                # CDN downloads ride the same per-service proxy as the
+                # gateway/REST client (issue #30); never direct.
+                self._http = aiohttp.ClientSession(
+                    connector=make_aiohttp_connector(self._proxy_url)
+                )
+            else:
+                self._http = aiohttp.ClientSession()
         return self._http
 
     async def _channel(self, channel_id: int) -> Any:
@@ -153,7 +167,6 @@ class DiscordBotAPI:
 
     async def edit_text(self, channel_id: int, message_id: int, text: str) -> int:
         message = await self._fetch(channel_id, message_id)
-        # A text-only message; drop any attachment an overflow left behind.
         await message.edit(content=text, attachments=[])
         return message.id
 
@@ -225,7 +238,7 @@ class DiscordBotAPI:
                 await channel.delete_messages([discord.Object(id=mid) for mid in batch])
             except discord.NotFound:
                 # Some of them are gone already; the rest still have to go.
-                for mid in batch:
+                for mid in old:
                     await self._delete_one(channel, mid)
 
         for mid in old:
@@ -331,6 +344,7 @@ LOGIN_RETRY_INTERVAL = 5.0
 
 async def login_as_bot(
     token: str,
+    proxy_url: Optional[str] = None,
     max_attempts: int = LOGIN_MAX_ATTEMPTS,
     retry_interval: float = LOGIN_RETRY_INTERVAL,
 ) -> discord.Client:
@@ -343,7 +357,7 @@ async def login_as_bot(
     """
     last: Optional[Exception] = None
     for attempt in range(1, max_attempts + 1):
-        bot = _new_bot()
+        bot = _new_bot(proxy_url)
         try:
             await bot.login(token)
             await _connect(bot)
@@ -366,12 +380,16 @@ async def login_as_bot(
     ) from last
 
 
-def _new_bot() -> discord.Client:
+def _new_bot(proxy_url: Optional[str] = None) -> discord.Client:
     intents = discord.Intents.default()
     intents.message_content = True
     intents.guilds = True
 
-    bot = discord.Client(intents=intents)
+    # The connector carries gateway and REST traffic alike, so a
+    # configured per-service proxy (issue #30) covers everything this
+    # bot does; without one the stock connector is used unchanged.
+    connector = make_aiohttp_connector(proxy_url) if proxy_url else None
+    bot = discord.Client(intents=intents, connector=connector)
 
     @bot.event
     async def on_ready():
