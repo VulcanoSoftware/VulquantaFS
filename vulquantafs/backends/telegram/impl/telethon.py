@@ -27,6 +27,7 @@ from telethon.tl.types import InputDocumentFileLocation, PeerChannel
 from vulquantafs.backends.telegram.interface import ITDLibClient
 from vulquantafs.config import Config, get_config
 from vulquantafs.errors import RpcTimeoutError, TechnicalError, UnDownloadableMessage
+from vulquantafs.netproxy import parse_proxy, telethon_proxy
 from vulquantafs.reqres import (
     DeleteMessagesReq,
     Document,
@@ -80,6 +81,11 @@ TELEGRAM_DATACENTERS: Tuple[Tuple[int, str, int], ...] = (
     (5, "91.108.56.130", 443),
 )
 T = TypeVar("T")
+
+
+def _client_proxy(proxy_url: Optional[str]):
+    """Telethon's ``proxy=`` tuple for the configured Telegram proxy, if any."""
+    return telethon_proxy(parse_proxy(proxy_url)) if proxy_url else None
 
 
 class _RPCOnlyTelegramClient(TelegramClient):
@@ -623,7 +629,7 @@ async def _disconnect_after_startup_failure(client: TelegramClient) -> None:
 
 
 async def open_extra_connections(
-    config: Config, client: TelegramClient
+    config: Config, client: TelegramClient, proxy_url: Optional[str] = None
 ) -> List[TelegramClient]:
     """Open the additional connections ``connection_pool_size`` asks for.
 
@@ -638,6 +644,7 @@ async def open_extra_connections(
         return []
 
     session_string = client.session.save()  # type: ignore[attr-defined]
+    proxy = _client_proxy(proxy_url)
     connections: List[TelegramClient] = []
     pending: TelegramClient | None = None
     try:
@@ -649,6 +656,7 @@ async def open_extra_connections(
                     config.telegram.api_id,
                     config.telegram.api_hash,
                     receive_updates=False,
+                    proxy=proxy,
                 )
                 await pending.connect()
                 connections.append(pending)
@@ -675,20 +683,21 @@ async def open_extra_connections(
     return connections
 
 
-async def login_as_account(config: Config) -> TelegramClient:
+async def login_as_account(config: Config, proxy_url: Optional[str] = None) -> TelegramClient:
     if not config.telegram.account:
         raise TechnicalError("Account configuration is missing")
 
     api_id = config.telegram.api_id
     api_hash = config.telegram.api_hash
+    proxy = _client_proxy(proxy_url)
 
     session = Session(config.telegram.account.session_file)
     if sess := session.get():
-        client = _RPCOnlyTelegramClient(sess, api_id, api_hash, receive_updates=False)
+        client = _RPCOnlyTelegramClient(sess, api_id, api_hash, receive_updates=False, proxy=proxy)
         await client.connect()
     else:
         client = _RPCOnlyTelegramClient(
-            StringSession(), api_id, api_hash, receive_updates=False
+            StringSession(), api_id, api_hash, receive_updates=False, proxy=proxy
         )
         await client.connect()
 
@@ -716,9 +725,10 @@ async def login_as_account(config: Config) -> TelegramClient:
     return client
 
 
-async def login_as_bots(config: Config) -> List[TelegramClient]:
+async def login_as_bots(config: Config, proxy_url: Optional[str] = None) -> List[TelegramClient]:
     api_id = config.telegram.api_id
     api_hash = config.telegram.api_hash
+    proxy = _client_proxy(proxy_url)
 
     bot_tokens = config.telegram.bot.tokens or [config.telegram.bot.token]
     timeout = config.telegram.bot.login_timeout_s
@@ -752,6 +762,7 @@ async def login_as_bots(config: Config) -> List[TelegramClient]:
                 api_id,
                 api_hash,
                 receive_updates=False,
+                proxy=proxy,
             )
             if sess is None:
                 dc_id, dc_ip, dc_port = dc_order[attempts % len(dc_order)]
