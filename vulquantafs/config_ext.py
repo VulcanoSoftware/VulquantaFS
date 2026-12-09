@@ -44,7 +44,6 @@ and proxy URLs have their userinfo stripped.
 from __future__ import annotations
 
 import os
-import re
 from dataclasses import dataclass, field
 from typing import Optional
 from urllib.parse import urlparse, urlunparse
