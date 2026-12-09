@@ -203,12 +203,18 @@ class TestManagerApp:
     @pytest.mark.asyncio
     async def test_get_tasks_filtered_by_path(self, manager_app, mocker):
         mock_task_store = mocker.patch("vulquantafs.app.manager.app.task_store")
-        mock_task_store.get_tasks_under_path = mocker.AsyncMock(return_value=[])
+        mock_tasks = [
+            mocker.Mock(
+                to_dict=mocker.Mock(return_value={"id": "2", "path": "/specific"})
+            )
+        ]
+        mock_task_store.get_tasks_under_path = mocker.AsyncMock(return_value=mock_tasks)
 
         client = TestClient(manager_app)
         response = client.get("/tasks?path=/specific")
 
         assert response.status_code == 200
+        assert response.json() == [{"id": "2", "path": "/specific"}]
         mock_task_store.get_tasks_under_path.assert_called_once_with("/specific")
 
     @pytest.mark.asyncio
@@ -224,6 +230,7 @@ class TestManagerApp:
 
         assert response.status_code == 200
         assert response.json() == {"id": "task123", "status": "running"}
+        mock_task_store.get_task.assert_called_once_with("task123")
 
     @pytest.mark.asyncio
     async def test_get_task_not_found(self, manager_app, mocker):
