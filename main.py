@@ -373,10 +373,7 @@ async def main():
             "pending operations"
         )
         memory_task.cancel()
-        try:
-            await memory_task
-        except asyncio.CancelledError:
-            pass
+        await asyncio.gather(memory_task, return_exceptions=True)
         for worker in workers:
             await _shutdown_step("a replication worker", worker.stop())
         await _shutdown_step("the metadata heal worker", heal_worker.stop())
