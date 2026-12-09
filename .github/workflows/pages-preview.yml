@@ -1,0 +1,198 @@
+name: Pages preview
+
+# Preview deployments for pull requests opened from preview/* branches
+# (issue #30, section 6). Each such PR gets a stable preview under
+#   https://<owner>.github.io/<repo>/pr-preview/<pr-number>/
+# carrying that PR's web frontend (configuration generator, outage/status
+# page, ...) and documentation, overlaid on the live gh-pages site.
+# Production deployments (gh-pages.yml) are untouched: previews only ever
+# write pr-preview/<pr-number>/, and closing a PR removes exactly that
+# directory. Fork PRs get no preview (they cannot write to this repo).
+# This very workflow is dogfooded by every preview/* PR, including the
+# one that introduced it.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  deploy:
+    name: Deploy preview
+    if: >-
+      github.event.action != 'closed' &&
+      startsWith(github.event.pull_request.head.ref, 'preview/') &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    concurrency:
+      group: pages-preview-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the PR head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Compute preview paths
+        id: paths
+        run: |
+          repo="${GITHUB_REPOSITORY#*/}"
+          echo "base_path=/${repo}/pr-preview/${{ github.event.pull_request.number }}" >> "$GITHUB_OUTPUT"
+          echo "preview_dir=pr-preview/${{ github.event.pull_request.number }}" >> "$GITHUB_OUTPUT"
+
+      - name: Build the web frontend (config generator, outage page, ...)
+        working-directory: vulquantafs-gh-pages
+        env:
+          NEXT_BASE_PATH: ${{ steps.paths.outputs.base_path }}
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build the documentation
+        id: docs
+        continue-on-error: true
+        working-directory: docusaurus
+        env:
+          DOCS_BASE_URL: ${{ steps.paths.outputs.base_path }}/docs/
+        run: |
+          npm ci
+          npm run build
+
+      - name: Check out the live site (gh-pages)
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: site
+
+      - name: Assemble and publish the preview
+        id: publish
+        env:
+          PREVIEW_DIR: ${{ steps.paths.outputs.preview_dir }}
+          DOCS_OUTCOME: ${{ steps.docs.outcome }}
+        run: |
+          set -euo pipefail
+          rm -rf "site/${PREVIEW_DIR}"
+          mkdir -p "site/${PREVIEW_DIR}"
+          cp -a vulquantafs-gh-pages/out/. "site/${PREVIEW_DIR}/"
+          if [ "${DOCS_OUTCOME}" = "success" ] && [ -d docusaurus/build ]; then
+            mkdir -p "site/${PREVIEW_DIR}/docs"
+            cp -a docusaurus/build/. "site/${PREVIEW_DIR}/docs/"
+            echo "docs_built=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "docs_built=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Documentation build unavailable; this preview ships without /docs/."
+          fi
+          cd site
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Preview content unchanged."
+          else
+            git commit -m "Preview PR #${{ github.event.pull_request.number }} (${{ github.event.pull_request.head.sha }})"
+            git pull --rebase origin gh-pages
+            git push origin HEAD:gh-pages
+          fi
+
+      - name: Comment preview links on the PR
+        if: success()
+        uses: actions/github-script@v7
+        env:
+          PREVIEW_BASE: ${{ steps.paths.outputs.base_path }}
+          DOCS_BUILT: ${{ steps.publish.outputs.docs_built }}
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const base = `https://${owner.toLowerCase()}.github.io/${repo}${process.env.PREVIEW_BASE}/`;
+            const marker = `<!-- vulquantafs-pages-preview:${pr.number} -->`;
+            const links = [
+              `- **Preview:** ${base}`,
+              `- **Configuration generator:** ${base}config-generator/`,
+              `- **Outage / status page:** ${base}outage/`,
+            ];
+            if (process.env.DOCS_BUILT === 'true') {
+              links.push(`- **Documentation:** ${base}docs/`);
+            }
+            const body = [
+              marker,
+              `✅ **Preview deployed** for PR #${pr.number} from \`${pr.head.ref}\` at commit \`${pr.head.sha.slice(0, 12)}\`.`,
+              '',
+              ...links,
+              '',
+              'Production deployment is unaffected. This preview is removed automatically when the PR is closed.',
+            ].join('\n');
+            const { data: comments } = await github.rest.issues.listComments({
+              owner, repo, issue_number: pr.number,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body });
+            }
+
+      - name: Comment preview failure on the PR
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const marker = `<!-- vulquantafs-pages-preview:${pr.number} -->`;
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const body = [
+              marker,
+              `❌ **Preview deployment failed** for PR #${pr.number} at commit \`${pr.head.sha.slice(0, 12)}\`.`,
+              '',
+              `See the workflow run for details: ${runUrl}`,
+            ].join('\n');
+            const { data: comments } = await github.rest.issues.listComments({
+              owner, repo, issue_number: pr.number,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body });
+            }
+
+  cleanup:
+    name: Remove preview
+    if: >-
+      github.event.action == 'closed' &&
+      startsWith(github.event.pull_request.head.ref, 'preview/') &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the live site (gh-pages)
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+
+      - name: Remove this PR's preview directory
+        env:
+          PREVIEW_DIR: pr-preview/${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          rm -rf "${PREVIEW_DIR}"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No preview directory to remove."
+          else
+            git commit -m "Remove preview PR #${{ github.event.pull_request.number }}"
+            git pull --rebase origin gh-pages
+            git push origin HEAD:gh-pages
+          fi
