@@ -53,5 +53,10 @@ EXPOSE 2222
 # return "~/.vulquantafs" literally and the config is looked for under /app/~/.vulquantafs.
 ENV VULQUANTAFS_DATA_DIR=/home/vulquantafs/.vulquantafs
 
+# The commit this image was built from, shown by the startup banner.
+# docker-publish.yml passes it as a build arg; local builds keep "unknown".
+ARG VULQUANTAFS_COMMIT=unknown
+ENV VULQUANTAFS_COMMIT=${VULQUANTAFS_COMMIT}
+
 # Run the application
 CMD ["python", "main.py"]
