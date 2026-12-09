@@ -24,7 +24,7 @@ async def login(config: Config) -> List[DiscordBotAPI]:
     if config.discord is None:
         raise ValueError("configuration block 'backends.discord' is missing")
     # Per-service outbound proxy (issue #30): when configured, every
-    # Discord008 connection -- gateway, REST and CDN downloads -- goes
+    # Discord connection -- gateway, REST and CDN downloads -- goes
     # through it and never falls back to a direct connection.
     proxy_url = load_ext_config().network.for_service("discord").proxy
     results = await asyncio.gather(
