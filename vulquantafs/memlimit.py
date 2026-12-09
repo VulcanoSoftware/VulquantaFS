@@ -22,7 +22,6 @@ streaming, which this module does not change.
 
 from __future__ import annotations
 
-import os
 import platform
 from dataclasses import dataclass, field
 from typing import Callable, Optional
