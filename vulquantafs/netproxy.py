@@ -39,10 +39,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import ipaddress
+import logging
 import ssl
 from dataclasses import dataclass
 from typing import Any, Optional
 from urllib.parse import unquote, urlparse, urlunparse
+
+logger = logging.getLogger(__name__)
 
 SUPPORTED_SCHEMES = frozenset({"socks4", "socks5", "socks5h", "http", "https"})
 SERVICES = ("telegram", "discord", "github", "gitlab")
@@ -173,8 +176,7 @@ def telethon_proxy(parsed: ParsedProxy) -> tuple:
     }
     if parsed.scheme not in mapping:
         raise ValueError(
-            f"the telegram backend cannot speak {parsed.scheme} proxies; "
-            "use socks4, socks5, socks5h or http"
+            f"telethon cannot use a {parsed.scheme} proxy"
         )
     base = (mapping[parsed.scheme], parsed.host, parsed.port, parsed.rdns)
     if parsed.username is not None:
@@ -457,8 +459,8 @@ async def check_proxy(
     finally:
         try:
             writer.close()
-        except Exception:
-            pass
+        except Exception as ex:
+            logger.debug("Closing proxy check connection failed: %s", ex)
 
 
 async def check_service_proxy(
