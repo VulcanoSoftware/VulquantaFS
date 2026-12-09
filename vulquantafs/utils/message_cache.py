@@ -16,6 +16,8 @@ DEFAULT_SIZE = 1024
 # so a folder with more files than this evicts its own descriptors before
 # the next listing could reuse them.
 _id_cache_size = DEFAULT_SIZE
+# Whether the caches are currently halved by the memory guard.
+_shrunk = False
 
 
 class MessageCache(Generic[K, V]):
@@ -70,3 +72,25 @@ def set_message_cache_size(size: int) -> None:
     _id_cache_size = size
     for cache in global_message_cache.values():
         cache.id.set_size(size)
+
+
+def shrink_message_caches() -> None:
+    """Halve every message cache under memory pressure.
+
+    The memory guard's trim handler: the entries come back on the next
+    listing, so a halved cache only costs a few extra descriptor reads
+    while the pressure lasts.
+    """
+    global _shrunk
+    size = _id_cache_size
+    if _shrunk:
+        # Already halved once: drop the entries instead of shrinking the
+        # same size over and over, which would never evict anything.
+        for cache in global_message_cache.values():
+            cache.id.set_size(1)
+            cache.id.set_size(size)
+        _shrunk = False
+    else:
+        for cache in global_message_cache.values():
+            cache.id.set_size(max(1, size // 2))
+        _shrunk = True

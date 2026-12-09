@@ -90,6 +90,20 @@ class ChunkCache:
         for key in stale:
             self._size -= len(self._blocks.pop(key))
 
+    def trim(self, fraction: float) -> None:
+        """Evict the least recently used part of the cache.
+
+        The memory guard calls this under pressure: ``0.5`` gives half
+        the cache's bytes back while the most recently used blocks, the
+        ones a running read still needs, stay.
+        """
+        if not self.enabled:
+            return
+        target = int(self._budget * (1.0 - fraction))
+        while self._size > target and self._blocks:
+            _, evicted = self._blocks.popitem(last=False)
+            self._size -= len(evicted)
+
     def clear(self) -> None:
         self._blocks.clear()
         self._size = 0

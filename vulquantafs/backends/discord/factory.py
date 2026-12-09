@@ -12,6 +12,32 @@ from .store import DiscordStore
 logger = logging.getLogger(__name__)
 
 
+def client_proxy_kwargs(config: Config) -> Optional[dict]:
+    """The discord.Client arguments that route traffic through the proxy.
+
+    An HTTP(S) proxy is handed to discord.py as its ``proxy`` option; a
+    SOCKS proxy needs an ``aiohttp-socks`` connector instead. ``None``
+    when no proxy is assigned to Discord.
+    """
+    if config.proxies is None:
+        return None
+    assignment = config.proxies.for_service("discord")
+    if assignment is None:
+        return None
+    entry = assignment.entry
+    if entry.scheme.startswith("socks"):
+        from aiohttp_socks import ProxyConnector
+
+        logger.info("Discord: routing through proxy %s", entry.masked)
+        return {
+            "connector": ProxyConnector.from_url(
+                entry.socks_url, rdns=entry.scheme == "socks5h"
+            )
+        }
+    logger.info("Discord: routing through proxy %s", entry.masked)
+    return entry.discord_proxy_kwargs()
+
+
 async def login(config: Config) -> List[DiscordBotAPI]:
     """Log every configured bot in, concurrently.
 
@@ -22,8 +48,12 @@ async def login(config: Config) -> List[DiscordBotAPI]:
     already made it in, like the sequential login did."""
     if config.discord is None:
         raise ValueError("configuration block 'backends.discord' is missing")
+    proxy_kwargs = client_proxy_kwargs(config)
     results = await asyncio.gather(
-        *(login_as_bot(token) for token in config.discord.bot_tokens),
+        *(
+            login_as_bot(token, client_kwargs=proxy_kwargs)
+            for token in config.discord.bot_tokens
+        ),
         return_exceptions=True,
     )
     bots: List[DiscordBotAPI] = []

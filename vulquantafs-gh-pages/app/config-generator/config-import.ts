@@ -31,6 +31,10 @@ import {
   MetadataPushMode,
   MetadataType,
   MirrorMode,
+  PROXY_SCHEMES,
+  PROXY_SERVICES,
+  ProxyScheme,
+  ProxyService,
   StoreConfig,
   SyncMode,
   TransferConfig,
@@ -556,6 +560,92 @@ const readDiscord = (
   };
 };
 
+const PROXY_SCHEME_NAMES: readonly ProxyScheme[] = PROXY_SCHEMES;
+const PROXY_SERVICE_NAMES: readonly ProxyService[] = PROXY_SERVICES;
+
+// The proxies block, back on the form. A service written as a plain name
+// inherits the block's kill switch; a mapping carries its own.
+const readProxies = (raw: unknown, config: ConfigData, notes: Notes): void => {
+  const data = asMapping(raw);
+  notes.unknownKeys("proxies", data, ["entries", "services", "kill_switch"]);
+  const globalKillSwitch = asBoolean(data.kill_switch, false);
+  const entriesRaw = asMapping(data.entries);
+  const entryNames = Object.keys(entriesRaw);
+  const entries = entryNames
+    .map((name) => {
+      const entry = asMapping(entriesRaw[name]);
+      notes.unknownKeys(`proxies.entries.${name}`, entry, [
+        "scheme",
+        "host",
+        "port",
+        "username",
+        "password",
+      ]);
+      const scheme = notes.choice(
+        `proxies.entries.${name}.scheme`,
+        entry.scheme,
+        PROXY_SCHEME_NAMES,
+        "socks5"
+      );
+      return {
+        name,
+        scheme,
+        host: asString(entry.host),
+        port: asNumber(entry.port, 1080),
+        username: asString(entry.username),
+        password: asString(entry.password),
+      };
+    })
+    .filter((entry) => entry.host !== "");
+  if (entries.length === 0) {
+    notes.add(
+      "proxies: no usable entries (a proxy needs at least a host); the block was left off"
+    );
+    return;
+  }
+  const servicesRaw = asMapping(data.services);
+  const services = { ...config.proxies.services };
+  Object.keys(servicesRaw).forEach((service) => {
+    if (!PROXY_SERVICE_NAMES.includes(service as ProxyService)) {
+      notes.add(
+        `proxies.services.${service} is not a service this form knows and was left out`
+      );
+      return;
+    }
+    const value = servicesRaw[service];
+    let proxyName: string;
+    let killSwitch: boolean;
+    if (typeof value === "string") {
+      proxyName = asString(value);
+      killSwitch = globalKillSwitch;
+    } else {
+      const mapping = asMapping(value);
+      notes.unknownKeys(`proxies.services.${service}`, mapping, [
+        "proxy",
+        "kill_switch",
+      ]);
+      proxyName = asString(mapping.proxy);
+      killSwitch = asBoolean(mapping.kill_switch, globalKillSwitch);
+    }
+    if (!entriesRaw[proxyName]) {
+      notes.add(
+        `proxies.services.${service} points at unknown proxy '${proxyName}' and was left out`
+      );
+      return;
+    }
+    services[service as ProxyService] = {
+      proxy: proxyName,
+      kill_switch: killSwitch,
+    };
+  });
+  config.proxies = {
+    enabled: true,
+    kill_switch: globalKillSwitch,
+    entries,
+    services,
+  };
+};
+
 export const importConfig = (text: string): ImportedConfig => {
   const doc = yaml.load(text, { schema: yaml.FAILSAFE_SCHEMA });
   if (!isMapping(doc)) {
@@ -589,11 +679,15 @@ export const importConfig = (text: string): ImportedConfig => {
     "backends",
     "stores",
     "filesystems",
+    "proxies",
     "vulquantafs",
     "tgdcfs",
     "tgfs",
     "telegram",
   ]);
+  if (doc.proxies !== undefined) {
+    readProxies(doc.proxies, config, notes);
+  }
 
   // Backend credentials: ``backends.telegram``, or top-level ``telegram``
   // in the tgfs layout.
@@ -674,6 +768,7 @@ export const importConfig = (text: string): ImportedConfig => {
     "encryption",
     "cache",
     "listing",
+    "memory",
     ...(legacyLayout ? ["metadata"] : []),
   ]);
   config.vulquantafs.users = readUsers(app.users, notes);
@@ -724,6 +819,14 @@ export const importConfig = (text: string): ImportedConfig => {
   );
   config.vulquantafs.cache = readCache(app.cache, notes);
   config.vulquantafs.listing = readListing(app.listing, notes);
+  if (isMapping(app.memory)) {
+    const memory = app.memory;
+    notes.unknownKeys("vulquantafs.memory", memory, ["max_ram_mb"]);
+    const maxRam = asNumber(memory.max_ram_mb, 0);
+    if (maxRam > 0) {
+      config.vulquantafs.memory = { enabled: true, max_ram_mb: maxRam };
+    }
+  }
   config.vulquantafs.encryption = readEncryption(
     app.encryption,
     config.vulquantafs.encryption,

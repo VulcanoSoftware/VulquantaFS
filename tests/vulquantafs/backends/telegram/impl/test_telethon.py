@@ -1046,7 +1046,11 @@ class TestLoginAsAccount:
         result = await login_as_account(mock_config)
 
         MockTelegramClient.assert_called_once_with(
-            mock_session_string, 12345, "test_api_hash", receive_updates=False
+            mock_session_string,
+            12345,
+            "test_api_hash",
+            receive_updates=False,
+            proxy=mock_config.proxies.for_service.return_value.entry.telethon_proxy.return_value,
         )
         mock_client.connect.assert_called_once()
         assert result == mock_client
@@ -1324,7 +1328,11 @@ class TestLoginAsBots:
         result = await login_as_bots(mock_config_single_token)
 
         MockTelegramClient.assert_called_once_with(
-            existing_session, 12345, "test_api_hash", receive_updates=False
+            existing_session,
+            12345,
+            "test_api_hash",
+            receive_updates=False,
+            proxy=mock_config_single_token.proxies.for_service.return_value.entry.telethon_proxy.return_value,
         )
         mock_client.connect.assert_called_once()
         mock_client.start.assert_not_called()  # Should not start if session exists

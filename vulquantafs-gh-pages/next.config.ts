@@ -14,6 +14,11 @@ const dockerHubNamespace = (
   process.env.DOCKERHUB_NAMESPACE || owner
 ).toLowerCase();
 
+// The preview workflow builds pull requests into a subfolder of the Pages
+// site (…/<repo>/previews/pr-<number>/) and moves the whole base path there
+// through PAGES_BASE_PATH. Unset, the site is served from its regular root.
+const basePath = process.env.PAGES_BASE_PATH || `/${repo}`;
+
 const nextConfig: NextConfig = {
   output: "export",
   trailingSlash: true,
@@ -22,8 +27,8 @@ const nextConfig: NextConfig = {
   // /VulquantaFS/, and the all-lowercase spelling is a plain 404. The
   // base path therefore follows the repository name as written in
   // GITHUB_REPOSITORY, like the Pages URL below.
-  basePath: `/${repo}`,
-  assetPrefix: `/${repo}`,
+  basePath,
+  assetPrefix: basePath,
   images: {
     loader: "custom",
     loaderFile: "image-loader.js",

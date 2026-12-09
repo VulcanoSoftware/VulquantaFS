@@ -71,7 +71,7 @@ vulquantafs/
 │   ├── encrypt_metadata_names.py # One-off name decryption helper
 │   ├── measure_transfer.py     # Download piece transfer benchmarking tool
 │   └── sync_badges.py          # Regenerates the README badge block
-├── vulquantafs-gh-pages/            # Next.js web frontend & Telegram Mini App
+├── vulquantafs-gh-pages/            # Next.js web frontend
 └── docusaurus/                 # Docusaurus documentation website
 ```
 

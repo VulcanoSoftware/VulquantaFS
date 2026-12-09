@@ -30,6 +30,9 @@ dependencies = [
     "uvloop (>=0.21.0,<0.22.0) ; platform_system != \"Windows\"",
     "discord-py (>=2.5.0,<3.0.0)",
     "aiohttp (>=3.10.0,<4.0.0)",
+    "aiohttp-socks (>=0.9.0,<0.10.0)",
+    "python-socks[asyncio] (>=2.5.0,<3.0.0)",
+    "pysocks (>=1.7.1,<2.0.0)",
 ]
 
 
@@ -68,6 +71,11 @@ select = [
 ignore = [
     "E501",  # Line too long
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# The banner and the shutdown report are console output by design.
+"main.py" = ["T201"]
+"vulquantafs/utils/banner.py" = ["T201"]
 
 [tool.coverage.run]
 source = ["."]

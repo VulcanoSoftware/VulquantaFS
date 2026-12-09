@@ -8,6 +8,7 @@ from typing import Dict, List, Literal, Optional, Self, TypedDict
 import yaml
 
 from vulquantafs.backends import BACKEND_NAMES, BACKEND_PREFIXES, make_store_key
+from vulquantafs.proxy import ProxySettings
 
 logger = logging.getLogger(__name__)
 
@@ -936,6 +937,62 @@ class ListingConfig:
 
 
 @dataclass
+class MemoryConfig:
+    """How much RAM the process may use, and how tightly it is capped.
+
+    ``max_ram_mb`` is an upper bound on the process's memory use. When it
+    is set, the process cannot exceed it: the limit is installed with the
+    kernel (``RLIMIT_AS``) so further allocations fail instead of the
+    system running out, and a background guard keeps the process well
+    below the cap by trimming caches and collecting garbage before the
+    limit is reached -- the process degrades, it is never killed.
+
+    Left at ``0`` (the default) no hard cap is installed and the guard
+    derives a conservative soft cap from the machine's total RAM (60%)
+    so the caches can never grow the process into a system-wide
+    memory squeeze either.
+    """
+
+    max_ram_mb: int = 0
+    # How far below the cap the guard starts trimming, as a percentage of
+    # the cap. The default trims from 85% so a burst of allocations has
+    # headroom before the cap turns them into MemoryErrors.
+    trim_margin_percent: int = 15
+    # Seconds between the guard's memory samples.
+    check_interval_seconds: float = 2.0
+
+    @classmethod
+    def from_dict(cls, data: Optional[dict]) -> "MemoryConfig":
+        data = data or {}
+        max_ram = int(data.get("max_ram_mb", 0))
+        if max_ram < 0:
+            raise ValueError(
+                f"vulquantafs.memory.max_ram_mb cannot be negative, got {max_ram}"
+            )
+        margin = int(data.get("trim_margin_percent", cls.trim_margin_percent))
+        if not 0 < margin < 100:
+            raise ValueError(
+                f"vulquantafs.memory.trim_margin_percent must be between 1 "
+                f"and 99, got {margin}"
+            )
+        interval = float(data.get("check_interval_seconds", 2.0))
+        if interval <= 0:
+            raise ValueError(
+                f"vulquantafs.memory.check_interval_seconds must be positive, "
+                f"got {interval}"
+            )
+        return cls(
+            max_ram_mb=max_ram,
+            trim_margin_percent=margin,
+            check_interval_seconds=interval,
+        )
+
+    @property
+    def max_ram_bytes(self) -> int:
+        return self.max_ram_mb * 1024 * 1024
+
+
+@dataclass
 class TGFSConfig:
     users: dict[str, UserConfig]
     jwt: JWTConfig
@@ -946,6 +1003,7 @@ class TGFSConfig:
     transfer: TransferConfig
     cache: CacheConfig = field(default_factory=lambda: CacheConfig.disabled())
     listing: ListingConfig = field(default_factory=ListingConfig)
+    memory: MemoryConfig = field(default_factory=MemoryConfig)
 
     @classmethod
     def from_dict(cls, data: Dict) -> Self:
@@ -970,6 +1028,7 @@ class TGFSConfig:
             transfer=TransferConfig.from_dict(data.get("transfer")),
             cache=CacheConfig.from_dict(data.get("cache")),
             listing=ListingConfig.from_dict(data.get("listing")),
+            memory=MemoryConfig.from_dict(data.get("memory")),
         )
 
 
@@ -1652,6 +1711,7 @@ class Config:
     stores: Dict[str, StoreConfig] = field(default_factory=dict)
     filesystems: Dict[str, FilesystemConfig] = field(default_factory=dict)
     discord: Optional[DiscordConfig] = None
+    proxies: Optional[ProxySettings] = None
 
     def filesystem_for_store(self, store_name: str) -> Optional[FilesystemConfig]:
         """The file system whose primary is ``store_name``."""
@@ -1762,6 +1822,7 @@ class Config:
             stores=stores,
             filesystems=filesystems,
             discord=discord,
+            proxies=ProxySettings.from_dict(data.get("proxies")),
         )
 
 
@@ -1781,3 +1842,8 @@ def get_config() -> Config:
         logger.info(f"Using configuration file: {__config_file_path}")
         __config = _load_config(__config_file_path)
     return __config
+
+
+def config_file_path() -> str:
+    """The path of the config file the process was started with."""
+    return __config_file_path

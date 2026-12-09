@@ -1,0 +1,172 @@
+name: Pages preview for pull requests
+
+# Every pull request from a branch starting with "preview/" gets its own
+# preview of the GitHub Pages site -- the Next.js frontend (config generator
+# included) and the Docusaurus documentation -- published under
+# previews/pr-<number>/ on the gh-pages branch, with a comment on the PR
+# pointing at the URLs. Closing the PR removes its preview again.
+#
+# The Pages site itself is only touched at previews/pr-<number>/: the
+# production site (deployed by gh-pages.yml) lives elsewhere in that branch
+# and is never rewritten here.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: pages-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+env:
+  PR_NUMBER: ${{ github.event.pull_request.number }}
+  PREVIEW_DIR: previews/pr-${{ github.event.pull_request.number }}
+
+jobs:
+  publish:
+    if: github.event.action != 'closed' && startsWith(github.head_ref, 'preview/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: |
+            ./vulquantafs-gh-pages/package-lock.json
+            ./docusaurus/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+        working-directory: ./vulquantafs-gh-pages
+
+      - name: Build with Next.js
+        run: npm run build
+        working-directory: ./vulquantafs-gh-pages
+        # next.config.ts derives the base path, the Docker images and the
+        # Pages URL from these; the preview lives one level deeper.
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          PAGES_BASE_PATH: /${{ github.event.repository.name }}/previews/pr-${{ github.event.pull_request.number }}
+
+      - name: Install documentation dependencies
+        run: npm ci
+        working-directory: ./docusaurus
+
+      - name: Build the documentation
+        run: npm run build
+        working-directory: ./docusaurus
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          DOCS_BASE_URL: /${{ github.event.repository.name }}/previews/pr-${{ github.event.pull_request.number }}/docs/
+
+      - name: Make sure Pages serves the gh-pages branch
+        # Best effort: a fresh fork has no Pages site yet. Creating one that
+        # serves the gh-pages branch makes the preview URLs below answer;
+        # on repositories where Pages is already configured this is a no-op
+        # and a failure only means the URLs stay 404 until Pages is enabled.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method POST repos/${{ github.repository }}/pages \
+            -f "source[branch]=gh-pages" -f "source[path]=/" >/dev/null 2>&1 || true
+
+      - name: Publish the preview to the gh-pages branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git fetch origin gh-pages --depth 1 2>/dev/null; then
+            git checkout --detach origin/gh-pages
+          else
+            git checkout --orphan gh-pages-fresh
+            git rm -rf --quiet .
+          fi
+
+          rm -rf "$PREVIEW_DIR"
+          mkdir -p "$PREVIEW_DIR"
+          cp -r vulquantafs-gh-pages/out/. "$PREVIEW_DIR/"
+          cp -r docusaurus/build/. "$PREVIEW_DIR/docs/"
+
+          git add -A "$PREVIEW_DIR"
+          if git diff --cached --quiet; then
+            echo "Nothing changed since the last preview; skipping the push."
+          else
+            git commit -m "Pages preview for PR #${PR_NUMBER}"
+            git push origin HEAD:gh-pages
+          fi
+
+      - name: Comment the preview URLs on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          # The Pages host is always the lowercased owner plus the repository
+          # name as written, capitals included.
+          owner="${REPO%%/*}" repo="${REPO#*/}"
+          base="https://${owner,,}.github.io/${repo}/previews/pr-${PR_NUMBER}"
+          cat > /tmp/preview-comment.md <<__COMMENT__
+          ## 🖥️ Pages preview published
+
+          The preview site for this PR is live:
+
+          | Page | URL |
+          | --- | --- |
+          | Home | ${base}/ |
+          | Config generator | ${base}/config-generator/ |
+          | Documentation | ${base}/docs/ |
+
+          - Commit: [\`${GITHUB_SHA::7}\`](https://github.com/${REPO}/commit/${GITHUB_SHA})
+          - The preview is rebuilt on every push to this PR and removed when the PR is closed.
+          - The preview lives at \`previews/pr-${PR_NUMBER}/\` on the \`gh-pages\` branch; the production site is untouched.
+          __COMMENT__
+          gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file /tmp/preview-comment.md
+
+  cleanup:
+    if: github.event.action == 'closed' && startsWith(github.head_ref, 'preview/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Remove the preview from the gh-pages branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if ! git fetch origin gh-pages --depth 1 2>/dev/null; then
+            echo "No gh-pages branch; nothing to clean up."
+            exit 0
+          fi
+          git checkout --detach origin/gh-pages
+
+          if [ ! -d "$PREVIEW_DIR" ]; then
+            echo "No preview directory for PR #${PR_NUMBER}; nothing to clean up."
+            exit 0
+          fi
+
+          git rm -rf --quiet "$PREVIEW_DIR"
+          git commit -m "Remove Pages preview for PR #${PR_NUMBER}"
+          git push origin HEAD:gh-pages
+
+          base="https://$(echo "$REPO" | cut -d/ -f1 | tr '[:upper:]' '[:lower:]').github.io/$(echo "$REPO" | cut -d/ -f2)"
+          cat > /tmp/preview-comment.md <<__COMMENT__
+          ## 🧹 Pages preview removed
+
+          This PR is closed, so its preview site was removed:
+
+          - ~~${base}/previews/pr-${PR_NUMBER}/~~
+          __COMMENT__
+          gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file /tmp/preview-comment.md || true

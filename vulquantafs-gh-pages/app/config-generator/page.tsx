@@ -23,7 +23,7 @@ import yaml from "js-yaml";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { vscDarkPlus } from "react-syntax-highlighter/dist/esm/styles/prism";
-import { DOCKERHUB_IMAGE, GHCR_IMAGE, PAGES_URL } from "../lib/coordinates";
+import { DOCKERHUB_IMAGE, GHCR_IMAGE } from "../lib/coordinates";
 import { ColumnResizeHandle } from "../appearance/ColumnResizeHandle";
 import { CustomizePanel } from "../appearance/CustomizePanel";
 import { DEFAULT_SETTINGS, useAppearance } from "../appearance/AppearanceProvider";
@@ -50,6 +50,11 @@ import {
   FilesystemConfig,
   LISTING_DEFAULTS,
   ListingConfig,
+  MemoryConfig,
+  PROXY_SCHEMES,
+  PROXY_SERVICES,
+  ProxiesConfig,
+  ProxyScheme,
   SftpConfig,
   StoreConfig,
   SyncMode,
@@ -61,6 +66,7 @@ import {
   needsReupload,
   newFilesystem,
   newMetadataEntry,
+  newProxyEntry,
   GITLAB_DEFAULTS,
   METADATA_PUSH_DEFAULTS,
   MetadataEntry,
@@ -88,6 +94,8 @@ type ConfigUpdatePaths = {
   "vulquantafs.encryption": EncryptionConfig;
   "vulquantafs.cache": CacheConfig;
   "vulquantafs.listing": ListingConfig;
+  "vulquantafs.memory": MemoryConfig;
+  proxies: ProxiesConfig;
 };
 
 // One metadata store as it reaches the YAML: only the fields of the
@@ -760,7 +768,10 @@ export default function ConfigGenerator() {
       })
     );
 
+    const proxyBlock = proxiesYaml();
+
     const configForYaml = {
+      ...(proxyBlock !== undefined ? { proxies: proxyBlock } : {}),
       backends: {
         ...(config.telegram.enabled && telegramUsed
           ? {
@@ -871,6 +882,11 @@ export default function ConfigGenerator() {
           );
           return Object.keys(block).length ? { listing: block } : {};
         })(),
+        ...(() => {
+          const memory = config.vulquantafs.memory;
+          if (!memory.enabled || memory.max_ram_mb <= 0) return {};
+          return { memory: { max_ram_mb: memory.max_ram_mb } };
+        })(),
         encryption: (() => {
           const enc = config.vulquantafs.encryption;
           const block: {
@@ -902,6 +918,60 @@ export default function ConfigGenerator() {
     };
 
     return configForYaml;
+  };
+
+  const proxiesYaml = () => {
+    const proxies = config.proxies;
+    if (!proxies.enabled) return undefined;
+    const names = new Set(
+      proxies.entries
+        .filter((e) => e.name.trim() !== "" && e.host.trim() !== "")
+        .map((e) => e.name.trim())
+    );
+    const entries: {
+      [name: string]: {
+        scheme: string;
+        host: string;
+        port: number;
+        username?: string;
+        password?: string;
+      };
+    } = {};
+    proxies.entries
+      .filter((e) => e.name.trim() !== "" && e.host.trim() !== "")
+      .forEach((e) => {
+        entries[e.name.trim()] = {
+          scheme: e.scheme,
+          host: e.host.trim(),
+          port: e.port,
+          ...(e.username.trim() !== "" ? { username: e.username.trim() } : {}),
+          ...(e.password.trim() !== "" ? { password: e.password.trim() } : {}),
+        };
+      });
+    const services: {
+      [service: string]: string | { proxy: string; kill_switch?: boolean };
+    } = {};
+    PROXY_SERVICES.forEach((service) => {
+      const assignment = proxies.services[service];
+      if (!names.has(assignment.proxy.trim())) return;
+      const name = assignment.proxy.trim();
+      // The kill switch defaults to the global one; a service is only
+      // spelled out when it deviates from it.
+      if (assignment.kill_switch === proxies.kill_switch) {
+        services[service] = name;
+      } else {
+        services[service] = {
+          proxy: name,
+          kill_switch: assignment.kill_switch,
+        };
+      }
+    });
+    if (Object.keys(entries).length === 0) return undefined;
+    return {
+      ...(proxies.kill_switch ? { kill_switch: true } : {}),
+      entries,
+      ...(Object.keys(services).length > 0 ? { services } : {}),
+    };
   };
 
   const generateYaml = () => yaml.dump(buildConfigForYaml(), { indent: 2 });
@@ -1468,12 +1538,7 @@ export default function ConfigGenerator() {
                 VulquantaFS server will be at{" "}
                 <code>
                   http://{config.vulquantafs.server.host}:{config.vulquantafs.server.port}
-                </code>{" "}
-                {"("}Used in the{" "}
-                <a href={`${PAGES_URL}/telegram-mini-app/`}>
-                  <u>Telegram Mini App</u>
-                </a>
-                {")"}.
+                </code>.
               </Typography>
             </FormSection>
 
@@ -2084,6 +2149,323 @@ export default function ConfigGenerator() {
                     disables it. A read of a few kilobytes pulls a whole
                     block, so a larger block serves more of the reads that
                     follow and wastes more on readers that jump around.
+                  </Typography>
+                </>
+              )}
+            </FormSection>
+
+            <FormSection title="Proxies (Optional)">
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                Route VulquantaFS&apos;s outbound traffic through proxies: one
+                shared proxy or a separate one per service. Supported schemes:
+                SOCKS4, SOCKS5, SOCKS5H (hostnames resolved by the proxy), HTTP
+                and HTTPS. Nothing is sent direct: a service with a proxy
+                always talks through it.
+              </Typography>
+              <FormControlLabel
+                label="Route traffic through proxies"
+                control={
+                  <Checkbox
+                    checked={config.proxies.enabled}
+                    onChange={(e) =>
+                      updateConfig("proxies", {
+                        ...config.proxies,
+                        enabled: e.target.checked,
+                      })
+                    }
+                  />
+                }
+              />
+              {config.proxies.enabled && (
+                <>
+                  <Typography variant="subtitle2" sx={{ mt: 1 }}>
+                    Proxy Definitions
+                  </Typography>
+                  {config.proxies.entries.map((entry, index) => (
+                    <Box
+                      key={index}
+                      sx={{
+                        mb: 2,
+                        p: 1.5,
+                        border: "1px solid",
+                        borderColor: "divider",
+                        borderRadius: 1,
+                      }}
+                    >
+                      <FieldRow>
+                        <ConfigTextField
+                          label="Name"
+                          value={entry.name}
+                          onChange={(e) =>
+                            updateConfig("proxies", {
+                              ...config.proxies,
+                              entries: config.proxies.entries.map((item, i) =>
+                                i === index
+                                  ? { ...item, name: e.target.value }
+                                  : item
+                              ),
+                            })
+                          }
+                          width={140}
+                        />
+                        <FormControl size="small" sx={{ minWidth: 130 }}>
+                          <InputLabel>Scheme</InputLabel>
+                          <Select
+                            label="Scheme"
+                            value={entry.scheme}
+                            onChange={(e) =>
+                              updateConfig("proxies", {
+                                ...config.proxies,
+                                entries: config.proxies.entries.map(
+                                  (item, i) =>
+                                    i === index
+                                      ? {
+                                          ...item,
+                                          scheme: e.target.value as ProxyScheme,
+                                        }
+                                      : item
+                                ),
+                              })
+                            }
+                          >
+                            {PROXY_SCHEMES.map((scheme) => (
+                              <MenuItem key={scheme} value={scheme}>
+                                {scheme.toUpperCase()}
+                              </MenuItem>
+                            ))}
+                          </Select>
+                        </FormControl>
+                        <ConfigTextField
+                          label="Host"
+                          value={entry.host}
+                          onChange={(e) =>
+                            updateConfig("proxies", {
+                              ...config.proxies,
+                              entries: config.proxies.entries.map((item, i) =>
+                                i === index
+                                  ? { ...item, host: e.target.value }
+                                  : item
+                              ),
+                            })
+                          }
+                          width={200}
+                        />
+                        <ConfigTextField
+                          label="Port"
+                          type="number"
+                          value={entry.port}
+                          onChange={(e) =>
+                            updateConfig("proxies", {
+                              ...config.proxies,
+                              entries: config.proxies.entries.map((item, i) =>
+                                i === index
+                                  ? {
+                                      ...item,
+                                      port: parseInt(e.target.value) || 0,
+                                    }
+                                  : item
+                              ),
+                            })
+                          }
+                          width={110}
+                        />
+                      </FieldRow>
+                      <FieldRow>
+                        <ConfigTextField
+                          label="Username (optional)"
+                          value={entry.username}
+                          onChange={(e) =>
+                            updateConfig("proxies", {
+                              ...config.proxies,
+                              entries: config.proxies.entries.map((item, i) =>
+                                i === index
+                                  ? { ...item, username: e.target.value }
+                                  : item
+                              ),
+                            })
+                          }
+                          width={200}
+                        />
+                        <ConfigTextField
+                          label="Password (optional)"
+                          type="password"
+                          value={entry.password}
+                          onChange={(e) =>
+                            updateConfig("proxies", {
+                              ...config.proxies,
+                              entries: config.proxies.entries.map((item, i) =>
+                                i === index
+                                  ? { ...item, password: e.target.value }
+                                  : item
+                              ),
+                            })
+                          }
+                          width={200}
+                        />
+                      </FieldRow>
+                      {index > 0 && (
+                        <Button
+                          size="small"
+                          color="error"
+                          onClick={() =>
+                            updateConfig("proxies", {
+                              ...config.proxies,
+                              entries: config.proxies.entries.filter(
+                                (_, i) => i !== index
+                              ),
+                            })
+                          }
+                        >
+                          Remove this proxy
+                        </Button>
+                      )}
+                    </Box>
+                  ))}
+                  <Button
+                    startIcon={<Add />}
+                    onClick={() =>
+                      updateConfig("proxies", {
+                        ...config.proxies,
+                        entries: [
+                          ...config.proxies.entries,
+                          newProxyEntry(
+                            `proxy-${config.proxies.entries.length + 1}`
+                          ),
+                        ],
+                      })
+                    }
+                  >
+                    Add another proxy
+                  </Button>
+
+                  <Typography variant="subtitle2" sx={{ mt: 2 }}>
+                    Kill Switch
+                  </Typography>
+                  <FormControlLabel
+                    label="Enable the kill switch for every service (default)"
+                    control={
+                      <Checkbox
+                        checked={config.proxies.kill_switch}
+                        onChange={(e) =>
+                          updateConfig("proxies", {
+                            ...config.proxies,
+                            kill_switch: e.target.checked,
+                          })
+                        }
+                      />
+                    }
+                  />
+                  <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                    With the kill switch on, a service whose proxy is down
+                    refuses to connect at all — its traffic is blocked rather
+                    than ever reaching the internet directly.
+                  </Typography>
+
+                  <Typography variant="subtitle2" sx={{ mt: 1 }}>
+                    Per-Service Proxies
+                  </Typography>
+                  {PROXY_SERVICES.map((service) => {
+                    const assignment = config.proxies.services[service];
+                    return (
+                      <FieldRow key={service}>
+                        <FormControl size="small" sx={{ minWidth: 160 }}>
+                          <InputLabel>{service}</InputLabel>
+                          <Select
+                            label={service}
+                            value={assignment.proxy}
+                            onChange={(e) =>
+                              updateConfig("proxies", {
+                                ...config.proxies,
+                                services: {
+                                  ...config.proxies.services,
+                                  [service]: {
+                                    ...assignment,
+                                    proxy: e.target.value as string,
+                                  },
+                                },
+                              })
+                            }
+                          >
+                            {config.proxies.entries.map((entry) => (
+                              <MenuItem
+                                key={entry.name}
+                                value={entry.name.trim() || entry.name}
+                              >
+                                {entry.name}
+                              </MenuItem>
+                            ))}
+                          </Select>
+                        </FormControl>
+                        <FormControlLabel
+                          label="Kill switch"
+                          control={
+                            <Checkbox
+                              checked={assignment.kill_switch}
+                              onChange={(e) =>
+                                updateConfig("proxies", {
+                                  ...config.proxies,
+                                  services: {
+                                    ...config.proxies.services,
+                                    [service]: {
+                                      ...assignment,
+                                      kill_switch: e.target.checked,
+                                    },
+                                  },
+                                })
+                              }
+                            />
+                          }
+                        />
+                      </FieldRow>
+                    );
+                  })}
+                </>
+              )}
+            </FormSection>
+
+            <FormSection title="Memory Limit (Optional)">
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                Cap how much RAM VulquantaFS may use. Without a limit the
+                server still manages memory efficiently: the caches are
+                trimmed automatically when usage climbs, and the process stays
+                well under a fraction of the machine&apos;s total RAM. With a
+                limit set, exceeding it is impossible — the cap is enforced by
+                the operating system, and the server trims its caches and
+                sheds load as it approaches the line instead of being killed.
+              </Typography>
+              <FormControlLabel
+                label="Set a maximum RAM usage"
+                control={
+                  <Checkbox
+                    checked={config.vulquantafs.memory.enabled}
+                    onChange={(e) =>
+                      updateConfig("vulquantafs.memory", {
+                        ...config.vulquantafs.memory,
+                        enabled: e.target.checked,
+                      })
+                    }
+                  />
+                }
+              />
+              {config.vulquantafs.memory.enabled && (
+                <>
+                  <ConfigTextField
+                    label="Maximum RAM (MB)"
+                    type="number"
+                    value={config.vulquantafs.memory.max_ram_mb}
+                    onChange={(e) =>
+                      updateConfig("vulquantafs.memory", {
+                        ...config.vulquantafs.memory,
+                        max_ram_mb: parseInt(e.target.value) || 0,
+                      })
+                    }
+                    width={200}
+                  />
+                  <Typography variant="body2" color="text.secondary">
+                    Set this with headroom: the caches live inside the same
+                    limit, and transfers buffer their pieces in memory. 512 MB
+                    suits a light setup; 1–2 GB is comfortable with several
+                    file systems or big parallel transfers.
                   </Typography>
                 </>
               )}

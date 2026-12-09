@@ -64,6 +64,9 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
         self._blob_key = blob_key
         self._legacy_blob_key = legacy_blob_key
         self._session: Optional[aiohttp.ClientSession] = None
+        # Per-request proxy arguments for an HTTP(S) proxy; a SOCKS proxy
+        # sits on the session's connector instead.
+        self._proxy_kwargs: dict = {}
         # Whether the document exists in the repo; ``None`` until the first
         # successful read or write answered the question.
         self._exists: Optional[bool] = None
@@ -93,9 +96,23 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
 
     async def _ensure_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
+            from vulquantafs.proxy import (
+                active_service_proxy,
+                aiohttp_request_kwargs,
+                aiohttp_session_kwargs,
+            )
+
+            session_kwargs: dict = {}
+            assignment = active_service_proxy("gitlab")
+            if assignment is not None:
+                session_kwargs.update(aiohttp_session_kwargs(assignment))
+                self._proxy_kwargs = aiohttp_request_kwargs(assignment)
+            else:
+                self._proxy_kwargs = {}
             self._session = aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS),
                 headers=self._headers(),
+                **session_kwargs,
             )
         return self._session
 
@@ -115,7 +132,9 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
         ticket = await self._gate.acquire_async()
         answered = False
         try:
-            async with session.request(method, url, json=json_body) as resp:
+            async with session.request(
+                method, url, json=json_body, **self._proxy_kwargs
+            ) as resp:
                 limited = self._gate.finish(ticket, resp.status, resp.headers)
                 answered = True
                 if limited is not None:

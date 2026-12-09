@@ -196,6 +196,75 @@ export interface ListingConfig {
   message_cache_size: number;
 }
 
+export type ProxyScheme = "socks4" | "socks5" | "socks5h" | "http" | "https";
+export type ProxyService = "telegram" | "discord" | "github" | "gitlab";
+
+export const PROXY_SCHEMES: readonly ProxyScheme[] = [
+  "socks4",
+  "socks5",
+  "socks5h",
+  "http",
+  "https",
+];
+
+export const PROXY_SERVICES: readonly ProxyService[] = [
+  "telegram",
+  "discord",
+  "github",
+  "gitlab",
+];
+
+// One named proxy definition. The credentials are optional; a proxy
+// without them only makes sense on a trusted network.
+export interface ProxyEntryConfig {
+  name: string;
+  scheme: ProxyScheme;
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+}
+
+// The service's proxy and its kill switch: when the switch is on, the
+// service refuses to connect at all while its proxy is down, instead of
+// ever falling back to a direct connection.
+export interface ProxyServiceConfig {
+  proxy: string;
+  kill_switch: boolean;
+}
+
+export interface ProxiesConfig {
+  // UI only: off writes no proxies block at all.
+  enabled: boolean;
+  // Default for every service whose own kill switch was not set.
+  kill_switch: boolean;
+  entries: ProxyEntryConfig[];
+  services: Record<ProxyService, ProxyServiceConfig>;
+}
+
+export const newProxyServiceConfig = (): ProxyServiceConfig => ({
+  proxy: "main",
+  kill_switch: false,
+});
+
+export const newProxyEntry = (name = "main"): ProxyEntryConfig => ({
+  name,
+  scheme: "socks5",
+  host: "",
+  port: 1080,
+  username: "",
+  password: "",
+});
+
+export interface MemoryConfig {
+  // UI only: off writes no memory block at all.
+  enabled: boolean;
+  // 0 lets the server manage memory on its own: still bounded at a
+  // fraction of the machine's RAM, with the caches trimmed under
+  // pressure. A positive value is a hard cap the process cannot exceed.
+  max_ram_mb: number;
+}
+
 // The loader's defaults; the block is written only with the values that
 // differ from them.
 export const LISTING_DEFAULTS: ListingConfig = {
@@ -241,6 +310,7 @@ export interface ConfigData {
   discord: DiscordConfig;
   stores: StoreConfig[];
   filesystems: FilesystemConfig[];
+  proxies: ProxiesConfig;
   vulquantafs: {
     users: UserConfig[];
     jwt: {
@@ -257,6 +327,7 @@ export interface ConfigData {
     encryption: EncryptionConfig;
     cache: CacheConfig;
     listing: ListingConfig;
+    memory: MemoryConfig;
   };
 }
 
@@ -304,6 +375,17 @@ export const defaultConfig = (): ConfigData => ({
   },
   stores: [{ name: "tg-main", backend: "telegram", channel: "" }],
   filesystems: [newFilesystem("default", "tg-main")],
+  proxies: {
+    enabled: false,
+    kill_switch: false,
+    entries: [newProxyEntry()],
+    services: {
+      telegram: newProxyServiceConfig(),
+      discord: newProxyServiceConfig(),
+      github: newProxyServiceConfig(),
+      gitlab: newProxyServiceConfig(),
+    },
+  },
   vulquantafs: {
     users: [
       {
@@ -331,6 +413,10 @@ export const defaultConfig = (): ConfigData => ({
     },
     cache: { ...CACHE_DEFAULTS },
     listing: { ...LISTING_DEFAULTS },
+    memory: {
+      enabled: false,
+      max_ram_mb: 0,
+    },
     transfer: {
       enabled: false,
       upload_workers_small: 3,
