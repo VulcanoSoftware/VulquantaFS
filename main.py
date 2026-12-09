@@ -15,6 +15,7 @@ from typing import (
 )
 
 from vulquantafs.utils.logger import setup_logging
+from vulquantafs.utils.memory import tune_allocator
 from vulquantafs.utils.proxy import verify_proxy
 from vulquantafs.utils.watchdog import EventLoopWatchdog
 
@@ -406,6 +407,14 @@ async def main():
     # secret-free config, so every later log (and bug report) starts
     # from the same clear picture.
     log_startup_report(config)
+    # Bound the heap arenas and keep transfer buffers on the mmap path,
+    # before the backend sessions and the store writers exist: both
+    # settings only apply to allocations made after them.
+    if tune_allocator():
+        logger.info(
+            "Allocator tuned: buffers above 256 KiB are mmapped, two arenas, "
+            "freed pages handed back"
+        )
     # Size and dates read by listings since the last write (see the
     # finally block): the watchdog reads the loop's pace off them while
     # a stall is ongoing, before any handler could log it.
