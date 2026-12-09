@@ -420,7 +420,10 @@ def _run() -> None:
             uvloop.run(main())
             return
     elif loop_name != "asyncio":
-        raise SystemExit("VULQUANTAFS_EVENT_LOOP must be 'sameio' or 'uvloop'".replace("sameio", "asyncio"))
+        raise SystemExit("VULQUANTAFS_EVENT_LOOP must be 'asyncio' or 'uvloop'")
+
+    logger.info("Using asyncio event loop")
+    asyncio.run(main())
 
 
 def run() -> None:
