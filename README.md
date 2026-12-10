@@ -103,3 +103,9 @@ described in the
   project this repository grew out of.
 * Much of the code in VulquantaFS is taken from
   [dcfs](https://github.com/VulcanoSoftware/dcfs) by VulcanoSoftware.
+
+
+## Promotional videos
+
+* TikTok: https://vm.tiktok.com/ZGd4xbdXp/
+* YouTube: https://www.youtube.com/watch?v=RRwAx-VC4R4
