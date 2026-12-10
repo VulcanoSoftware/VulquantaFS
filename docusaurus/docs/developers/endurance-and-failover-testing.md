@@ -189,9 +189,9 @@ Read it; do not just grep for `Traceback`. What a healthy run looks like:
 Useful while the run is going and right after:
 
 ```bash
-curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/filesystems
-curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/replication/queue
-curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/redundancy
+curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:1900/api/filesystems
+curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:1900/api/replication/queue
+curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:1900/api/redundancy
 ```
 
 `primary_dead` on `/api/filesystems` should flip to `true` while the primary is blocked and clear within a minute of the release — it is a 60-second circuit breaker, not a live probe. A queue item that stays failed long after the network is back is a bug; `POST /api/replication/retry` clears the backoff if you want to confirm it recovers.
