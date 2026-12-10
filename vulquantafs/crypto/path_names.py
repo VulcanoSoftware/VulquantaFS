@@ -72,6 +72,22 @@ def encrypt_path_name(key: bytes, plaintext: str) -> str:
     )
 
 
+def stored_path_name(key: bytes, name: str) -> str:
+    """The on-repo form of ``name``, a name held in the in-memory tree.
+
+    A name that could not be decrypted on load is held there as it is
+    stored. It has to go back unchanged: encrypting it a second time gives
+    a different path, and the next full sync would then replace the
+    original entry with that one.
+    """
+    if is_encrypted_path_name(name):
+        try:
+            decrypt_path_name(key, name)
+        except PathNameEncryptionError:
+            return name
+    return encrypt_path_name(key, name)
+
+
 def decrypt_path_name(key: bytes, encrypted: str) -> str:
     """Reverse :func:`encrypt_path_name`."""
     if not encrypted.startswith(PATH_NAME_PREFIX):

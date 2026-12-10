@@ -64,6 +64,10 @@ the fact on the commits that shipped them.
 
 ### Fixed
 
+- Metadata path names that do not open with the configured key are written
+  back unchanged instead of being encrypted a second time, which made the
+  next full sync replace the original entries. The warning now names the
+  metadata store and each load logs a summary with the likely cause.
 - A Telegram hiccup at startup (the 12 simultaneous fresh bot sign-ins of
   the fix-build preview all hit `RPC_CALL_FAIL` and the container exited)
   no longer aborts the whole start. Transient login failures -- Telegram

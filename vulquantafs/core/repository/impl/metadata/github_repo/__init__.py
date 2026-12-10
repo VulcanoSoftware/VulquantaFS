@@ -34,8 +34,8 @@ from vulquantafs.crypto.metadata_blob import (
 from vulquantafs.crypto.path_names import (
     PathNameEncryptionError,
     decrypt_path_name,
-    encrypt_path_name,
     is_encrypted_path_name,
+    stored_path_name,
 )
 from vulquantafs.errors import MetadataNotInitialized, NoStoredMetadata, TechnicalError
 
@@ -645,7 +645,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
 
     def _encode_segment(self, name: str) -> str:
         key = self._ghc.name_key
-        return encrypt_path_name(key, name) if key is not None else name
+        return stored_path_name(key, name) if key is not None else name
 
     def _ref_blob_path(
         self, directory: TGFSDirectory, path: str, fr: TGFSFileRef
@@ -1065,6 +1065,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             self._ghc, name="root", parent=None, children=[], files=[]
         )
         self._restore_root_timestamps(root)
+        self._undecryptable: set[str] = set()
 
         try:
             entries = self._read_tree(ref) if ref is not None else self._read_tree()
@@ -1094,6 +1095,16 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                 f"Could not read the metadata tree from "
                 f"{self._ghc.repo_name}@{self._ghc.commit}: {ex}"
             ) from ex
+
+        if self._undecryptable:
+            logger.error(
+                f"{len(self._undecryptable)} encrypted path name(s) in "
+                f"{self._ghc.repo_name}@{self._ghc.commit} do not open with the "
+                "configured key. They were most likely written with another "
+                "passphrase or master salt; compare the key fingerprint logged "
+                "at startup. These entries are listed under their stored names "
+                "and are left unchanged in the repository."
+            )
 
         return root
 
@@ -1322,7 +1333,11 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         try:
             return decrypt_path_name(key, raw), True
         except PathNameEncryptionError as ex:
-            logger.warning(f"Failed to decrypt path name {raw!r}: {ex}")
+            logger.warning(
+                f"Failed to decrypt path name {raw!r} in "
+                f"{self._ghc.repo_name}@{self._ghc.commit}: {ex}"
+            )
+            self._undecryptable.add(raw)
             return raw, True
 
     def _process_contents(
