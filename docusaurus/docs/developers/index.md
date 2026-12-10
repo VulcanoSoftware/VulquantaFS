@@ -70,7 +70,8 @@ vulquantafs/
 │   ├── docker_smoke_check.py   # Container SFTP smoke test script
 │   ├── encrypt_metadata_names.py # One-off name decryption helper
 │   ├── measure_transfer.py     # Download piece transfer benchmarking tool
-│   └── sync_badges.py          # Regenerates the README badge block
+│   ├── sync_badges.py          # Regenerates the README badge block
+│   └── *-block                 # iptables outage simulators for telegram, discord, gh, gitlab, internet and dns
 ├── vulquantafs-gh-pages/            # Next.js web frontend & Telegram Mini App
 └── docusaurus/                 # Docusaurus documentation website
 ```
@@ -114,4 +115,5 @@ Provides persistent asynchronous file replication across Telegram and Discord st
 
 - 🛠️ [Local Repository Setup](./local-setup.md) – How to clone, set up Python 3.13+, Poetry, git hooks, and build/test Docker containers locally.
 - 🧪 [Testing & QA Guide](./testing-and-qa.md) – Running pytest, typechecking, linting, and offline fake store tests.
+- 🌊 [Endurance & Failover Testing](./endurance-and-failover-testing.md) – The manual bulk-transfer and simulated-outage procedure to run before a PR that touches transfers.
 - 🤝 [Contributing Guidelines](./contributing.md) – GitHub fork setup, repository secrets, CI/CD workflow guide, commit conventions, and releases.

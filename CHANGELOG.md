@@ -55,6 +55,12 @@ the fact on the commits that shipped them.
   ``blob_fetch_concurrency`` setting (default `8`, like the GitHub
   equivalent) turns a catch-up sync over thousands of blobs from a chain
   of round trips into a handful of parallel ones.
+- A developer page on endurance and failover testing: the manual procedure
+  for them (bulk transfer matrices over SFTP and WebDAV, hash verification,
+  and per-backend simulated outages with the `scripts/*-block` helpers,
+  which are now documented for the first time), plus
+  [Bulk File Forge](https://github.com/VulcanoSoftware/bulk-file-forge) as
+  the way to generate the test sets.
 
 ### Fixed
 
