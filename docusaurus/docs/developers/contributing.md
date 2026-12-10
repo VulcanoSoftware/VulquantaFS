@@ -1,5 +1,5 @@
 ---
-sidebar_position: 4
+sidebar_position: 5
 title: Contribution Guide & Workflows
 description: Pull request workflow, commit guidelines, CHANGELOG management, and release process.
 ---
@@ -112,6 +112,8 @@ poetry run pytest
 poetry run mypy .
 poetry run ruff check .
 ```
+
+A change to transfers, caching, replication or a backend driver also needs the manual pass in [Endurance & Failover Testing](./endurance-and-failover-testing.md). Mention in the pull request which matrix you ran — that is what saves the maintainer from retesting broken code by hand.
 
 ### Step 5: Commit & Push
 Commit your changes with concise, standard commit messages (50 chars max for subject line):

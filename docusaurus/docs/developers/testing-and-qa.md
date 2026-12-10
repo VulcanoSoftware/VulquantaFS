@@ -141,3 +141,9 @@ To verify that a built Docker image or container starts properly and serves SFTP
 docker run --rm -v "$PWD/scripts:/app/scripts:ro" <namespace>/vulquantafs:latest \
   python scripts/docker_smoke_check.py
 ```
+
+---
+
+## 6. Bulk & Failover Testing
+
+Everything above is offline and fast. None of it proves that a real client moving twenty thousand files over SFTP survives a backend going away for five minutes. That needs a live setup, a few hours, and root on the test host: see [Endurance & Failover Testing](./endurance-and-failover-testing.md).
