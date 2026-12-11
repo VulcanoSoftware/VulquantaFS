@@ -72,7 +72,7 @@ the fact on the commits that shipped them.
 - The Telegram clients no longer pile up every `Updates` result of a sent
   message: the sender queues one per request and nothing read the queue, so a
   bulk upload grew the process to ~3.6 GB until the kernel killed it
-  (`OOMKilled`, exit 137). The queue is now drained as it fills.
+  (`OOMKilled`, exit 137). The queue now drops what it is given.
 - Writing the file stats of a folder with ~20,000 files no longer freezes the
   event loop (stalls of 24-76 s silenced every SFTP session and bot gateway
   during a bulk upload): the stats file is encoded in a worker thread.

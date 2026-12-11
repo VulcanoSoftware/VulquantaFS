@@ -1940,26 +1940,16 @@ class TestRpcTimeout:
         assert (await api.send_text(SendTextReq(chat=5, text="hello"))).message_id == 7
 
 
+
 @pytest.mark.asyncio
-async def test_rpc_only_client_drains_the_updates_the_sender_queues():
+async def test_rpc_only_client_does_not_keep_the_updates_the_sender_queues():
     from vulquantafs.backends.telegram.impl.telethon import _RPCOnlyTelegramClient
 
-    client = _RPCOnlyTelegramClient.__new__(_RPCOnlyTelegramClient)
-    client._updates_queue = asyncio.Queue()
-    for n in range(100):
-        client._updates_queue.put_nowait(object())
+    client = _RPCOnlyTelegramClient(
+        StringSession(), 12345, "test", receive_updates=False
+    )
 
-    task = asyncio.ensure_future(client._update_loop())
-    try:
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
-        assert client._updates_queue.empty()
-
-        client._updates_queue.put_nowait(object())
-        await asyncio.sleep(0)
-        assert client._updates_queue.empty()
-        assert not task.done()
-    finally:
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+    assert client._sender._updates_queue is client._updates_queue
+    client._sender._updates_queue.put_nowait(object())
+    await client._updates_queue.put(object())
+    assert client._updates_queue.empty()

@@ -82,23 +82,36 @@ TELEGRAM_DATACENTERS: Tuple[Tuple[int, str, int], ...] = (
 T = TypeVar("T")
 
 
+class _DiscardingQueue(asyncio.Queue):
+    """A queue that takes what it is given and keeps none of it."""
+
+    def put_nowait(self, item) -> None:
+        pass
+
+    async def put(self, item) -> None:
+        pass
+
+
 class _RPCOnlyTelegramClient(TelegramClient):
     """The storage backend uses requests, not Telegram event handlers."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # The sender queues every ``Updates`` result of a request (each sent
+        # message returns one, carrying its channel and message), and only
+        # the update loop takes them off again. That loop is disabled below,
+        # so the queue grew by one entry per upload and held the process's
+        # memory until the kernel killed it (~3.6 GB at 18k files). Nothing
+        # here reads them, so they are dropped on arrival.
+        self._updates_queue = _DiscardingQueue()
+        self._sender._updates_queue = self._updates_queue
 
     async def _update_loop(self) -> None:
         # Telethon 1.40 starts a difference/catch-up loop even when the
         # server was told not to push updates. That loop can crash after
         # reconnecting and disconnect the sender in the middle of an upload.
         # Keep Telethon's sender, keepalive and RPC response handling intact.
-        #
-        # The sender still queues every ``Updates`` result of a request (each
-        # sent message returns one, carrying its channel and message), and
-        # only the update loop takes them off again. Without anyone reading
-        # the queue it grew by one entry per upload and held the process's
-        # memory until the kernel killed it (~3.6 GB at 18k files). Discard
-        # them as they arrive.
-        while True:
-            await self._updates_queue.get()
+        return
 
 
 class TelethonAPI(ITDLibClient):
