@@ -66,8 +66,12 @@ the fact on the commits that shipped them.
 
 - Metadata path names that do not open with the configured key are written
   back unchanged instead of being encrypted a second time, which made the
-  next full sync replace the original entries. The warning now names the
-  metadata store and each load logs a summary with the likely cause.
+  next full sync replace the original entries. Each load logs one summary
+  with the likely cause instead of a warning per name (18,753 names wrote
+  46,789 lines at startup), and the summary names the metadata store.
+- Writing the file stats of a folder with ~20,000 files no longer freezes the
+  event loop (stalls of 24-76 s silenced every SFTP session and bot gateway
+  during a bulk upload): the stats file is encoded in a worker thread.
 - A Telegram hiccup at startup (the 12 simultaneous fresh bot sign-ins of
   the fix-build preview all hit `RPC_CALL_FAIL` and the container exited)
   no longer aborts the whole start. Transient login failures -- Telegram
