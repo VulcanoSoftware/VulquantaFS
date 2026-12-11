@@ -1436,7 +1436,9 @@ class TestLoginAsBots:
             "vulquantafs.backends.telegram.impl.telethon.BOT_LOGIN_STAGGER_SECONDS",
             0,
         )
-        mocker.patch("vulquantafs.backends.telegram.impl.telethon.BOT_LOGIN_RETRY_DELAY", 0)
+        mocker.patch(
+            "vulquantafs.backends.telegram.impl.telethon.BOT_LOGIN_RETRY_DELAY", 0
+        )
 
     def test_telegram_internal_errors_are_transient(self):
         transient = (
@@ -1510,7 +1512,9 @@ class TestLoginAsBots:
             "vulquantafs.backends.telegram.impl.telethon._RPCOnlyTelegramClient",
             side_effect=make_client,
         )
-        mocker.patch("vulquantafs.backends.telegram.impl.telethon.BOT_LOGIN_RETRY_DELAY", 0)
+        mocker.patch(
+            "vulquantafs.backends.telegram.impl.telethon.BOT_LOGIN_RETRY_DELAY", 0
+        )
 
         with pytest.raises(TechnicalError):
             await login_as_bots(mock_config_single_token)
