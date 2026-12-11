@@ -36,3 +36,23 @@ def test_a_failing_dump_does_not_stop_the_monitor(monkeypatch, caplog):
     )
     MemoryMonitor(dump_threshold_mb=1).check()
     assert "Could not describe the memory use" in caplog.text
+
+
+def test_tracing_starts_only_when_asked_and_not_at_start(monkeypatch):
+    import tracemalloc
+
+    monkeypatch.setattr(memory_monitor, "resident_mb", lambda: 100.0)
+    monkeypatch.setenv("VULQUANTAFS_TRACEMALLOC", "1")
+    monitor = MemoryMonitor(interval=3600)
+    try:
+        monitor.start()
+        assert not tracemalloc.is_tracing()
+        monitor.start_tracing()
+        assert tracemalloc.is_tracing()
+    finally:
+        monitor.stop()
+        tracemalloc.stop()
+
+    monkeypatch.delenv("VULQUANTAFS_TRACEMALLOC")
+    MemoryMonitor().start_tracing()
+    assert not tracemalloc.is_tracing()

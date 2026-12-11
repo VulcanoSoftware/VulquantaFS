@@ -190,6 +190,9 @@ async def main():
         logger.error("Failed to start the SFTP server: %s", ex)
         sftp_acceptor = None
 
+    # Startup (bot sign-ins) is CPU-bound and must not be slowed by tracing.
+    memory_monitor.start_tracing()
+
     try:
         await run_server(
             app,

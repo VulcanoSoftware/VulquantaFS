@@ -10,8 +10,13 @@ reporting while the event loop is stalled.
 
 The type listing only sees objects the garbage collector tracks, so a
 large retained ``bytes`` or ``bytearray`` (an upload buffer, say) shows up
-only through ``VULQUANTAFS_TRACEMALLOC=1``, which also records where objects were allocated
-(about twice the CPU cost) and adds the top allocation sites to a dump.
+only through ``VULQUANTAFS_TRACEMALLOC=1``, which also records where objects
+were allocated (a multiple of the CPU cost) and adds the top allocation sites
+to a dump.
+Tracing starts only once startup is over (:meth:`MemoryMonitor.start_tracing`):
+Telethon factorizes in pure Python on the event loop during a fresh bot
+sign-in, and traced it took so long that every bot missed its login budget
+and the process exited.
 """
 
 import collections
@@ -97,12 +102,17 @@ class MemoryMonitor:
     def start(self) -> None:
         if resident_mb() is None:
             return
-        if os.environ.get("VULQUANTAFS_TRACEMALLOC") == "1":
-            tracemalloc.start(10)
         self._thread = threading.Thread(
             target=self._run, name="memory-monitor", daemon=True
         )
         self._thread.start()
+
+    def start_tracing(self) -> None:
+        """Record allocation sites from here on, when the environment asks."""
+        if os.environ.get("VULQUANTAFS_TRACEMALLOC") == "1":
+            if not tracemalloc.is_tracing():
+                tracemalloc.start(10)
+                logger.info("Memory: tracing allocation sites from now on")
 
     def stop(self) -> None:
         self._stop.set()
