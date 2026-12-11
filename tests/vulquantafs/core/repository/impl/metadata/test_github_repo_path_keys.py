@@ -122,6 +122,7 @@ def test_stats_content_is_encoded_off_the_event_loop():
     with patch.object(github_repo, "_encode_stats", spy):
         content = asyncio.run(GithubRepoMetadataRepository._stats_content(directory))
 
+    assert content is not None
     assert json.loads(content) == {"7": {"size": 1, "createdAt": 2, "modifiedAt": 3}}
     assert seen and seen[0] != threading.get_ident()
     directory.find_files.return_value = []
