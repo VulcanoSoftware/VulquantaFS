@@ -1436,9 +1436,7 @@ class TestLoginAsBots:
             "vulquantafs.backends.telegram.impl.telethon.BOT_LOGIN_STAGGER_SECONDS",
             0,
         )
-        mocker.patch(
-            "vulquantafs.backends.telegram.impl.telethon.BOT_LOGIN_RETRY_DELAY", 0
-        )
+        mocker.patch("vulquantafs.backends.telegram.impl.telethon.BOT_LOGIN_RETRY_DELAY", 0)
 
     def test_telegram_internal_errors_are_transient(self):
         transient = (
@@ -1936,3 +1934,28 @@ class TestRpcTimeout:
         api = TelethonAPI(client)
 
         assert (await api.send_text(SendTextReq(chat=5, text="hello"))).message_id == 7
+
+
+@pytest.mark.asyncio
+async def test_rpc_only_client_drains_the_updates_the_sender_queues():
+    from vulquantafs.backends.telegram.impl.telethon import _RPCOnlyTelegramClient
+
+    client = _RPCOnlyTelegramClient.__new__(_RPCOnlyTelegramClient)
+    client._updates_queue = asyncio.Queue()
+    for n in range(100):
+        client._updates_queue.put_nowait(object())
+
+    task = asyncio.ensure_future(client._update_loop())
+    try:
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert client._updates_queue.empty()
+
+        client._updates_queue.put_nowait(object())
+        await asyncio.sleep(0)
+        assert client._updates_queue.empty()
+        assert not task.done()
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task

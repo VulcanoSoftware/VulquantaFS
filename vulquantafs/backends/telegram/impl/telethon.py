@@ -90,7 +90,15 @@ class _RPCOnlyTelegramClient(TelegramClient):
         # server was told not to push updates. That loop can crash after
         # reconnecting and disconnect the sender in the middle of an upload.
         # Keep Telethon's sender, keepalive and RPC response handling intact.
-        return
+        #
+        # The sender still queues every ``Updates`` result of a request (each
+        # sent message returns one, carrying its channel and message), and
+        # only the update loop takes them off again. Without anyone reading
+        # the queue it grew by one entry per upload and held the process's
+        # memory until the kernel killed it (~3.6 GB at 18k files). Discard
+        # them as they arrive.
+        while True:
+            await self._updates_queue.get()
 
 
 class TelethonAPI(ITDLibClient):
