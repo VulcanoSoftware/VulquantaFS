@@ -8,7 +8,7 @@ import time
 from typing import AsyncIterator, Awaitable, Callable, List, Optional
 
 from vulquantafs.core import Ops
-from vulquantafs.errors import FileOrDirectoryDoesNotExist, TechnicalError
+from vulquantafs.errors import TechnicalError
 
 logger = logging.getLogger(__name__)
 
@@ -231,12 +231,6 @@ class WriteHandle(Handle):
         self._closed = False
         self._error: Optional[Exception] = None
         self._lock = asyncio.Lock()
-        # Whether the name was already a file when the upload began, and
-        # whether the stream reached its end: together they say if a failed
-        # upload can still have left the finished file behind (see
-        # ``_landed``).
-        self._existed_before = True
-        self._reached_eof = False
 
     @property
     def path(self) -> str:
@@ -311,7 +305,6 @@ class WriteHandle(Handle):
                     _, task = self._ensure_task()
                     await self._enqueue(None)
                     await task
-                    self._accept_landed_file()
                     self._raise_if_failed()
                 finally:
                     await self._close_staging()
@@ -462,7 +455,6 @@ class WriteHandle(Handle):
         self,
     ) -> "tuple[asyncio.Queue[Optional[bytes]], asyncio.Task]":
         if self._task is None or self._queue is None:
-            self._existed_before = self._file_exists()
             self._queue = asyncio.Queue(maxsize=1)
             self._cond = asyncio.Condition()
             self._task = asyncio.create_task(
@@ -507,7 +499,6 @@ class WriteHandle(Handle):
                 chunk = await queue.get()
                 if chunk is None:
                     saw_eof = True
-                    self._reached_eof = True
                     logger.info(
                         "SFTP upload of %s reached EOF after %d bytes; "
                         "waiting for store and metadata confirmation",
@@ -587,49 +578,6 @@ class WriteHandle(Handle):
             )
         else:
             await self._ops.upload_from_stream(stream, -1, self._path)
-
-    def _file_exists(self) -> bool:
-        """Whether the name is a file now. Anything unclear counts as yes."""
-        try:
-            self._ops.stat_file(self._path)
-        except FileOrDirectoryDoesNotExist:
-            return False
-        except Exception:
-            return True
-        return True
-
-    def _landed(self) -> bool:
-        """Whether a failed upload still left its complete file behind.
-
-        The content was streamed to its end and the name, which was free
-        when the upload began, is a file of the size that was written. The
-        confirmation after the last byte (a descriptor or metadata write
-        that missed its bound) can fail while the file is already in the
-        tree, and answering an error then made the client retry into the
-        name it had just written and ask its user whether to overwrite it
-        -- at random, for files of a bulk upload that were all new.
-        A name that already existed is never accepted this way: the old
-        file would be reported as the new one.
-        """
-        if self._existed_before or not self._reached_eof:
-            return False
-        try:
-            stat = self._ops.stat_file(self._path).stat
-        except Exception:
-            return False
-        return stat is not None and stat.size == self._size
-
-    def _accept_landed_file(self) -> None:
-        if self._error is None or not self._landed():
-            return
-        logger.warning(
-            "The upload of %s failed after its last byte (%s) but the file "
-            "is in place with all %d bytes; reporting it as written",
-            self._path,
-            self._error,
-            self._size,
-        )
-        self._error = None
 
     def _raise_if_failed(self) -> None:
         if self._error is not None:

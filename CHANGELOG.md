@@ -73,12 +73,6 @@ the fact on the commits that shipped them.
   message: the sender queues one per request and nothing read the queue, so a
   bulk upload grew the process to ~3.6 GB until the kernel killed it
   (`OOMKilled`, exit 137). The queue now drops what it is given.
-- An SFTP upload whose last confirmation fails after the whole file is already
-  in the tree (and whose name was free when it began) is now answered as
-  written instead of as an error. The error made FileZilla retry into the
-  name it had just written and ask whether to overwrite it, at random during
-  a bulk upload of new files. A name that already existed is never taken for
-  the new file this way.
 - Writing the file stats of a folder with ~20,000 files no longer freezes the
   event loop (stalls of 24-76 s silenced every SFTP session and bot gateway
   during a bulk upload): the stats file is encoded in a worker thread.

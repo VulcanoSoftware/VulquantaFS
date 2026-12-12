@@ -12,8 +12,7 @@ from vulquantafs.app.sftp.handles import (
     WriteHandle,
 )
 from vulquantafs.core import Ops
-from vulquantafs.core.model import FileStat
-from vulquantafs.errors import FileOrDirectoryDoesNotExist, TechnicalError
+from vulquantafs.errors import TechnicalError
 
 CONTENT = bytes(range(256)) * 64  # 16 KiB of easily verifiable data
 
@@ -373,65 +372,3 @@ class TestWriteHandleCancellation:
 
         with pytest.raises(ValueError):
             await handle.write(0, b"late")
-
-
-class TestUploadThatFailsAfterItsLastByte:
-    """A confirmation that fails once the file is in place is not a failure."""
-
-    @pytest.fixture
-    def ops(self, mocker):
-        ops = mocker.Mock(spec=Ops)
-        ops.in_tree = {}
-
-        def stat_file(path):
-            if path not in ops.in_tree:
-                raise FileOrDirectoryDoesNotExist(path)
-            return mocker.Mock(
-                stat=FileStat(size=ops.in_tree[path], created_at=1, modified_at=1)
-            )
-
-        async def upload_from_stream(stream, size, remote):
-            data = b"".join([chunk async for chunk in stream])
-            ops.in_tree[remote] = len(data) if ops.lands else ops.in_tree.get(remote)
-            raise TechnicalError("Telegram did not answer the descriptor within 15s")
-
-        ops.lands = True
-        ops.stat_file = mocker.Mock(side_effect=stat_file)
-        ops.upload_from_stream = mocker.AsyncMock(side_effect=upload_from_stream)
-        return ops
-
-    async def test_a_new_file_that_landed_is_reported_as_written(self, ops, caplog):
-        handle = WriteHandle(ops, "/new.bin", buffer_max_bytes=1024)
-        await handle.write(0, b"hello world")
-        await handle.close()  # no error: the client must not retry
-        assert "reporting it as written" in caplog.text
-
-    async def test_a_file_that_failed_to_land_is_still_an_error(self, ops):
-        ops.lands = False
-        handle = WriteHandle(ops, "/new.bin", buffer_max_bytes=1024)
-        await handle.write(0, b"hello world")
-        with pytest.raises(TechnicalError):
-            await handle.close()
-
-    async def test_an_existing_file_of_the_same_size_is_never_taken_for_the_new_one(
-        self, ops
-    ):
-        ops.in_tree["/old.bin"] = 11
-        handle = WriteHandle(ops, "/old.bin", buffer_max_bytes=1024)
-        await handle.write(0, b"hello world")
-        with pytest.raises(TechnicalError):
-            await handle.close()
-
-    async def test_a_file_of_another_size_is_not_accepted(self, ops):
-        async def upload_from_stream(stream, size, remote):
-            [chunk async for chunk in stream]
-            ops.in_tree[remote] = 3  # something else is there
-            raise TechnicalError("boom")
-
-        ops.upload_from_stream = ops.upload_from_stream.__class__(
-            side_effect=upload_from_stream
-        )
-        handle = WriteHandle(ops, "/new.bin", buffer_max_bytes=1024)
-        await handle.write(0, b"hello world")
-        with pytest.raises(TechnicalError):
-            await handle.close()
