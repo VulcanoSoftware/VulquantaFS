@@ -13,7 +13,7 @@ from github.GitCommit import GitCommit
 from github.Repository import Repository
 
 from vulquantafs.core.model import TGFSDirectory, TGFSFileRef
-from vulquantafs.crypto.path_names import encrypt_path_name
+from vulquantafs.crypto.path_names import stored_path_name
 from vulquantafs.errors import (
     DirectoryIsNotEmpty,
     FileOrDirectoryDoesNotExist,
@@ -725,7 +725,7 @@ class GithubDirectory(TGFSDirectory):
         """The on-repo name of this directory (encrypted when applicable)."""
         key = self._ghc.name_key
         if key is not None and self._stored_encrypted:
-            return encrypt_path_name(key, self.name)
+            return stored_path_name(key, self.name)
         return self.name
 
     def _file_ref_storage_name(
@@ -737,14 +737,14 @@ class GithubDirectory(TGFSDirectory):
         """On-repo filename ``<name>.<id>[.m<payload>]``, with ``<name>``
         encrypted if keyed."""
         key = self._ghc.name_key
-        stored = encrypt_path_name(key, name) if key is not None else name
+        stored = stored_path_name(key, name) if key is not None else name
         return file_ref_segment(stored, message_id, mirrors or {})
 
     def _message_name(self, name: str) -> str:
         """``name`` as it may appear in a commit message: encrypted when
         keyed, like the path it belongs to."""
         key = self._ghc.name_key
-        return encrypt_path_name(key, name) if key is not None else name
+        return stored_path_name(key, name) if key is not None else name
 
     @property
     def _github_path(self) -> str:
@@ -775,7 +775,7 @@ class GithubDirectory(TGFSDirectory):
         # directory follows the configured key, so its on-repo segment is the
         # encrypted name when path-name encryption is enabled.
         key = self._ghc.name_key
-        child_segment = encrypt_path_name(key, name) if key is not None else name
+        child_segment = stored_path_name(key, name) if key is not None else name
         dir_path = self.join_path(self._github_path, child_segment, ".gitkeep")
         try:
             self._ghc.repo.create_file(

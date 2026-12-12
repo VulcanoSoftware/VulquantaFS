@@ -4,6 +4,7 @@ import os
 from typing import List, Optional
 
 from vulquantafs.utils.logger import setup_logging
+from vulquantafs.utils.memory_monitor import MemoryMonitor
 from vulquantafs.utils.watchdog import EventLoopWatchdog
 
 setup_logging()
@@ -167,6 +168,8 @@ async def main():
     # a stall is ongoing, before any handler could log it.
     watchdog = EventLoopWatchdog()
     watchdog.start()
+    memory_monitor = MemoryMonitor()
+    memory_monitor.start()
     # Before the first store exists, so every channel starts at this size.
     set_message_cache_size(config.vulquantafs.listing.message_cache_size)
 
@@ -186,6 +189,9 @@ async def main():
         # the HTTP interface from coming up.
         logger.error("Failed to start the SFTP server: %s", ex)
         sftp_acceptor = None
+
+    # Startup (bot sign-ins) is CPU-bound and must not be slowed by tracing.
+    memory_monitor.start_tracing()
 
     try:
         await run_server(
@@ -210,6 +216,7 @@ async def main():
         if sftp_acceptor:
             sftp_acceptor.close()
             await sftp_acceptor.wait_closed()
+        memory_monitor.stop()
         await watchdog.stop()
 
 
