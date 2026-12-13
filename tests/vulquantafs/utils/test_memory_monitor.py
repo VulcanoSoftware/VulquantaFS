@@ -70,3 +70,20 @@ def test_describe_says_who_holds_a_large_buffer():
     assert "largest buffers" in text
     assert "BytesIO held by" in text
     del holder
+
+
+def test_monitor_is_off_unless_the_environment_asks(monkeypatch):
+    monkeypatch.setattr(memory_monitor, "resident_mb", lambda: 100.0)
+    monkeypatch.delenv("VULQUANTAFS_MEMORY_MONITOR", raising=False)
+    monkeypatch.delenv("VULQUANTAFS_TRACEMALLOC", raising=False)
+    monitor = MemoryMonitor(interval=3600)
+    monitor.start()
+    assert monitor._thread is None
+
+    monkeypatch.setenv("VULQUANTAFS_MEMORY_MONITOR", "1")
+    monitor = MemoryMonitor(interval=3600)
+    try:
+        monitor.start()
+        assert monitor._thread is not None
+    finally:
+        monitor.stop()
