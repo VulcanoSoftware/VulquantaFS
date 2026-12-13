@@ -56,3 +56,17 @@ def test_tracing_starts_only_when_asked_and_not_at_start(monkeypatch):
     monkeypatch.delenv("VULQUANTAFS_TRACEMALLOC")
     MemoryMonitor().start_tracing()
     assert not tracemalloc.is_tracing()
+
+
+def test_describe_says_who_holds_a_large_buffer():
+    import io
+
+    class Holder:
+        def __init__(self):
+            self.buffer = io.BytesIO(bytes(3 * 1024 * 1024))
+
+    holder = Holder()
+    text = describe(1.0)
+    assert "largest buffers" in text
+    assert "BytesIO held by" in text
+    del holder

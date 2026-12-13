@@ -18,6 +18,9 @@ the fact on the commits that shipped them.
 
 ### Added
 
+- A memory dump now lists the largest buffers with what holds each one (and,
+  while tracing, where it was allocated), so retained upload buffers can be
+  traced to their owner.
 - A project logo, now visible across the project: in the README, as the
   favicon, navbar logo, docs hero image and social card of the
   documentation site, and on the web frontend's landing page and the

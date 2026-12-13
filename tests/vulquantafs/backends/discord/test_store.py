@@ -460,6 +460,40 @@ class TestUpload:
         assert [s.size for s in sent] == [10] * 6
         assert len(reads) == 6
 
+    async def test_memory_stays_flat_however_large_the_stream_is(self, bot):
+        """The memory an upload holds depends on the slots and the part size,
+        never on the size of the file: 3 GiB through a store with a slow bot
+        peaks at a few parts, not at the file."""
+        import tracemalloc
+
+        part = 1024 * 1024
+        parts = 3072
+
+        async def slow_discarding_send(channel_id, data, name, caption=""):
+            await asyncio.sleep(0)
+            return SentMessage(message_id=len(name))
+
+        bot.send_file = slow_discarding_send  # type: ignore[method-assign]
+        store = DiscordStore(
+            [bot], CHANNEL, max_part_bytes=part, max_concurrent_uploads=3
+        )
+
+        async def source():
+            for _ in range(parts):
+                yield bytes(part)
+
+        tracemalloc.start()
+        try:
+            sent = await store.upload(
+                FileMessageFromStream.new(stream=source(), size=-1, name="huge")
+            )
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert len(sent) == parts
+        # Slots (3) + the part being read + a little slack; the file is 3072 MiB.
+        assert peak < 16 * part
+
     async def test_live_upload_fails_over_when_a_background_send_holds_the_slot(
         self, bot, mocker
     ):

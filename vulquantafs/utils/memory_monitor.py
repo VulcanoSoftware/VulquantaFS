@@ -21,11 +21,13 @@ and the process exited.
 
 import collections
 import gc
+import io
 import logging
 import os
 import sys
 import threading
 import tracemalloc
+import types
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -73,11 +75,80 @@ def cache_sizes() -> str:
     )
 
 
+BIG_BUFFER_BYTES = 1024 * 1024
+TOP_BUFFERS = 5
+_BUFFER_TYPES = (bytes, bytearray, io.BytesIO)
+
+
+def _buffer_size(obj: object) -> int:
+    try:
+        return sys.getsizeof(obj)
+    except TypeError:
+        return 0
+
+
+def _holder(obj: object, ignore: object = None) -> str:
+    """Who points at ``obj``: the types of its referrers, one step further up
+    for the ones that are plain containers or frames, which say little alone."""
+    own = sys._getframe()
+    parts = []
+    for ref in gc.get_referrers(obj):
+        if ref is own or ref is ignore:
+            continue
+        if isinstance(ref, (list, tuple, dict, set, types.CellType)):
+            up = [
+                type(r).__qualname__
+                for r in gc.get_referrers(ref)
+                if not isinstance(r, types.FrameType)
+            ][:3]
+            parts.append(f"{type(ref).__qualname__}<-{'/'.join(up) or '?'}")
+        elif isinstance(ref, types.FrameType):
+            parts.append(f"frame {ref.f_code.co_filename}:{ref.f_lineno}")
+        else:
+            parts.append(type(ref).__qualname__)
+    return ", ".join(parts[:6]) or "nothing (kept alive by the interpreter)"
+
+
+def big_buffers(limit: int = TOP_BUFFERS) -> list[str]:
+    """The largest bytes-like buffers, each with who holds it and, while
+    tracing, the call that allocated it.
+
+    The type listing says that buffers are what grew; this says which part
+    of the program keeps them.
+    """
+    found = [
+        (size, obj)
+        for obj in gc.get_objects()
+        if isinstance(obj, _BUFFER_TYPES)
+        and (size := _buffer_size(obj)) >= BIG_BUFFER_BYTES
+    ]
+    found.sort(key=lambda item: item[0], reverse=True)
+    # Keep only the few to describe, and in a list that the referrer search
+    # below can skip: the search must not report this function's own lists.
+    biggest = [obj for _, obj in found[:limit]]
+    del found
+    lines = []
+    for obj in biggest:
+        size = _buffer_size(obj)
+        lines.append(
+            f"  {size / 1048576:9.1f} MiB  {type(obj).__qualname__} "
+            f"held by: {_holder(obj, biggest)}"
+        )
+        if tracemalloc.is_tracing():
+            trace = tracemalloc.get_object_traceback(obj)
+            if trace is not None:
+                lines.extend(f"      {frame}" for frame in list(trace.format())[-6:])
+    return lines
+
+
 def describe(rss: float) -> str:
     lines = [f"Memory dump at rss={rss:.0f} MiB", f"message caches: {cache_sizes()}"]
     lines.append("object types by shallow size:")
     for name, n, total in top_types():
         lines.append(f"  {total / 1048576:9.1f} MiB  {n:>9} x {name}")
+    if buffers := big_buffers():
+        lines.append("largest buffers (and what holds them):")
+        lines.extend(buffers)
     if tracemalloc.is_tracing():
         lines.append("allocation sites:")
         for stat in tracemalloc.take_snapshot().statistics("lineno")[:TOP_SITES]:
