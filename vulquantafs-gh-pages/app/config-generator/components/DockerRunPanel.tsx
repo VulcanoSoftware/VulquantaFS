@@ -32,6 +32,12 @@ interface DockerRunPanelProps {
   envVars: string[];
 }
 
+// Memory limit the generated command starts with. A bulk upload of 20,000
+// files plus a few 1-10 GB streams peaked at 2.8 GiB; without a limit the
+// kernel kills the whole host's biggest process instead of just this one.
+const DEFAULT_MEMORY_LIMIT = "3g";
+const MEMORY_LIMIT_PATTERN = /^[1-9][0-9]*(\.[0-9]+)?[bkmg]$/i;
+
 const defaultHostPath = (style: PathStyle, dirName: string): string =>
   style === "windows"
     ? `C:\\Users\\user\\${dirName}`
@@ -73,6 +79,7 @@ export function DockerRunPanel({
   // Attached runs only: a detached container's output goes to the engine's
   // logs, so there is nothing to tee.
   const [logToFile, setLogToFile] = useState(false);
+  const [memoryLimit, setMemoryLimit] = useState(DEFAULT_MEMORY_LIMIT);
   const [copied, setCopied] = useState(false);
 
   const engineName = engine === "podman" ? "Podman" : "Docker";
@@ -93,6 +100,11 @@ export function DockerRunPanel({
 
   const uniquePorts = Array.from(new Set(ports.filter((p) => p > 0)));
   const selectedImage = registry === "ghcr" ? ghcrImage : image;
+  // Empty or malformed means no limit, so a half-typed value never reaches
+  // the command.
+  const memory = MEMORY_LIMIT_PATTERN.test(memoryLimit.trim())
+    ? memoryLimit.trim().toLowerCase()
+    : null;
 
   const runCommand = [
     `${engine} run`,
@@ -100,6 +112,8 @@ export function DockerRunPanel({
     "--pull=always",
     `--name ${containerName}`,
     ...(asRoot ? ["--user root"] : []),
+    ...(memory ? [`--memory=${memory} --memory-swap=${memory}`] : []),
+    "-e MALLOC_ARENA_MAX=2",
     ...uniquePorts.map((p) => `-p ${p}:${p}`),
     ...envVars.map((name) => `-e ${name}`),
     `-v "${hostPath}:${dataDir}"`,
@@ -117,15 +131,15 @@ export function DockerRunPanel({
     ...(asRoot ? ["    user: root"] : []),
     "    pull_policy: always",
     "    restart: unless-stopped",
+    ...(memory
+      ? [`    mem_limit: ${memory}`, `    memswap_limit: ${memory}`]
+      : []),
     ...(uniquePorts.length > 0
       ? ["    ports:", ...uniquePorts.map((p) => `      - "${p}:${p}"`)]
       : []),
-    ...(envVars.length > 0
-      ? [
-          "    environment:",
-          ...envVars.map((name) => `      ${name}: \${${name}}`),
-        ]
-      : []),
+    "    environment:",
+    '      MALLOC_ARENA_MAX: "2"',
+    ...envVars.map((name) => `      ${name}: \${${name}}`),
     "    volumes:",
     `      - "${hostPath}:${dataDir}"`,
     "",
@@ -243,6 +257,19 @@ export function DockerRunPanel({
           below (a warning about permissions in the container logs).
         </Typography>
       )}
+      <ConfigTextField
+        label="Memory limit (empty for none)"
+        value={memoryLimit}
+        onChange={(e) => setMemoryLimit(e.target.value)}
+        width="100%"
+        sx={{ mb: 1 }}
+      />
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+        Caps the container so that running out of memory stops only this
+        container, not the host. Streaming files of several GB at once needs
+        more than a plain upload of many small ones; raise it if the container
+        is killed (exit code 137). Examples: 3g, 512m.
+      </Typography>
       {variant === "run" && !detached && (
         <>
           <FormControlLabel

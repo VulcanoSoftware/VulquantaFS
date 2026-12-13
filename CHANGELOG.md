@@ -64,6 +64,7 @@ the fact on the commits that shipped them.
 
 ### Fixed
 
+- The container image sets `MALLOC_ARENA_MAX=2`, and the config generator, deployment guide and local-setup guide now show the tested run command with `--memory=3g --memory-swap=3g -e MALLOC_ARENA_MAX=2` (compose: `mem_limit`, `memswap_limit`). The generator has an editable memory limit field.
 - Metadata path names that do not open with the configured key are written
   back unchanged instead of being encrypted a second time, which made the
   next full sync replace the original entries. Each load logs one summary
