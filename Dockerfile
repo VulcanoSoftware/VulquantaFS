@@ -52,6 +52,10 @@ EXPOSE 2222
 # -- without it, `--user <uid with no passwd entry>` makes Python's expanduser
 # return "~/.vulquantafs" literally and the config is looked for under /app/~/.vulquantafs.
 ENV VULQUANTAFS_DATA_DIR=/home/vulquantafs/.vulquantafs
+# glibc gives every thread its own malloc arena; with a dozen bot and writer
+# threads the freed memory stays scattered across them and the resident size
+# climbs without a leak. Two arenas keep it compact.
+ENV MALLOC_ARENA_MAX=2
 
 # Run the application
 CMD ["python", "main.py"]

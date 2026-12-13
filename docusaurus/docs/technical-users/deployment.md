@@ -80,8 +80,10 @@ The image ships no configuration, so mount your `config.yaml` into the data dire
 docker run -d \
   --name vulquantafs \
   --restart unless-stopped \
+  --memory=3g --memory-swap=3g \
   -p 1900:1900 \
   -p 2222:2222 \
+  -e MALLOC_ARENA_MAX=2 \
   -e VULQUANTAFS_MASTER_PASSPHRASE="your-long-secret-passphrase" \
   -v ~/.vulquantafs:/home/vulquantafs/.vulquantafs \
   -v "$PWD/config.yaml:/home/vulquantafs/.vulquantafs/config.yaml:ro" \
@@ -102,10 +104,13 @@ services:
     image: <namespace>/vulquantafs:latest
     container_name: vulquantafs
     restart: unless-stopped
+    mem_limit: 3g
+    memswap_limit: 3g
     ports:
       - "1900:1900"   # WebDAV & Manager API
       - "2222:2222"   # SFTP
     environment:
+      - MALLOC_ARENA_MAX=2
       - VULQUANTAFS_MASTER_PASSPHRASE=${VULQUANTAFS_MASTER_PASSPHRASE}
     volumes:
       - ./data:/home/vulquantafs/.vulquantafs

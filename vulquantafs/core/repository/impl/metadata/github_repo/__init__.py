@@ -34,8 +34,8 @@ from vulquantafs.crypto.metadata_blob import (
 from vulquantafs.crypto.path_names import (
     PathNameEncryptionError,
     decrypt_path_name,
-    encrypt_path_name,
     is_encrypted_path_name,
+    stored_path_name,
 )
 from vulquantafs.errors import MetadataNotInitialized, NoStoredMetadata, TechnicalError
 
@@ -91,6 +91,11 @@ GITHUB_PAGE_SIZE = 100
 # reference nor ``.gitkeep``), so a full sync leaves it alone; every
 # backup simply replaces it.
 REPLICATION_BACKUP_PATH = "replication-queue-backup.b64"
+
+
+def _encode_stats(stats: Sequence[tuple[object, FileStat]]) -> str:
+    entries = {str(message_id): stat.to_dict() for message_id, stat in stats}
+    return json.dumps(entries, sort_keys=True, separators=(",", ":"))
 
 
 def _blob_sha(content: str) -> str:
@@ -645,7 +650,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
 
     def _encode_segment(self, name: str) -> str:
         key = self._ghc.name_key
-        return encrypt_path_name(key, name) if key is not None else name
+        return stored_path_name(key, name) if key is not None else name
 
     def _ref_blob_path(
         self, directory: TGFSDirectory, path: str, fr: TGFSFileRef
@@ -895,11 +900,11 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             if keep and not await self.load_stats(directory):
                 unreadable.append(directory.stats_path)
                 continue
-            content = self._stats_content(directory) if keep else None
+            content = await self._stats_content(directory) if keep else None
             if content is None:
                 if directory.stats_sha is not None:
                     changes.append((directory, None))
-            elif _blob_sha(content) != directory.stats_sha:
+            elif await asyncio.to_thread(_blob_sha, content) != directory.stats_sha:
                 changes.append((directory, content))
 
         if changes:
@@ -922,15 +927,20 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             )
 
     @staticmethod
-    def _stats_content(directory: GithubDirectory) -> Optional[str]:
-        entries = {
-            str(fr.message_id): fr.stat.to_dict()
-            for fr in directory.find_files()
-            if fr.stat is not None
-        }
-        if not entries:
+    async def _stats_content(directory: GithubDirectory) -> Optional[str]:
+        """The stats file of ``directory``, or ``None`` when it has no stats.
+
+        A folder of ~20k files serializes to megabytes; doing that on the
+        event loop froze every SFTP session and bot gateway for seconds on
+        each flush. Only the snapshot of the refs is taken on the loop; the
+        encoding runs in a worker thread (a ``FileStat`` is immutable).
+        """
+        stats = [
+            (fr.message_id, fr.stat) for fr in directory.find_files() if fr.stat
+        ]
+        if not stats:
             return None
-        return json.dumps(entries, sort_keys=True, separators=(",", ":"))
+        return await asyncio.to_thread(_encode_stats, stats)
 
     def _commit_stats(self, writes: list[tuple[str, Optional[str]]]) -> None:
         """One commit on top of the branch head; retried when another
@@ -1065,6 +1075,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             self._ghc, name="root", parent=None, children=[], files=[]
         )
         self._restore_root_timestamps(root)
+        self._undecryptable: set[str] = set()
 
         try:
             entries = self._read_tree(ref) if ref is not None else self._read_tree()
@@ -1094,6 +1105,16 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                 f"Could not read the metadata tree from "
                 f"{self._ghc.repo_name}@{self._ghc.commit}: {ex}"
             ) from ex
+
+        if self._undecryptable:
+            logger.error(
+                f"{len(self._undecryptable)} encrypted path name(s) in "
+                f"{self._ghc.repo_name}@{self._ghc.commit} do not open with the "
+                "configured key. They were most likely written with another "
+                "passphrase or master salt; compare the key fingerprint logged "
+                "at startup. These entries are listed under their stored names "
+                "and are left unchanged in the repository."
+            )
 
         return root
 
@@ -1322,7 +1343,14 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         try:
             return decrypt_path_name(key, raw), True
         except PathNameEncryptionError as ex:
-            logger.warning(f"Failed to decrypt path name {raw!r}: {ex}")
+            # One line per name floods the log (a store written with another
+            # key holds thousands, each decoded more than once); the load
+            # reports them in a single summary instead.
+            logger.debug(
+                f"Failed to decrypt path name {raw!r} in "
+                f"{self._ghc.repo_name}@{self._ghc.commit}: {ex}"
+            )
+            self._undecryptable.add(raw)
             return raw, True
 
     def _process_contents(

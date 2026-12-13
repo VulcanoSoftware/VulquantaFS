@@ -1512,7 +1512,9 @@ class TestLoginAsBots:
             "vulquantafs.backends.telegram.impl.telethon._RPCOnlyTelegramClient",
             side_effect=make_client,
         )
-        mocker.patch("vulquantafs.backends.telegram.impl.telethon.BOT_LOGIN_RETRY_DELAY", 0)
+        mocker.patch(
+            "vulquantafs.backends.telegram.impl.telethon.BOT_LOGIN_RETRY_DELAY", 0
+        )
 
         with pytest.raises(TechnicalError):
             await login_as_bots(mock_config_single_token)
@@ -1936,3 +1938,18 @@ class TestRpcTimeout:
         api = TelethonAPI(client)
 
         assert (await api.send_text(SendTextReq(chat=5, text="hello"))).message_id == 7
+
+
+
+@pytest.mark.asyncio
+async def test_rpc_only_client_does_not_keep_the_updates_the_sender_queues():
+    from vulquantafs.backends.telegram.impl.telethon import _RPCOnlyTelegramClient
+
+    client = _RPCOnlyTelegramClient(
+        StringSession(), 12345, "test", receive_updates=False
+    )
+
+    assert client._sender._updates_queue is client._updates_queue
+    client._sender._updates_queue.put_nowait(object())
+    await client._updates_queue.put(object())
+    assert client._updates_queue.empty()

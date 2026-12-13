@@ -117,6 +117,8 @@ To run your locally built VulquantaFS container with your local configuration an
 ```bash
 docker run -d \
   --name vulquantafs-local \
+  --memory=3g --memory-swap=3g \
+  -e MALLOC_ARENA_MAX=2 \
   -p 1900:1900 \
   -p 2222:2222 \
   -v "$PWD/config.yaml:/home/vulquantafs/.vulquantafs/config.yaml:ro" \
