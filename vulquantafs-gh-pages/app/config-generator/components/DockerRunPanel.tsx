@@ -79,6 +79,10 @@ export function DockerRunPanel({
   // Attached runs only: a detached container's output goes to the engine's
   // logs, so there is nothing to tee.
   const [logToFile, setLogToFile] = useState(false);
+  // Off by default: logs the memory use every minute and, when it grows
+  // large, what holds it. Only useful while chasing a memory problem.
+  const [memoryMonitor, setMemoryMonitor] = useState(false);
+  const [memoryTracing, setMemoryTracing] = useState(false);
   const [memoryLimit, setMemoryLimit] = useState(DEFAULT_MEMORY_LIMIT);
   const [copied, setCopied] = useState(false);
 
@@ -114,6 +118,8 @@ export function DockerRunPanel({
     ...(asRoot ? ["--user root"] : []),
     ...(memory ? [`--memory=${memory} --memory-swap=${memory}`] : []),
     "-e MALLOC_ARENA_MAX=2",
+    ...(memoryMonitor ? ["-e VULQUANTAFS_MEMORY_MONITOR=1"] : []),
+    ...(memoryMonitor && memoryTracing ? ["-e VULQUANTAFS_TRACEMALLOC=1"] : []),
     ...uniquePorts.map((p) => `-p ${p}:${p}`),
     ...envVars.map((name) => `-e ${name}`),
     `-v "${hostPath}:${dataDir}"`,
@@ -139,6 +145,10 @@ export function DockerRunPanel({
       : []),
     "    environment:",
     '      MALLOC_ARENA_MAX: "2"',
+    ...(memoryMonitor ? ['      VULQUANTAFS_MEMORY_MONITOR: "1"'] : []),
+    ...(memoryMonitor && memoryTracing
+      ? ['      VULQUANTAFS_TRACEMALLOC: "1"']
+      : []),
     ...envVars.map((name) => `      ${name}: \${${name}}`),
     "    volumes:",
     `      - "${hostPath}:${dataDir}"`,
@@ -270,6 +280,29 @@ export function DockerRunPanel({
         more than a plain upload of many small ones; raise it if the container
         is killed (exit code 137). Examples: 3g, 512m.
       </Typography>
+      <FormControlLabel
+        control={
+          <Checkbox
+            checked={memoryMonitor}
+            onChange={(e) => {
+              setMemoryMonitor(e.target.checked);
+              if (!e.target.checked) setMemoryTracing(false);
+            }}
+          />
+        }
+        label="Log memory use (one line per minute, plus a breakdown when it grows large)"
+      />
+      {memoryMonitor && (
+        <FormControlLabel
+          control={
+            <Checkbox
+              checked={memoryTracing}
+              onChange={(e) => setMemoryTracing(e.target.checked)}
+            />
+          }
+          label="Also record where memory is allocated (slower, for diagnosing a leak)"
+        />
+      )}
       {variant === "run" && !detached && (
         <>
           <FormControlLabel

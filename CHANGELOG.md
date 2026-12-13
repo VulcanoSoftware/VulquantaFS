@@ -18,6 +18,9 @@ the fact on the commits that shipped them.
 
 ### Added
 
+- The memory monitor is now opt-in (`VULQUANTAFS_MEMORY_MONITOR=1`, and
+  `VULQUANTAFS_TRACEMALLOC=1` for allocation sites), with checkboxes for both in
+  the config generator.
 - A project logo, now visible across the project: in the README, as the
   favicon, navbar logo, docs hero image and social card of the
   documentation site, and on the web frontend's landing page and the

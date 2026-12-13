@@ -99,8 +99,21 @@ class MemoryMonitor:
         self._thread: Optional[threading.Thread] = None
         self._last: Optional[float] = None
 
+    @staticmethod
+    def enabled() -> bool:
+        """Whether the environment asks for the monitor (``VULQUANTAFS_MEMORY_MONITOR=1``).
+
+        Off by default: it costs a thread and a log line per minute, which
+        only helps while chasing a memory problem. Tracing implies it.
+        """
+        env = os.environ
+        return (
+            env.get("VULQUANTAFS_MEMORY_MONITOR") == "1"
+            or env.get("VULQUANTAFS_TRACEMALLOC") == "1"
+        )
+
     def start(self) -> None:
-        if resident_mb() is None:
+        if not self.enabled() or resident_mb() is None:
             return
         self._thread = threading.Thread(
             target=self._run, name="memory-monitor", daemon=True
@@ -109,6 +122,8 @@ class MemoryMonitor:
 
     def start_tracing(self) -> None:
         """Record allocation sites from here on, when the environment asks."""
+        if not self.enabled():
+            return
         if os.environ.get("VULQUANTAFS_TRACEMALLOC") == "1":
             if not tracemalloc.is_tracing():
                 tracemalloc.start(10)
