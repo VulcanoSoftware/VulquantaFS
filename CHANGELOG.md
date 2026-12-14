@@ -70,6 +70,11 @@ the fact on the commits that shipped them.
 
 ### Fixed
 
+- Discord uploads no longer keep their 9.5 MiB parts in memory after the send:
+  the attachment buffer is now closed as soon as the request ends instead of
+  waiting for aiohttp's close through the thread pool, which piled up (twice
+  per part) while the pool was busy and grew the process by gigabytes during
+  large uploads.
 - The container image sets `MALLOC_ARENA_MAX=2`, and the config generator, deployment guide and local-setup guide now show the tested run command with `--memory=3g --memory-swap=3g -e MALLOC_ARENA_MAX=2` (compose: `mem_limit`, `memswap_limit`). The generator has an editable memory limit field.
 - Metadata path names that do not open with the configured key are written
   back unchanged instead of being encrypted a second time, which made the

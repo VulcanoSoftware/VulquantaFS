@@ -85,6 +85,18 @@ def is_transient(ex: Exception) -> bool:
     return isinstance(ex, (asyncio.TimeoutError, ConnectionError, IOError))
 
 
+def _release(buffer: io.BytesIO) -> None:
+    """Free the bytes of an attachment as soon as its request is over.
+
+    discord.py replaces ``close`` of the buffer during the request and
+    aiohttp closes the buffer afterwards through the event loop's thread
+    pool. While that pool is busy those closes queue up, and each queued
+    close pins its part (about 9.5 MiB, twice: aiohttp copies the buffer).
+    Closing here, with the real method, does not wait for anyone.
+    """
+    io.BytesIO.close(buffer)
+
+
 class DiscordBotAPI:
     """One logged-in bot, addressing channels by id."""
 
@@ -136,9 +148,13 @@ class DiscordBotAPI:
         self, channel_id: int, data: bytes, name: str, caption: str = ""
     ) -> SentMessage:
         channel = await self._channel(channel_id)
-        message = await channel.send(
-            content=caption or None, file=discord.File(io.BytesIO(data), filename=name)
-        )
+        buffer = io.BytesIO(data)
+        try:
+            message = await channel.send(
+                content=caption or None, file=discord.File(buffer, filename=name)
+            )
+        finally:
+            _release(buffer)
         return SentMessage(
             message_id=message.id, document=_to_message_resp(message).document
         )
@@ -166,10 +182,14 @@ class DiscordBotAPI:
         caption: Optional[str] = None,
     ) -> int:
         message = await self._fetch(channel_id, message_id)
-        await message.edit(
-            content=caption,
-            attachments=[discord.File(io.BytesIO(data), filename=name)],
-        )
+        buffer = io.BytesIO(data)
+        try:
+            await message.edit(
+                content=caption,
+                attachments=[discord.File(buffer, filename=name)],
+            )
+        finally:
+            _release(buffer)
         return message.id
 
     async def get_message(
