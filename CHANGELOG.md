@@ -70,6 +70,10 @@ the fact on the commits that shipped them.
 
 ### Fixed
 
+- A Telegram part that meets a dropped connection ("transport cancelled") is
+  sent again once Telethon has reconnected, for up to 5 minutes, without using
+  up its 5 attempts. Before, the attempts were spent in seconds, the whole upload
+  failed at every reconnect and a multi-GB file had to start over.
 - Discord uploads no longer keep their 9.5 MiB parts in memory after the send:
   the attachment buffer is now closed as soon as the request ends instead of
   waiting for aiohttp's close through the thread pool, which piled up (twice
