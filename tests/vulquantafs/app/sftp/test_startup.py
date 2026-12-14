@@ -76,6 +76,18 @@ class TestStartSftpServer:
             acceptor.close()
             await acceptor.wait_closed()
 
+    async def test_idle_connections_are_kept_alive_for_stalling_clients(
+        self, mocker, tmp_path
+    ):
+        config = build_config(mocker, ephemeral_config(tmp_path))
+        listen = mocker.patch(
+            "vulquantafs.app.sftp.asyncssh.listen", mocker.AsyncMock()
+        )
+        await start_sftp_server({}, config)
+        kwargs = listen.call_args.kwargs
+        assert 0 < kwargs["keepalive_interval"] < 10
+        assert kwargs["keepalive_count_max"] * kwargs["keepalive_interval"] >= 60
+
     async def test_a_taken_port_is_reported(self, mocker, tmp_path):
         config = build_config(
             mocker,

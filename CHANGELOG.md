@@ -70,6 +70,10 @@ the fact on the commits that shipped them.
 
 ### Fixed
 
+- The SFTP server pings an idle connection every 5 seconds (SSH keepalive), so
+  clients such as FileZilla keep seeing traffic while an upload waits for
+  Telegram to reconnect, instead of timing out after 20 s of silence and
+  restarting the file. No client setting needs to change.
 - A Telegram part that meets a dropped connection ("transport cancelled") is
   sent again once Telethon has reconnected, for up to 5 minutes, without using
   up its 5 attempts. Before, the attempts were spent in seconds, the whole upload
