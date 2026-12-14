@@ -24,7 +24,10 @@ from telethon.helpers import TotalList
 from telethon.sessions import StringSession
 from telethon.tl.types import InputDocumentFileLocation, PeerChannel
 
-from vulquantafs.backends.telegram.interface import ITDLibClient
+from vulquantafs.backends.telegram.interface import (
+    ITDLibClient,
+    TransportCancelledError,
+)
 from vulquantafs.config import Config, get_config
 from vulquantafs.errors import RpcTimeoutError, TechnicalError, UnDownloadableMessage
 from vulquantafs.reqres import (
@@ -191,7 +194,7 @@ class TelethonAPI(ITDLibClient):
             # Disconnecting a Telethon sender cancels its pending RPC
             # futures, not the caller's task. Part uploads can retry that
             # request; an intentional caller shutdown must still propagate.
-            raise ConnectionError(
+            raise TransportCancelledError(
                 f"Telegram transport cancelled the request during {what}"
             ) from ex
         except RpcTimeoutError:

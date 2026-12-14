@@ -19,7 +19,7 @@ from vulquantafs.reqres import (
 )
 from vulquantafs.utils.others import flood_wait_seconds, is_big_file
 
-from .interface import ITDLibClient, bounded_part
+from .interface import ITDLibClient, TransportCancelledError, bounded_part
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +36,7 @@ RETRY_MAX_DELAY = 30.0
 # a multi-GB file. A part that hits only dropped connections therefore keeps
 # retrying, without spending attempts, until this much time has passed.
 RECONNECT_PATIENCE_S = 300.0
+RECONNECT_MAX_DELAY = 5.0
 
 
 @dataclass
@@ -160,6 +161,7 @@ class FileUploader:
         what = f"part {chunk.file_part} of {self._file_name}"
         retrying_timeout = False
         dropped_since: Optional[float] = None
+        drops = 0
         attempt = 0
         while True:
             attempt += 1
@@ -205,7 +207,7 @@ class FileUploader:
                 return
 
             except Exception as e:
-                if isinstance(e, ConnectionError):
+                if isinstance(e, TransportCancelledError):
                     now = time.monotonic()
                     if dropped_since is None:
                         dropped_since = now
@@ -213,10 +215,11 @@ class FileUploader:
                         # Not an attempt: the part never reached a live
                         # connection. Wait for the reconnect and send it again.
                         attempt -= 1
-                        delay = min(
-                            RETRY_BASE_DELAY * 2 ** min(attempt + 3, 6),
-                            RETRY_MAX_DELAY,
-                        )
+                        # Short waits: the reconnect takes seconds, and the
+                        # sooner the part is sent again the sooner the
+                        # client sees its acknowledgements move.
+                        delay = min(RETRY_BASE_DELAY * 2**drops, RECONNECT_MAX_DELAY)
+                        drops += 1
                         logger.warning(
                             f"Connection dropped while uploading part "
                             f"{chunk.file_part} for {self._file_name}: {e}, "

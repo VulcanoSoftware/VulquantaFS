@@ -56,6 +56,14 @@ def bounded_part(what: str, action: Awaitable):
     return run()
 
 
+class TransportCancelledError(ConnectionError):
+    """The request died because Telegram's connection was dropped under it.
+
+    The connection comes back on its own, so the same request can simply be
+    sent again; a plain ``ConnectionError`` (nobody to talk to) is not this.
+    """
+
+
 class ITDLibClient(metaclass=ABCMeta):
     def __init__(self):
         self._me: Optional[GetMeResp] = None

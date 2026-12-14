@@ -7,7 +7,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from vulquantafs.backends.telegram.interface import ITDLibClient
+from vulquantafs.backends.telegram.interface import (
+    ITDLibClient,
+    TransportCancelledError,
+)
 from vulquantafs.backends.telegram.uploader import (
     MAX_PART_ATTEMPTS,
     FileChunk,
@@ -409,7 +412,9 @@ class TestErrorHandling:
             nonlocal calls
             calls += 1
             if calls <= drops:
-                raise ConnectionError("Telegram transport cancelled the request")
+                raise TransportCancelledError(
+                    "Telegram transport cancelled the request"
+                )
             return SaveFilePartResp(success=True)
 
         mock_client.save_file_part = mocker.AsyncMock(side_effect=side_effect)
@@ -426,12 +431,14 @@ class TestErrorHandling:
         """A connection that never comes back still fails the part."""
         mocker.patch("vulquantafs.backends.telegram.uploader.RECONNECT_PATIENCE_S", 0)
         mock_client.save_file_part = mocker.AsyncMock(
-            side_effect=ConnectionError("Telegram transport cancelled the request")
+            side_effect=TransportCancelledError(
+                "Telegram transport cancelled the request"
+            )
         )
         file_msg = FileMessageFromBuffer.new(buffer=b"test data", name="gone.txt")
         uploader = FileUploader(client=mock_client, file_msg=file_msg)
 
-        with pytest.raises(ConnectionError):
+        with pytest.raises(TransportCancelledError):
             await uploader.upload()
         assert mock_client.save_file_part.call_count == MAX_PART_ATTEMPTS
 

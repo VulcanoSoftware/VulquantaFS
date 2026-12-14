@@ -28,6 +28,7 @@ from vulquantafs.backends.telegram.impl.telethon import (
     login_as_bots,
     open_extra_connections,
 )
+from vulquantafs.backends.telegram.interface import TransportCancelledError
 from vulquantafs.config import TransferConfig
 from vulquantafs.config import Config, TelegramConfig, BotConfig, AccountConfig
 from vulquantafs.errors import TechnicalError, UnDownloadableMessage
@@ -121,7 +122,7 @@ class TestTelethonAPI:
 
         mock_client.side_effect = disconnected
         req = SaveFilePartReq(file_id=1, bytes=b"data", file_part=0)
-        with pytest.raises(ConnectionError, match="cancelled the request"):
+        with pytest.raises(TransportCancelledError, match="cancelled the request"):
             await telethon_api.save_file_part(req)
 
         mock_client.side_effect = None
