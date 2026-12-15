@@ -2,9 +2,12 @@
 # gebruik: gh-block block|unblock   (MODE=REJECT voor directe fouten i.p.v. timeouts)
 MODE=${MODE:-DROP}
 DOMAINS="github.com api.github.com raw.githubusercontent.com codeload.github.com objects.githubusercontent.com ghcr.io"
+[[ $EUID -eq 0 ]] || { echo "Draai als root (sudo)."; exit 1; }
 case "$1" in
 block)
-  ranges=$(curl -fsS https://api.github.com/meta | jq -r '[.[]|arrays|.[]|strings]|.[]' | grep -E '^[0-9a-fA-F:.]+/[0-9]+$')
+  # De CIDR-bereiken staan als losse "1.2.3.0/24"-strings in de JSON; geen jq nodig.
+  ranges=$(curl -fsS -m 10 https://api.github.com/meta | grep -oE '"[0-9a-fA-F:.]+/[0-9]+"' | tr -d '"' | sort -u)
+  [[ -n $ranges ]] || echo "Waarschuwing: GitHub-bereiken niet opgehaald; alleen de opgeloste adressen van $DOMAINS worden geblokkeerd." >&2
   ips=$(for d in $DOMAINS; do getent ahosts "$d" | awk '{print $1}'; done | sort -u)
   for t in iptables ip6tables; do $t -N GHBLOCK 2>/dev/null; $t -F GHBLOCK; done
   for r in $ranges $ips; do
@@ -14,7 +17,7 @@ block)
   for t in iptables ip6tables; do for c in OUTPUT FORWARD; do
     $t -C $c -j GHBLOCK 2>/dev/null || $t -I $c 1 -j GHBLOCK
   done; done
-  echo "GitHub geblokkeerd ($MODE)";;
+  echo "GitHub geblokkeerd ($MODE, $(printf '%s\n' $ranges | grep -c .) bereiken)";;
 unblock)
   for t in iptables ip6tables; do
     for c in OUTPUT FORWARD; do $t -D $c -j GHBLOCK 2>/dev/null; done
