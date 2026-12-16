@@ -8,7 +8,6 @@ keeps sharing one tree object.
 from typing import cast
 from unittest.mock import Mock, patch
 
-import pytest
 from github import Github
 
 from vulquantafs.config import GithubRepoConfig

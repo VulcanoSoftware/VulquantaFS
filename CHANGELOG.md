@@ -70,6 +70,9 @@ the fact on the commits that shipped them.
 
 ### Fixed
 
+- Creating a directory no longer fails with a GitHub `409 ... is at <sha> but
+  expected <sha>` when a parallel upload moved the branch at the same moment:
+  the write is sent again (as file references already were).
 - The SFTP server pings an idle connection every 5 seconds (SSH keepalive), so
   clients such as FileZilla keep seeing traffic while an upload waits for
   Telegram to reconnect, instead of timing out after 20 s of silence and

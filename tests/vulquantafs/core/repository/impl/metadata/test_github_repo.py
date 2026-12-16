@@ -15,9 +15,6 @@ from github.Repository import Repository
 from vulquantafs.config import GithubRepoConfig
 from vulquantafs.core.model import FileStat, TGFSDirectory, TGFSFileRef, TGFSMetadata
 from vulquantafs.core.repository.impl.metadata.breaker import FailFastRepository
-from vulquantafs.core.repository.impl.metadata.gitlab_throttle import (
-    GitlabRateLimited,
-)
 from vulquantafs.core.repository.impl.metadata.github_repo import (
     GithubRepoMetadataRepository,
 )
@@ -28,6 +25,9 @@ from vulquantafs.core.repository.impl.metadata.github_repo.dir_timestamps import
 from vulquantafs.core.repository.impl.metadata.github_repo.gh_directory import (
     GithubConfig,
     GithubDirectory,
+)
+from vulquantafs.core.repository.impl.metadata.gitlab_throttle import (
+    GitlabRateLimited,
 )
 from vulquantafs.crypto.path_names import encrypt_path_name
 from vulquantafs.errors import (
@@ -863,6 +863,49 @@ class TestGithubDirectory:
             parent_dir.create_dir("child")
 
         # Verify no directory was added to parent
+        assert len(parent_dir.children) == 0
+
+    def test_create_dir_retries_when_a_concurrent_commit_moved_the_branch(
+        self, mock_ghc, monkeypatch
+    ):
+        """Parallel uploads commit all the time; GitHub answers a write that
+        lost that race with a 409 "is at X but expected Y", and the same write
+        succeeds on the next try."""
+        from github import GithubException
+
+        from vulquantafs.core.repository.impl.metadata.github_repo import (
+            gh_directory,
+        )
+
+        monkeypatch.setattr(gh_directory, "PUT_RETRY_DELAY", 0)
+        conflict = GithubException(
+            409, {"message": "is at aaa but expected bbb"}, headers=None
+        )
+        mock_ghc.repo.create_file.side_effect = [conflict, conflict, Mock()]
+
+        parent_dir = GithubDirectory(mock_ghc, "parent", None)
+        child = parent_dir.create_dir("child")
+
+        assert mock_ghc.repo.create_file.call_count == 3
+        assert child in parent_dir.children
+
+    def test_create_dir_does_not_retry_other_conflicts(self, mock_ghc, monkeypatch):
+        from github import GithubException
+
+        from vulquantafs.core.repository.impl.metadata.github_repo import (
+            gh_directory,
+        )
+
+        monkeypatch.setattr(gh_directory, "PUT_RETRY_DELAY", 0)
+        mock_ghc.repo.create_file.side_effect = GithubException(
+            409, {"message": "Repository is empty"}, headers=None
+        )
+
+        parent_dir = GithubDirectory(mock_ghc, "parent", None)
+        with pytest.raises(GithubException):
+            parent_dir.create_dir("child")
+
+        assert mock_ghc.repo.create_file.call_count == 1
         assert len(parent_dir.children) == 0
 
     def test_create_file_ref_success(self, mock_ghc):

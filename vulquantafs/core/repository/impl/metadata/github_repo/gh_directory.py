@@ -285,10 +285,18 @@ DROP_FLUSH_INTERVAL = 5.0
 DROP_COMMIT_ATTEMPTS = 3
 
 
+def _is_branch_conflict(ex: Exception) -> bool:
+    """GitHub's 409 ``"<branch> is at <sha> but expected <sha>"``: another
+    commit (with parallel uploads there are always some) moved the branch
+    between this write's read and its commit. Nothing is wrong with the
+    write; sending it again lands on the new head."""
+    return getattr(ex, "status", None) == 409 and "but expected" in str(ex)
+
+
 def _is_transient(ex: Exception) -> bool:
     status = getattr(ex, "status", None)
     if status is not None:
-        return status >= 500
+        return status >= 500 or _is_branch_conflict(ex)
     # A refusal of the fail-fast wrapper is the outage it shortcuts
     # happening; the deferred writes keep retrying until the probe finds
     # the service again.
@@ -767,6 +775,37 @@ class GithubDirectory(TGFSDirectory):
     def restore_dir(self, name: str) -> "GithubDirectory":
         return self.create_dir_skip_github_ops(name)
 
+    def _put_gitkeep(self, dir_path: str, child_segment: str, name: str) -> None:
+        """Create the directory's placeholder file, trying again when a
+        concurrent commit moved the branch or GitHub had a hiccup."""
+        for attempt in range(PUT_ATTEMPTS):
+            try:
+                self._ghc.repo.create_file(
+                    path=dir_path,
+                    # The on-repo segment, never the plaintext name: commit
+                    # messages are as public as the paths.
+                    message=f"Create directory {child_segment}",
+                    content="",
+                    branch=self._ghc.commit,
+                )
+                logger.info(
+                    f"Created directory {name} in GitHub repository at {dir_path}"
+                )
+                return
+            except Exception as ex:
+                if _is_sha_missing(ex):
+                    # The placeholder is already there: an earlier attempt
+                    # landed although its answer was lost.
+                    logger.info(
+                        f"Created directory {name} in GitHub repository at "
+                        f"{dir_path} (an earlier attempt landed)"
+                    )
+                    return
+                if attempt == PUT_ATTEMPTS - 1 or not _is_transient(ex):
+                    raise
+                logger.warning(f"Creating directory {name} failed ({ex}); trying again")
+                time.sleep(PUT_RETRY_DELAY * (attempt + 1))
+
     def create_dir(self, name: str) -> "GithubDirectory":
         self._require_not_removing()
         child = super().create_dir(name)
@@ -778,15 +817,7 @@ class GithubDirectory(TGFSDirectory):
         child_segment = stored_path_name(key, name) if key is not None else name
         dir_path = self.join_path(self._github_path, child_segment, ".gitkeep")
         try:
-            self._ghc.repo.create_file(
-                path=dir_path,
-                # The on-repo segment, never the plaintext name: commit
-                # messages are as public as the paths.
-                message=f"Create directory {child_segment}",
-                content="",
-                branch=self._ghc.commit,
-            )
-            logger.info(f"Created directory {name} in GitHub repository at {dir_path}")
+            self._put_gitkeep(dir_path, child_segment, name)
         except Exception as ex:
             logger.error(f"Failed to create directory {name} in GitHub: {ex}")
             self.children.remove(child)
