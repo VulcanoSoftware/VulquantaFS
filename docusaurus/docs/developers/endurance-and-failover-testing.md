@@ -147,11 +147,11 @@ cd VulquantaFS
 
 Then start the server as described in the [deployment guide](../technical-users/deployment.md), with `2>&1 | tee server.log` or `docker logs -f` so the output is kept. For these runs, add `-e VULQUANTAFS_MEMORY_MONITOR=1` to see how memory behaves during an outage.
 
-**3. Make the scripts executable and run them as root.** The scripts are not stored with the executable bit, so either call them through Bash or set the bit once:
+**3. Make the scripts executable and run them as root.** Automatic and emergency recovery run the scripts directly, not through Bash, so they must be executable. Set the bit once, before the first block:
 
 ```bash
 chmod +x scripts/*-block
-sudo scripts/telegram-block block      # or: sudo bash scripts/telegram-block block
+sudo scripts/telegram-block block
 ```
 
 Run them from the repository root, so that `scripts/telegram-block` resolves, and use `sudo` (a plain user is refused with "Draai als root (sudo)").

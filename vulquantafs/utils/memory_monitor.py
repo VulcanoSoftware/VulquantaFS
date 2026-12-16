@@ -82,7 +82,12 @@ _BUFFER_TYPES = (bytes, bytearray, io.BytesIO)
 
 def _buffer_size(obj: object) -> int:
     try:
-        return sys.getsizeof(obj)
+        size = sys.getsizeof(obj)
+        if isinstance(obj, io.BytesIO):
+            # getsizeof leaves out a payload that another reference shares
+            # with the BytesIO, which is the case worth finding.
+            size = max(size, obj.getbuffer().nbytes)
+        return size
     except TypeError:
         return 0
 
@@ -91,6 +96,15 @@ def _holder(obj: object, ignore: object = None) -> str:
     """Who points at ``obj``: the types of its referrers, one step further up
     for the ones that are plain containers or frames, which say little alone."""
     own = sys._getframe()
+    try:
+        return _describe_referrers(obj, ignore, own)
+    finally:
+        # The frame holds ``own``: left in place it is a cycle that keeps
+        # ``obj`` alive until the next collection.
+        del own
+
+
+def _describe_referrers(obj: object, ignore: object, own: types.FrameType) -> str:
     parts = []
     for ref in gc.get_referrers(obj):
         if ref is own or ref is ignore:

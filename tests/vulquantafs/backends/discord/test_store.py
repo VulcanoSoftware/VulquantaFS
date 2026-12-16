@@ -482,6 +482,10 @@ class TestUpload:
             for _ in range(parts):
                 yield bytes(part)
 
+        if tracemalloc.is_tracing():
+            # The caller's tracing session is theirs to keep, and its peak
+            # would include allocations that were freed long before this.
+            pytest.skip("tracemalloc is already tracing")
         tracemalloc.start()
         try:
             sent = await store.upload(

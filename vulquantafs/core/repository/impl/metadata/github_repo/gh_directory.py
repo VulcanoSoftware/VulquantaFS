@@ -5,7 +5,7 @@ import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Callable, List, Optional, Sequence, Set, TypeVar
+from typing import Any, Callable, List, Optional, Sequence, Set, TypeVar
 
 import requests
 from github import Github, GithubException, InputGitTreeElement
@@ -806,23 +806,19 @@ class GithubDirectory(TGFSDirectory):
                 logger.warning(f"Creating directory {name} failed ({ex}); trying again")
                 time.sleep(PUT_RETRY_DELAY * (attempt + 1))
 
-    def create_dir(self, name: str) -> "GithubDirectory":
+    def _begin_create_dir(self, name: str) -> tuple[Any, str, str]:
+        """Attach the provisional child; return it with the placeholder's
+        path and the directory's on-repo segment."""
         self._require_not_removing()
         child = super().create_dir(name)
-
-        # Create directory in GitHub by creating a placeholder file. The new
-        # directory follows the configured key, so its on-repo segment is the
-        # encrypted name when path-name encryption is enabled.
+        # The new directory follows the configured key, so its on-repo
+        # segment is the encrypted name when path-name encryption is enabled.
         key = self._ghc.name_key
         child_segment = stored_path_name(key, name) if key is not None else name
         dir_path = self.join_path(self._github_path, child_segment, ".gitkeep")
-        try:
-            self._put_gitkeep(dir_path, child_segment, name)
-        except Exception as ex:
-            logger.error(f"Failed to create directory {name} in GitHub: {ex}")
-            self.children.remove(child)
-            raise
+        return child, dir_path, child_segment
 
+    def _finish_create_dir(self, child: Any) -> "GithubDirectory":
         # Convert the child to GithubDirectory
         github_child = GithubDirectory(
             ghc=self._ghc,
@@ -837,6 +833,28 @@ class GithubDirectory(TGFSDirectory):
         self.children[child_index] = github_child
 
         return github_child
+
+    def create_dir(self, name: str) -> "GithubDirectory":
+        child, dir_path, child_segment = self._begin_create_dir(name)
+        try:
+            self._put_gitkeep(dir_path, child_segment, name)
+        except Exception as ex:
+            logger.error(f"Failed to create directory {name} in GitHub: {ex}")
+            self.children.remove(child)
+            raise
+        return self._finish_create_dir(child)
+
+    async def acreate_dir(self, name: str) -> "GithubDirectory":
+        """``create_dir`` with the placeholder write, retry pauses included,
+        on the writer thread instead of the event loop."""
+        child, dir_path, child_segment = self._begin_create_dir(name)
+        try:
+            await self._ghc.write(self._put_gitkeep, dir_path, child_segment, name)
+        except Exception as ex:
+            logger.error(f"Failed to create directory {name} in GitHub: {ex}")
+            self.children.remove(child)
+            raise
+        return self._finish_create_dir(child)
 
     def delete(self) -> None:
         self._require_no_removing_descendant()

@@ -94,7 +94,7 @@ To find out what a growing container holds, add `-e VULQUANTAFS_MEMORY_MONITOR=1
 gets a `Memory: rss=…` line every minute, plus a breakdown of the biggest object types once the
 size passes 1 GiB. Add `-e VULQUANTAFS_TRACEMALLOC=1` as well to see where the memory was
 allocated (this slows the server down, so use it only while diagnosing). The
-[config generator](/config-generator) has both as checkboxes.
+[config generator](https://vulcanosoftware.github.io/VulquantaFS/config-generator/) has both as checkboxes.
 
 ---
 

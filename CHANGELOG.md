@@ -70,6 +70,8 @@ the fact on the commits that shipped them.
 
 ### Fixed
 
+- Creating a directory on GitHub no longer pauses the whole server while it
+  retries: the placeholder write and its waits run on the writer thread.
 - Creating a directory no longer fails with a GitHub `409 ... is at <sha> but
   expected <sha>` when a parallel upload moved the branch at the same moment:
   the write is sent again (as file references already were).

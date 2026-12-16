@@ -84,6 +84,24 @@ class TestCreateFileRefAsync:
         assert ticks >= 10
         assert [fr.name for fr in directory.files] == ["f"]
 
+    async def test_mkdir_keeps_the_event_loop_running_during_a_slow_write(self, ghc):
+        ghc.repo.create_file.side_effect = lambda **_: time.sleep(0.3)
+        directory = GithubDirectory(ghc, "d", None)
+
+        ticks = await _ticks_while(directory.acreate_dir("sub"))
+
+        assert ticks >= 10
+        assert [d.name for d in directory.children] == ["sub"]
+
+    async def test_a_failed_async_mkdir_leaves_no_directory_behind(self, ghc):
+        ghc.repo.create_file.side_effect = Exception("GitHub API error")
+        directory = GithubDirectory(ghc, "d", None)
+
+        with pytest.raises(Exception, match="GitHub API error"):
+            await directory.acreate_dir("sub")
+
+        assert directory.children == []
+
     async def test_write_runs_on_the_writer_thread(self, ghc):
         seen: list[str] = []
         ghc.repo.create_file.side_effect = lambda **_: seen.append(

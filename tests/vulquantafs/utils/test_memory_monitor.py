@@ -87,3 +87,13 @@ def test_monitor_is_off_unless_the_environment_asks(monkeypatch):
         assert monitor._thread is not None
     finally:
         monitor.stop()
+
+
+def test_a_bytesio_sharing_its_payload_is_measured_by_the_payload():
+    import io
+
+    payload = bytes(3 * 1024 * 1024)
+    shared = io.BytesIO(payload)
+
+    assert memory_monitor._buffer_size(shared) >= len(payload)
+    assert shared.tell() == 0
