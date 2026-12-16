@@ -70,6 +70,11 @@ the fact on the commits that shipped them.
 
 ### Fixed
 
+- Security findings from CodeQL: WebDAV request bodies are parsed without
+  expanding XML entities or reading DTDs (XXE); login and WebDAV error
+  responses no longer include exception text (it goes to the log); the test
+  workflow runs with read-only token permissions; the Docker smoke check uses
+  a random password and an owner-only config file.
 - Creating a directory on GitHub no longer pauses the whole server while it
   retries: the placeholder write and its waits run on the writer thread.
 - Creating a directory no longer fails with a GitHub `409 ... is at <sha> but

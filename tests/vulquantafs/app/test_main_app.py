@@ -174,4 +174,6 @@ class TestCreateApp:
             "/login", json={"username": "testuser", "password": "wrongpass"}
         )
         assert response.status_code == 401
-        assert "Invalid credentials" in response.text
+        # The reason is logged, not handed to the client.
+        assert "Authentication failed" in response.text
+        assert "Invalid credentials" not in response.text

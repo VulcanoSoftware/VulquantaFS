@@ -191,3 +191,16 @@ class TestUnfinishedUploadIsDiscarded:
     @pytest.mark.asyncio
     async def test_a_failed_write_removes_the_empty_file(self):
         assert await self._put(RuntimeError("store down")) == ["new.bin"]
+
+
+def test_proppatch_xml_entities_are_not_expanded():
+    from asgidav.reqres import _parse_xml
+
+    body = (
+        b'<?xml version="1.0"?><!DOCTYPE d [<!ENTITY x SYSTEM "file:///etc/passwd">]>'
+        b"<d>&x;</d>"
+    )
+
+    root = _parse_xml(body)
+
+    assert "root:" not in (root.text or "")
