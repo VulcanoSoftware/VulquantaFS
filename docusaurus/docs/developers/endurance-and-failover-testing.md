@@ -159,20 +159,21 @@ Run them from the repository root, so that `scripts/telegram-block` resolves, an
 **4. Check that a block really works, then release it.** Do this once before the first real run:
 
 ```bash
+curl -m 5 -sS -o /dev/null https://api.telegram.org && echo "reachable before the block"   # must say so
 sudo scripts/telegram-block block
 sudo iptables -S TGBLOCK | head                    # the chain exists and has rules
-curl -m 5 -sS -o /dev/null https://api.telegram.org || echo "blocked, as intended"
+curl -m 5 -sS -o /dev/null https://api.telegram.org; echo "curl exit code: $?"
 sudo scripts/telegram-block unblock
 curl -m 5 -sS -o /dev/null -w '%{http_code}\n' https://api.telegram.org   # reachable again
 ```
 
-A blocked host shows a timeout after 5 seconds (`MODE=DROP`) or an immediate error (`MODE=REJECT`). If the `curl` still succeeds while blocked, the host may reach the address over IPv6 or a proxy; check `sudo ip6tables -S TGBLOCK` and your proxy settings.
+Only a blocked host counts as a pass: curl exit code `28` (timeout after 5 seconds, `MODE=DROP`) or `7` (connection refused, `MODE=REJECT`). Exit code `6` means the name did not resolve, which says nothing about the firewall: fix DNS and run the check again. If the first `curl` did not succeed, the test proves nothing either. If the `curl` still succeeds while blocked, the host may reach the address over IPv6 or a proxy; check `sudo ip6tables -S TGBLOCK` and your proxy settings.
 
 **5. Keep a way back in.** Before the first `internet-block`, make sure of the following:
 
 - You are connected over SSH on the port in `SSH_PORT` (default `22`), or you have a console on the VM. `internet-block` leaves loopback, the LAN and that SSH port open, nothing else.
 - Your SSH route counts as "LAN". `internet-block` only passes private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, link-local and multicast). A VPN address such as Tailscale's `100.x.y.z` is *not* among them, so an SSH session over it is cut off until the automatic release fires. Use the machine's LAN address, or a console.
-- `AUTO` is not `0`. The default of 15 minutes schedules an `unblock` through `systemd-run`, so a forgotten block releases itself.
+- `AUTO` is not `0`. The default of 15 minutes schedules an `unblock` through `systemd-run`, so a forgotten block releases itself. Check that the script did not print a warning about the scheduling: if `systemd-run` failed, the block stays until you release it yourself with the emergency release below.
 - You know the emergency release, which removes every chain the scripts create and is safe to run when nothing is blocked:
 
 ```bash

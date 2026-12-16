@@ -193,7 +193,9 @@ class TestUnfinishedUploadIsDiscarded:
         assert await self._put(RuntimeError("store down")) == ["new.bin"]
 
 
-def test_proppatch_xml_entities_are_not_expanded():
+def test_an_external_entity_is_refused_and_never_read():
+    import pytest
+
     from asgidav.reqres import _parse_xml
 
     body = (
@@ -201,6 +203,19 @@ def test_proppatch_xml_entities_are_not_expanded():
         b"<d>&x;</d>"
     )
 
-    root = _parse_xml(body)
+    with pytest.raises(ValueError):
+        _parse_xml(body)
 
-    assert "root:" not in (root.text or "")
+
+def test_a_body_with_an_entity_is_refused_not_half_read():
+    import pytest
+
+    from asgidav.reqres import _parse_xml
+
+    body = (
+        b'<?xml version="1.0"?><!DOCTYPE d [<!ENTITY tz "+05:00">]>'
+        b"<d>2000-01-01T00:00:00&tz;</d>"
+    )
+
+    with pytest.raises(ValueError):
+        _parse_xml(body)

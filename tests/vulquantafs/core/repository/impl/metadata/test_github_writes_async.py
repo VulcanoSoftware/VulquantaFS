@@ -688,3 +688,35 @@ class TestPutRetries:
         with pytest.raises(GithubException):
             GithubDirectory(ghc, "d", None)._put_file_ref("a", 1)
         assert ghc.repo.create_file.call_count == 3
+
+
+class TestMkdirOnlyJoinsTheTreeOnceStored:
+    async def test_a_directory_is_invisible_until_its_placeholder_is_stored(self, ghc):
+        release = threading.Event()
+        ghc.repo.create_file.side_effect = lambda **_: release.wait(2)
+        directory = GithubDirectory(ghc, "d", None)
+
+        task = asyncio.create_task(directory.acreate_dir("a"))
+        await asyncio.sleep(0.1)
+        assert directory.find_dirs(["a"]) == []
+
+        release.set()
+        await task
+        assert [d.name for d in directory.children] == ["a"]
+
+    async def test_a_second_mkdir_of_the_same_name_is_refused_meanwhile(self, ghc):
+        from vulquantafs.errors import FileOrDirectoryAlreadyExists
+
+        release = threading.Event()
+        ghc.repo.create_file.side_effect = lambda **_: release.wait(2)
+        directory = GithubDirectory(ghc, "d", None)
+
+        first = asyncio.create_task(directory.acreate_dir("a"))
+        await asyncio.sleep(0.1)
+        try:
+            with pytest.raises(FileOrDirectoryAlreadyExists):
+                await directory.acreate_dir("a")
+        finally:
+            release.set()
+            await first
+        assert ghc.repo.create_file.call_count == 1

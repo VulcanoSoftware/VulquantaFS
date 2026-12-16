@@ -16,6 +16,7 @@ from vulquantafs.core.model import TGFSDirectory, TGFSFileRef
 from vulquantafs.crypto.path_names import stored_path_name
 from vulquantafs.errors import (
     DirectoryIsNotEmpty,
+    FileOrDirectoryAlreadyExists,
     FileOrDirectoryDoesNotExist,
     PendingCommitError,
     TechnicalError,
@@ -846,14 +847,30 @@ class GithubDirectory(TGFSDirectory):
 
     async def acreate_dir(self, name: str) -> "GithubDirectory":
         """``create_dir`` with the placeholder write, retry pauses included,
-        on the writer thread instead of the event loop."""
-        child, dir_path, child_segment = self._begin_create_dir(name)
+        on the writer thread instead of the event loop.
+
+        The directory joins the tree only once its placeholder is stored: a
+        request that arrives meanwhile cannot find it and build on a
+        directory that may still fail, and a second mkdir of the same name
+        is refused instead of writing twice.
+        """
+        self._require_not_removing()
+        pending = self.__dict__.setdefault("_pending_dirs", set())
+        if name in pending or self.find_dirs([name]):
+            raise FileOrDirectoryAlreadyExists(name)
+        key = self._ghc.name_key
+        child_segment = stored_path_name(key, name) if key is not None else name
+        dir_path = self.join_path(self._github_path, child_segment, ".gitkeep")
+        pending.add(name)
         try:
-            await self._ghc.write(self._put_gitkeep, dir_path, child_segment, name)
-        except Exception as ex:
-            logger.error(f"Failed to create directory {name} in GitHub: {ex}")
-            self.children.remove(child)
-            raise
+            try:
+                await self._ghc.write(self._put_gitkeep, dir_path, child_segment, name)
+            except Exception as ex:
+                logger.error(f"Failed to create directory {name} in GitHub: {ex}")
+                raise
+            child = TGFSDirectory.create_dir(self, name)
+        finally:
+            pending.discard(name)
         return self._finish_create_dir(child)
 
     def delete(self) -> None:

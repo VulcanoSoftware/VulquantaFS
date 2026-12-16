@@ -24,7 +24,16 @@ _SAFE_PARSER = et.XMLParser(
 
 
 def _parse_xml(body: bytes) -> Element:
-    return et.fromstring(body, parser=_SAFE_PARSER)
+    """Parse a request body; ``ValueError`` when it is not usable.
+
+    Entities stay unexpanded, so a body that uses one would reach the
+    handlers half-read (a timestamp cut off at the entity, a tag that is not
+    a name). It is refused instead.
+    """
+    root = et.fromstring(body, parser=_SAFE_PARSER)
+    if next(root.iter(et.Entity), None) is not None:
+        raise ValueError("XML entities are not supported")
+    return root
 
 
 @dataclass
@@ -61,7 +70,7 @@ class PropfindRequest:
                 return cls(
                     depth=depth, props=tuple(requested_props.intersection(cls.props))
                 )
-        except (et.XMLSyntaxError,):
+        except (et.XMLSyntaxError, ValueError):
             return cls(depth=depth)
 
 

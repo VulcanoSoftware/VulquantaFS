@@ -643,8 +643,17 @@ def _is_transient_telegram_login_error(ex: BaseException) -> bool:
 
 
 def _is_reconnecting(client: TelegramClient) -> bool:
+    """Whether Telethon is redialling this client by itself.
+
+    Its flag only covers the start of a reconnect: it is cleared before the
+    retry loop runs. The reconnect task is what lasts, and disconnecting
+    cancels it.
+    """
     sender = getattr(client, "_sender", None)
-    return bool(getattr(sender, "_reconnecting", False))
+    if getattr(sender, "_reconnecting", False) is True:
+        return True
+    task = getattr(sender, "_reconnect_task", None)
+    return task is not None and not task.done()
 
 
 async def _disconnect_after_startup_failure(client: TelegramClient) -> None:

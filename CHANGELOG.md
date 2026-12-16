@@ -75,6 +75,13 @@ the fact on the commits that shipped them.
   responses no longer include exception text (it goes to the log); the test
   workflow runs with read-only token permissions; the Docker smoke check uses
   a random password and an owner-only config file.
+- A directory being created on GitHub is only visible once its placeholder is
+  stored, and a second mkdir of the same name meanwhile is refused; before, a
+  nested mkdir could end up in memory only.
+- WebDAV bodies that use XML entities are refused (400) instead of being read
+  half-way.
+- A Telegram sender is also left alone during Telethon's own redial loop, not
+  only at its start.
 - Creating a directory on GitHub no longer pauses the whole server while it
   retries: the placeholder write and its waits run on the writer thread.
 - Creating a directory no longer fails with a GitHub `409 ... is at <sha> but
