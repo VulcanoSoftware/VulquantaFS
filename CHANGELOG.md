@@ -74,9 +74,13 @@ the fact on the commits that shipped them.
   expected <sha>` when a parallel upload moved the branch at the same moment:
   the write is sent again (as file references already were).
 - The SFTP server pings an idle connection every 5 seconds (SSH keepalive), so
-  clients such as FileZilla keep seeing traffic while an upload waits for
-  Telegram to reconnect, instead of timing out after 20 s of silence and
-  restarting the file. No client setting needs to change.
+  a client that has vanished is noticed within two minutes instead of lingering.
+  (This does not stop FileZilla's own 20 s inactivity timeout: that timer only
+  counts SFTP replies, and the close of a file is acknowledged once the data is
+  safely stored.)
+- Telegram no longer logs `'NoneType' object has no attribute 'connect'` over
+  and over during a reconnect: a silent sender is not dropped while Telethon
+  is already redialling it.
 - A Telegram part that meets a dropped connection ("transport cancelled") is
   sent again once Telethon has reconnected, for up to 5 minutes, without using
   up its 5 attempts. Before, the attempts were spent in seconds, the whole upload

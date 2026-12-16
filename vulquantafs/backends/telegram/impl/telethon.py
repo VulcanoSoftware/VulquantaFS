@@ -155,6 +155,12 @@ class TelethonAPI(ITDLibClient):
         async def drop():
             try:
                 async with self._reconnect_locks[id(client)]:
+                    if _is_reconnecting(client):
+                        # Telethon noticed the loss itself and is redialling.
+                        # Disconnecting now clears its connection under the
+                        # reconnect loop, which then dies with "'NoneType'
+                        # object has no attribute 'connect'" on every retry.
+                        return
                     if client.is_connected():
                         # Telethon's disconnect force-ignores its cleanup
                         # after its own five-second graceful bound; the
@@ -634,6 +640,11 @@ def _is_transient_telegram_login_error(ex: BaseException) -> bool:
     # out; every other ValueError points at a broken session or call and
     # stays fatal.
     return isinstance(ex, ValueError) and str(ex).startswith("Request was unsuccessful")
+
+
+def _is_reconnecting(client: TelegramClient) -> bool:
+    sender = getattr(client, "_sender", None)
+    return bool(getattr(sender, "_reconnecting", False))
 
 
 async def _disconnect_after_startup_failure(client: TelegramClient) -> None:
