@@ -24,7 +24,10 @@ class DirectoryApi:
         return self.__metadata_api.get_root_directory()
 
     async def create(self, name: str, under: TGFSDirectory) -> TGFSDirectory:
-        new_dir = under.create_dir(name)
+        # A backend whose placeholder write blocks (GitHub) offers an async
+        # variant that keeps its retry pauses off the event loop.
+        acreate = getattr(under, "acreate_dir", None)
+        new_dir = await acreate(name) if acreate else under.create_dir(name)
         await self.__metadata_api.push()
         return new_dir
 

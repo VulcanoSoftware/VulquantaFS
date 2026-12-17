@@ -19,7 +19,7 @@ from vulquantafs.reqres import (
 )
 from vulquantafs.utils.others import flood_wait_seconds, is_big_file
 
-from .interface import ITDLibClient, bounded_part
+from .interface import ITDLibClient, TransportCancelledError, bounded_part
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +29,14 @@ logger = logging.getLogger(__name__)
 MAX_PART_ATTEMPTS = 5
 RETRY_BASE_DELAY = 0.5
 RETRY_MAX_DELAY = 30.0
+# A dropped connection is not a broken part: the part is fine and Telegram
+# is back within seconds (Telethon reconnects on its own). Five quick
+# attempts use up their delays before that reconnect finishes, and failing
+# the part then throws away an upload the client cannot resume -- hours of
+# a multi-GB file. A part that hits only dropped connections therefore keeps
+# retrying, without spending attempts, until this much time has passed.
+RECONNECT_PATIENCE_S = 300.0
+RECONNECT_MAX_DELAY = 5.0
 
 
 @dataclass
@@ -152,7 +160,11 @@ class FileUploader:
     ) -> None:
         what = f"part {chunk.file_part} of {self._file_name}"
         retrying_timeout = False
-        for attempt in range(1, MAX_PART_ATTEMPTS + 1):
+        dropped_since: Optional[float] = None
+        drops = 0
+        attempt = 0
+        while True:
+            attempt += 1
             if self._is_big:
                 call = bounded_part(
                     what,
@@ -195,6 +207,28 @@ class FileUploader:
                 return
 
             except Exception as e:
+                if isinstance(e, TransportCancelledError):
+                    now = time.monotonic()
+                    if dropped_since is None:
+                        dropped_since = now
+                    if now - dropped_since < RECONNECT_PATIENCE_S:
+                        # Not an attempt: the part never reached a live
+                        # connection. Wait for the reconnect and send it again.
+                        attempt -= 1
+                        # Short waits: the reconnect takes seconds, and the
+                        # sooner the part is sent again the sooner the
+                        # client sees its acknowledgements move.
+                        delay = min(RETRY_BASE_DELAY * 2**drops, RECONNECT_MAX_DELAY)
+                        drops += 1
+                        logger.warning(
+                            f"Connection dropped while uploading part "
+                            f"{chunk.file_part} for {self._file_name}: {e}, "
+                            f"retrying in {delay:.1f}s"
+                        )
+                        await asyncio.sleep(delay)
+                        continue
+                else:
+                    dropped_since = None
                 retrying_timeout |= isinstance(e, RpcTimeoutError)
                 if retrying_timeout and not self._store_alive():
                     # The store stayed silent for the whole part bound and

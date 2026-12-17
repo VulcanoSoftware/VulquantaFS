@@ -86,36 +86,21 @@ def mock_backup_tree(mock_ghc, payload=None, committed_text=None):
     hands those out base64-encoded again. ``committed_text`` overrides
     the text the blob carries, for sealed snapshots.
     """
-    ref, commit, tree, blob = (
-        Mock(spec=GitRef),
-        Mock(spec=GitCommit),
-        Mock(spec=GitTree),
-        Mock(spec=GitBlob),
-    )
-    ref.object.sha = "commit-sha"
-    commit.tree.sha = "tree-sha"
-    tree.truncated = False
-    if payload is None and committed_text is None:
-        tree.tree = []
-        blob.content = ""
-    else:
-        committed = (
-            committed_text
-            if committed_text is not None
-            else base64.b64encode(payload).decode("ascii")
-        )
-        blob.content = base64.b64encode(committed.encode("ascii")).decode("ascii")
-        entry = Mock()
-        entry.type = "blob"
-        entry.path = REPLICATION_BACKUP_PATH
-        entry.sha = "blob-sha"
-        tree.tree = [entry]
+    blob = Mock(spec=GitBlob)
     repo = mock_ghc.repo
-    repo.get_git_ref.return_value = ref
-    repo.get_git_commit.return_value = commit
-    repo.get_git_tree.return_value = tree
+    if payload is None and committed_text is None:
+        repo.get_contents.side_effect = GithubException(404, "not found", None)
+        return
+    committed = (
+        committed_text
+        if committed_text is not None
+        else base64.b64encode(payload).decode("ascii")
+    )
+    blob.content = base64.b64encode(committed.encode("ascii")).decode("ascii")
+    entry = Mock()
+    entry.sha = "blob-sha"
+    repo.get_contents.return_value = entry
     repo.get_git_blob.return_value = blob
-    return tree
 
 
 @pytest.fixture
@@ -400,7 +385,7 @@ class TestTreeStoreBackup:
             ),
             mock_ghc,
         )
-        mock_ghc.repo.get_git_ref.side_effect = GithubException(404, "not found", None)
+        mock_ghc.repo.get_contents.side_effect = GithubException(404, "not found", None)
 
         assert await repository.load_replication_backup() is None
 

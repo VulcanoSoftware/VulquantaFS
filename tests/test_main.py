@@ -283,3 +283,31 @@ class TestMain:
             mock_app, "0.0.0.0", 9000, "VulquantaFS"
         )
         stats.close.assert_awaited_once()
+
+
+class TestRestoreDoesNotHoldBackStartup:
+    @pytest.mark.asyncio
+    async def test_a_backup_read_that_never_ends_does_not_block_the_servers(
+        self, mocker
+    ):
+        import main
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def hung(clients, queue):
+            started.set()
+            await release.wait()
+
+        mocker.patch("main.restore_replication_backups", hung)
+        mocker.patch.object(main, "RESTORE_PATIENCE_S", 0.05)
+
+        await asyncio.wait_for(
+            main._restore_backups_without_blocking({}, ReplicationQueue(None)), 2
+        )
+
+        assert started.is_set()
+        assert len(main._background_tasks) == 1  # still running, not abandoned
+        release.set()
+        await asyncio.sleep(0.05)
+        assert not main._background_tasks

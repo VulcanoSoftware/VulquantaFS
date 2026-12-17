@@ -23,14 +23,17 @@ patterns (``test_*.py`` and ``*_test.py``) for the same reason.
 """
 
 import asyncio
+import json
 import logging
 import os
+import secrets
 import sys
 import tempfile
 
 PORT = int(os.environ.get("VULQUANTAFS_SMOKE_PORT", "22222"))
 USERNAME = "smoke"
-PASSWORD = "smoke-password"  # noqa: S105 - throwaway credential for this check
+# A fresh credential per run, so nothing fixed is ever written to disk.
+PASSWORD = secrets.token_urlsafe(16)
 
 CONFIG_TEMPLATE = """
 telegram:
@@ -78,9 +81,16 @@ def prepare_environment() -> str:
     data_dir = tempfile.mkdtemp(prefix="vulquantafs-smoke-")
     config_path = os.path.join(data_dir, "config.yaml")
 
-    with open(config_path, "w", encoding="utf-8") as fh:
+    # Owner-only: the file holds the throwaway password.
+    fd = os.open(config_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(
-            CONFIG_TEMPLATE.format(username=USERNAME, password=PASSWORD, port=PORT)
+            CONFIG_TEMPLATE.format(
+                username=USERNAME,
+                # JSON strings are valid YAML: always read back as a string.
+                password=json.dumps(PASSWORD),
+                port=PORT,
+            )
         )
 
     os.environ["VULQUANTAFS_DATA_DIR"] = data_dir

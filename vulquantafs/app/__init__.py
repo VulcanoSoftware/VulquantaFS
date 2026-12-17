@@ -1,4 +1,5 @@
 import base64
+import logging
 import uuid
 from contextvars import ContextVar
 from http import HTTPStatus
@@ -17,6 +18,8 @@ from vulquantafs.core.replication import ReplicationQueue
 
 from .manager import create_manager_app
 from .webdav import METHODS, create_webdav_app
+
+logger = logging.getLogger(__name__)
 
 READONLY_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PROPFIND"})
 
@@ -91,7 +94,9 @@ def create_app(
             return await call_next(request)
 
         except Exception as e:
-            return UNAUTHORIZED(str(e))
+            # The reason stays in the log; the client only learns that it failed.
+            logger.info("Authentication failed: %s", e)
+            return UNAUTHORIZED("Authentication failed.")
 
     class LoginRequest(BaseModel):
         username: str
@@ -102,7 +107,9 @@ def create_app(
         try:
             return {"token": login_bearer(body.username, body.password)}
         except Exception as e:
-            return UNAUTHORIZED(str(e))
+            # The reason stays in the log; the client only learns that it failed.
+            logger.info("Authentication failed: %s", e)
+            return UNAUTHORIZED("Authentication failed.")
 
     manager_app = cors(
         create_manager_app(clients, config, replication=replication, cache=cache)

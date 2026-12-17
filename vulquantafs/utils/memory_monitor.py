@@ -21,11 +21,13 @@ and the process exited.
 
 import collections
 import gc
+import io
 import logging
 import os
 import sys
 import threading
 import tracemalloc
+import types
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -73,11 +75,94 @@ def cache_sizes() -> str:
     )
 
 
+BIG_BUFFER_BYTES = 1024 * 1024
+TOP_BUFFERS = 5
+_BUFFER_TYPES = (bytes, bytearray, io.BytesIO)
+
+
+def _buffer_size(obj: object) -> int:
+    try:
+        size = sys.getsizeof(obj)
+        if isinstance(obj, io.BytesIO):
+            # getsizeof leaves out a payload that another reference shares
+            # with the BytesIO, which is the case worth finding.
+            size = max(size, obj.getbuffer().nbytes)
+        return size
+    except TypeError:
+        return 0
+
+
+def _holder(obj: object, ignore: object = None) -> str:
+    """Who points at ``obj``: the types of its referrers, one step further up
+    for the ones that are plain containers or frames, which say little alone."""
+    own = sys._getframe()
+    try:
+        return _describe_referrers(obj, ignore, own)
+    finally:
+        # The frame holds ``own``: left in place it is a cycle that keeps
+        # ``obj`` alive until the next collection.
+        del own
+
+
+def _describe_referrers(obj: object, ignore: object, own: types.FrameType) -> str:
+    parts = []
+    for ref in gc.get_referrers(obj):
+        if ref is own or ref is ignore:
+            continue
+        if isinstance(ref, (list, tuple, dict, set, types.CellType)):
+            up = [
+                type(r).__qualname__
+                for r in gc.get_referrers(ref)
+                if not isinstance(r, types.FrameType)
+            ][:3]
+            parts.append(f"{type(ref).__qualname__}<-{'/'.join(up) or '?'}")
+        elif isinstance(ref, types.FrameType):
+            parts.append(f"frame {ref.f_code.co_filename}:{ref.f_lineno}")
+        else:
+            parts.append(type(ref).__qualname__)
+    return ", ".join(parts[:6]) or "nothing (kept alive by the interpreter)"
+
+
+def big_buffers(limit: int = TOP_BUFFERS) -> list[str]:
+    """The largest bytes-like buffers, each with who holds it and, while
+    tracing, the call that allocated it.
+
+    The type listing says that buffers are what grew; this says which part
+    of the program keeps them.
+    """
+    found = [
+        (size, obj)
+        for obj in gc.get_objects()
+        if isinstance(obj, _BUFFER_TYPES)
+        and (size := _buffer_size(obj)) >= BIG_BUFFER_BYTES
+    ]
+    found.sort(key=lambda item: item[0], reverse=True)
+    # Keep only the few to describe, and in a list that the referrer search
+    # below can skip: the search must not report this function's own lists.
+    biggest = [obj for _, obj in found[:limit]]
+    del found
+    lines = []
+    for obj in biggest:
+        size = _buffer_size(obj)
+        lines.append(
+            f"  {size / 1048576:9.1f} MiB  {type(obj).__qualname__} "
+            f"held by: {_holder(obj, biggest)}"
+        )
+        if tracemalloc.is_tracing():
+            trace = tracemalloc.get_object_traceback(obj)
+            if trace is not None:
+                lines.extend(f"      {frame}" for frame in list(trace.format())[-6:])
+    return lines
+
+
 def describe(rss: float) -> str:
     lines = [f"Memory dump at rss={rss:.0f} MiB", f"message caches: {cache_sizes()}"]
     lines.append("object types by shallow size:")
     for name, n, total in top_types():
         lines.append(f"  {total / 1048576:9.1f} MiB  {n:>9} x {name}")
+    if buffers := big_buffers():
+        lines.append("largest buffers (and what holds them):")
+        lines.extend(buffers)
     if tracemalloc.is_tracing():
         lines.append("allocation sites:")
         for stat in tracemalloc.take_snapshot().statistics("lineno")[:TOP_SITES]:
@@ -99,8 +184,21 @@ class MemoryMonitor:
         self._thread: Optional[threading.Thread] = None
         self._last: Optional[float] = None
 
+    @staticmethod
+    def enabled() -> bool:
+        """Whether the environment asks for the monitor (``VULQUANTAFS_MEMORY_MONITOR=1``).
+
+        Off by default: it costs a thread and a log line per minute, which
+        only helps while chasing a memory problem. Tracing implies it.
+        """
+        env = os.environ
+        return (
+            env.get("VULQUANTAFS_MEMORY_MONITOR") == "1"
+            or env.get("VULQUANTAFS_TRACEMALLOC") == "1"
+        )
+
     def start(self) -> None:
-        if resident_mb() is None:
+        if not self.enabled() or resident_mb() is None:
             return
         self._thread = threading.Thread(
             target=self._run, name="memory-monitor", daemon=True
@@ -109,6 +207,8 @@ class MemoryMonitor:
 
     def start_tracing(self) -> None:
         """Record allocation sites from here on, when the environment asks."""
+        if not self.enabled():
+            return
         if os.environ.get("VULQUANTAFS_TRACEMALLOC") == "1":
             if not tracemalloc.is_tracing():
                 tracemalloc.start(10)

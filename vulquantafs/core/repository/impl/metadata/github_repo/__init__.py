@@ -569,30 +569,16 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
 
     def _load_replication_backup_blocking(self) -> Optional[bytes]:
         repo, branch = self._ghc.repo, self._ghc.commit
+        # Read the one file by its path. Walking the whole tree for it costs
+        # a request per directory on a big repository, and it sits in the way
+        # of the server starting.
         try:
-            ref = repo.get_git_ref(f"heads/{branch}")
-            commit = repo.get_git_commit(ref.object.sha)
-            tree = repo.get_git_tree(commit.tree.sha, recursive=True)
-            if tree.truncated:
-                entries: Sequence[_TreeEntry] = self._walk_tree()
-            else:
-                entries = [
-                    _TreeEntry(path=e.path, type=e.type, sha=e.sha, mode=e.mode)
-                    for e in tree.tree
-                ]
+            entry = repo.get_contents(REPLICATION_BACKUP_PATH, ref=branch)
         except GithubException as ex:
             if getattr(ex, "status", None) == 404:
                 return None
             raise
-        entry = next(
-            (
-                e
-                for e in entries
-                if e.type == "blob" and e.path == REPLICATION_BACKUP_PATH
-            ),
-            None,
-        )
-        if entry is None:
+        if isinstance(entry, list):
             return None
         blob = repo.get_git_blob(entry.sha)
         # PyGithub hands out the blob's content base64-encoded; the raw
@@ -935,9 +921,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         each flush. Only the snapshot of the refs is taken on the loop; the
         encoding runs in a worker thread (a ``FileStat`` is immutable).
         """
-        stats = [
-            (fr.message_id, fr.stat) for fr in directory.find_files() if fr.stat
-        ]
+        stats = [(fr.message_id, fr.stat) for fr in directory.find_files() if fr.stat]
         if not stats:
             return None
         return await asyncio.to_thread(_encode_stats, stats)

@@ -18,6 +18,12 @@ the fact on the commits that shipped them.
 
 ### Added
 
+- A memory dump now lists the largest buffers with what holds each one (and,
+  while tracing, where it was allocated), so retained upload buffers can be
+  traced to their owner.
+- The memory monitor is now opt-in (`VULQUANTAFS_MEMORY_MONITOR=1`, and
+  `VULQUANTAFS_TRACEMALLOC=1` for allocation sites), with checkboxes for both in
+  the config generator.
 - A project logo, now visible across the project: in the README, as the
   favicon, navbar logo, docs hero image and social card of the
   documentation site, and on the web frontend's landing page and the
@@ -64,6 +70,49 @@ the fact on the commits that shipped them.
 
 ### Fixed
 
+- Security findings from CodeQL: WebDAV request bodies are parsed without
+  expanding XML entities or reading DTDs (XXE); login and WebDAV error
+  responses no longer include exception text (it goes to the log); the test
+  workflow runs with read-only token permissions; the Docker smoke check uses
+  a random password and an owner-only config file.
+- The server no longer stays unreachable while it reads the replication queue
+  backups at startup: the wait is capped at 30 s (the read then finishes in the
+  background), and the GitHub backup is fetched by its path instead of by
+  walking the whole metadata tree. On a large repository whose names do not
+  open with the current key (for example after `master.salt` was deleted) this
+  read kept the SFTP and WebDAV ports closed for minutes.
+- A directory being created on GitHub is only visible once its placeholder is
+  stored, and a second mkdir of the same name meanwhile is refused; before, a
+  nested mkdir could end up in memory only.
+- Creating a directory with an invalid name (for example `-x`) on GitHub no
+  longer leaves a placeholder behind that breaks the next load, and removing a
+  directory is refused while one of its children is still being created.
+- WebDAV bodies that use XML entities are refused (400) instead of being read
+  half-way.
+- A Telegram sender is also left alone during Telethon's own redial loop, not
+  only at its start.
+- Creating a directory on GitHub no longer pauses the whole server while it
+  retries: the placeholder write and its waits run on the writer thread.
+- Creating a directory no longer fails with a GitHub `409 ... is at <sha> but
+  expected <sha>` when a parallel upload moved the branch at the same moment:
+  the write is sent again (as file references already were).
+- The SFTP server pings an idle connection every 5 seconds (SSH keepalive), so
+  a client that has vanished is noticed within two minutes instead of lingering.
+  (This does not stop FileZilla's own 20 s inactivity timeout: that timer only
+  counts SFTP replies, and the close of a file is acknowledged once the data is
+  safely stored.)
+- Telegram no longer logs `'NoneType' object has no attribute 'connect'` over
+  and over during a reconnect: a silent sender is not dropped while Telethon
+  is already redialling it.
+- A Telegram part that meets a dropped connection ("transport cancelled") is
+  sent again once Telethon has reconnected, for up to 5 minutes, without using
+  up its 5 attempts. Before, the attempts were spent in seconds, the whole upload
+  failed at every reconnect and a multi-GB file had to start over.
+- Discord uploads no longer keep their 9.5 MiB parts in memory after the send:
+  the attachment buffer is now closed as soon as the request ends instead of
+  waiting for aiohttp's close through the thread pool, which piled up (twice
+  per part) while the pool was busy and grew the process by gigabytes during
+  large uploads.
 - The container image sets `MALLOC_ARENA_MAX=2`, and the config generator, deployment guide and local-setup guide now show the tested run command with `--memory=3g --memory-swap=3g -e MALLOC_ARENA_MAX=2` (compose: `mem_limit`, `memswap_limit`). The generator has an editable memory limit field.
 - Metadata path names that do not open with the configured key are written
   back unchanged instead of being encrypted a second time, which made the

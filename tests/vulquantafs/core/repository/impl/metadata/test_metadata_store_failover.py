@@ -11,9 +11,8 @@ runs on a worker thread; these tests pin that down and run the failover
 itself.
 """
 
-from unittest.mock import Mock, patch
-
 import time
+from unittest.mock import Mock, patch
 
 import pytest
 import requests

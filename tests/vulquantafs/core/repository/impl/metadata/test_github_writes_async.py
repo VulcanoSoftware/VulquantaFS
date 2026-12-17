@@ -84,6 +84,24 @@ class TestCreateFileRefAsync:
         assert ticks >= 10
         assert [fr.name for fr in directory.files] == ["f"]
 
+    async def test_mkdir_keeps_the_event_loop_running_during_a_slow_write(self, ghc):
+        ghc.repo.create_file.side_effect = lambda **_: time.sleep(0.3)
+        directory = GithubDirectory(ghc, "d", None)
+
+        ticks = await _ticks_while(directory.acreate_dir("sub"))
+
+        assert ticks >= 10
+        assert [d.name for d in directory.children] == ["sub"]
+
+    async def test_a_failed_async_mkdir_leaves_no_directory_behind(self, ghc):
+        ghc.repo.create_file.side_effect = Exception("GitHub API error")
+        directory = GithubDirectory(ghc, "d", None)
+
+        with pytest.raises(Exception, match="GitHub API error"):
+            await directory.acreate_dir("sub")
+
+        assert directory.children == []
+
     async def test_write_runs_on_the_writer_thread(self, ghc):
         seen: list[str] = []
         ghc.repo.create_file.side_effect = lambda **_: seen.append(
@@ -670,3 +688,83 @@ class TestPutRetries:
         with pytest.raises(GithubException):
             GithubDirectory(ghc, "d", None)._put_file_ref("a", 1)
         assert ghc.repo.create_file.call_count == 3
+
+
+def _hold_writes(ghc):
+    """Make the placeholder write block until released.
+
+    Returns ``(started, release)``: ``started`` is set once a write is in
+    flight, so a test acts at that checkpoint rather than after a guessed delay.
+    """
+    started = threading.Event()
+    release = threading.Event()
+
+    def blocked(**_):
+        started.set()
+        assert release.wait(5), "the test never released the write"
+
+    ghc.repo.create_file.side_effect = blocked
+    return started, release
+
+
+async def _write_in_flight(started: threading.Event) -> None:
+    assert await asyncio.to_thread(started.wait, 5), "the write never started"
+
+
+class TestMkdirOnlyJoinsTheTreeOnceStored:
+    async def test_a_directory_is_invisible_until_its_placeholder_is_stored(self, ghc):
+        directory = GithubDirectory(ghc, "d", None)
+        started, release = _hold_writes(ghc)
+
+        task = asyncio.create_task(directory.acreate_dir("a"))
+        await _write_in_flight(started)
+        assert directory.find_dirs(["a"]) == []
+
+        release.set()
+        await task
+        assert [d.name for d in directory.children] == ["a"]
+
+    async def test_a_second_mkdir_of_the_same_name_is_refused_meanwhile(self, ghc):
+        from vulquantafs.errors import FileOrDirectoryAlreadyExists
+
+        directory = GithubDirectory(ghc, "d", None)
+        started, release = _hold_writes(ghc)
+
+        first = asyncio.create_task(directory.acreate_dir("a"))
+        await _write_in_flight(started)
+        try:
+            with pytest.raises(FileOrDirectoryAlreadyExists):
+                await directory.acreate_dir("a")
+        finally:
+            release.set()
+            await first
+        assert ghc.repo.create_file.call_count == 1
+
+    async def test_an_invalid_name_writes_nothing(self, ghc):
+        from vulquantafs.errors import InvalidName
+
+        directory = GithubDirectory(ghc, "d", None)
+
+        with pytest.raises(InvalidName):
+            await directory.acreate_dir("-x")
+
+        ghc.repo.create_file.assert_not_called()
+        assert directory.children == []
+
+    async def test_removal_refuses_while_a_child_is_being_created(self, ghc):
+        from vulquantafs.errors import DirectoryIsNotEmpty
+
+        root = GithubDirectory(ghc, "d", None)
+        parent = root.create_dir("p")
+        started, release = _hold_writes(ghc)
+
+        creating = asyncio.create_task(parent.acreate_dir("a"))
+        await _write_in_flight(started)
+        try:
+            # Only the pending name can make this refuse: nothing is attached.
+            assert parent.find_dirs() == []
+            with pytest.raises(DirectoryIsNotEmpty):
+                await parent._delete_empty_on_writer()
+        finally:
+            release.set()
+            await creating

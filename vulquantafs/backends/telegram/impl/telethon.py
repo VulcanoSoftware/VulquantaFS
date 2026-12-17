@@ -24,7 +24,10 @@ from telethon.helpers import TotalList
 from telethon.sessions import StringSession
 from telethon.tl.types import InputDocumentFileLocation, PeerChannel
 
-from vulquantafs.backends.telegram.interface import ITDLibClient
+from vulquantafs.backends.telegram.interface import (
+    ITDLibClient,
+    TransportCancelledError,
+)
 from vulquantafs.config import Config, get_config
 from vulquantafs.errors import RpcTimeoutError, TechnicalError, UnDownloadableMessage
 from vulquantafs.reqres import (
@@ -152,6 +155,12 @@ class TelethonAPI(ITDLibClient):
         async def drop():
             try:
                 async with self._reconnect_locks[id(client)]:
+                    if _is_reconnecting(client):
+                        # Telethon noticed the loss itself and is redialling.
+                        # Disconnecting now clears its connection under the
+                        # reconnect loop, which then dies with "'NoneType'
+                        # object has no attribute 'connect'" on every retry.
+                        return
                     if client.is_connected():
                         # Telethon's disconnect force-ignores its cleanup
                         # after its own five-second graceful bound; the
@@ -191,7 +200,7 @@ class TelethonAPI(ITDLibClient):
             # Disconnecting a Telethon sender cancels its pending RPC
             # futures, not the caller's task. Part uploads can retry that
             # request; an intentional caller shutdown must still propagate.
-            raise ConnectionError(
+            raise TransportCancelledError(
                 f"Telegram transport cancelled the request during {what}"
             ) from ex
         except RpcTimeoutError:
@@ -631,6 +640,20 @@ def _is_transient_telegram_login_error(ex: BaseException) -> bool:
     # out; every other ValueError points at a broken session or call and
     # stays fatal.
     return isinstance(ex, ValueError) and str(ex).startswith("Request was unsuccessful")
+
+
+def _is_reconnecting(client: TelegramClient) -> bool:
+    """Whether Telethon is redialling this client by itself.
+
+    Its flag only covers the start of a reconnect: it is cleared before the
+    retry loop runs. The reconnect task is what lasts, and disconnecting
+    cancels it.
+    """
+    sender = getattr(client, "_sender", None)
+    if getattr(sender, "_reconnecting", False) is True:
+        return True
+    task = getattr(sender, "_reconnect_task", None)
+    return task is not None and not task.done()
 
 
 async def _disconnect_after_startup_failure(client: TelegramClient) -> None:

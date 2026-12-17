@@ -7,7 +7,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from vulquantafs.backends.telegram.interface import ITDLibClient
+from vulquantafs.backends.telegram.interface import (
+    ITDLibClient,
+    TransportCancelledError,
+)
 from vulquantafs.backends.telegram.uploader import (
     MAX_PART_ATTEMPTS,
     FileChunk,
@@ -394,6 +397,49 @@ class TestErrorHandling:
         with pytest.raises(Exception, match="Network error"):
             await uploader.upload()
 
+        assert mock_client.save_file_part.call_count == MAX_PART_ATTEMPTS
+
+    @pytest.mark.asyncio
+    async def test_dropped_connections_do_not_spend_the_retry_budget(
+        self, mock_client, mocker, no_backoff
+    ):
+        """Telegram reconnects within seconds; a part that met only dropped
+        connections is sent again instead of failing the whole upload."""
+        drops = MAX_PART_ATTEMPTS * 3
+        calls = 0
+
+        def side_effect(*_args, **_kwargs):
+            nonlocal calls
+            calls += 1
+            if calls <= drops:
+                raise TransportCancelledError(
+                    "Telegram transport cancelled the request"
+                )
+            return SaveFilePartResp(success=True)
+
+        mock_client.save_file_part = mocker.AsyncMock(side_effect=side_effect)
+        file_msg = FileMessageFromBuffer.new(buffer=b"test data", name="drop.txt")
+        uploader = FileUploader(client=mock_client, file_msg=file_msg)
+
+        assert await uploader.upload() == len(b"test data")
+        assert calls == drops + 1
+
+    @pytest.mark.asyncio
+    async def test_dropped_connections_give_up_after_the_patience(
+        self, mock_client, mocker, no_backoff
+    ):
+        """A connection that never comes back still fails the part."""
+        mocker.patch("vulquantafs.backends.telegram.uploader.RECONNECT_PATIENCE_S", 0)
+        mock_client.save_file_part = mocker.AsyncMock(
+            side_effect=TransportCancelledError(
+                "Telegram transport cancelled the request"
+            )
+        )
+        file_msg = FileMessageFromBuffer.new(buffer=b"test data", name="gone.txt")
+        uploader = FileUploader(client=mock_client, file_msg=file_msg)
+
+        with pytest.raises(TransportCancelledError):
+            await uploader.upload()
         assert mock_client.save_file_part.call_count == MAX_PART_ATTEMPTS
 
     @pytest.mark.asyncio

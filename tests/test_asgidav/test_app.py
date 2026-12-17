@@ -191,3 +191,31 @@ class TestUnfinishedUploadIsDiscarded:
     @pytest.mark.asyncio
     async def test_a_failed_write_removes_the_empty_file(self):
         assert await self._put(RuntimeError("store down")) == ["new.bin"]
+
+
+def test_an_external_entity_is_refused_and_never_read():
+    import pytest
+
+    from asgidav.reqres import _parse_xml
+
+    body = (
+        b'<?xml version="1.0"?><!DOCTYPE d [<!ENTITY x SYSTEM "file:///etc/passwd">]>'
+        b"<d>&x;</d>"
+    )
+
+    with pytest.raises(ValueError):
+        _parse_xml(body)
+
+
+def test_a_body_with_an_entity_is_refused_not_half_read():
+    import pytest
+
+    from asgidav.reqres import _parse_xml
+
+    body = (
+        b'<?xml version="1.0"?><!DOCTYPE d [<!ENTITY tz "+05:00">]>'
+        b"<d>2000-01-01T00:00:00&tz;</d>"
+    )
+
+    with pytest.raises(ValueError):
+        _parse_xml(body)

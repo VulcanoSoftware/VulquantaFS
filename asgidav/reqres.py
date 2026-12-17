@@ -17,6 +17,25 @@ DAV_NS = "DAV:"
 NS_MAP = {"D": DAV_NS}
 
 
+# Request bodies come from clients: never expand entities or read DTDs.
+_SAFE_PARSER = et.XMLParser(
+    resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False
+)
+
+
+def _parse_xml(body: bytes) -> Element:
+    """Parse a request body; ``ValueError`` when it is not usable.
+
+    Entities stay unexpanded, so a body that uses one would reach the
+    handlers half-read (a timestamp cut off at the entity, a tag that is not
+    a name). It is refused instead.
+    """
+    root = et.fromstring(body, parser=_SAFE_PARSER)
+    if next(root.iter(et.Entity), None) is not None:
+        raise ValueError("XML entities are not supported")
+    return root
+
+
 @dataclass
 class PropfindRequest:
     depth: int
@@ -36,7 +55,7 @@ class PropfindRequest:
 
         try:
             body = await request.body()
-            root = et.fromstring(body)
+            root = _parse_xml(body)
 
             if root.find(".//D:propname", NS_MAP) is not None:
                 return cls(depth=depth)
@@ -51,7 +70,7 @@ class PropfindRequest:
                 return cls(
                     depth=depth, props=tuple(requested_props.intersection(cls.props))
                 )
-        except (et.XMLSyntaxError,):
+        except (et.XMLSyntaxError, ValueError):
             return cls(depth=depth)
 
 
@@ -187,7 +206,7 @@ class ProppatchRequest:
     async def from_request(cls, request: Request) -> "ProppatchRequest":
         """Parse a ``propertyupdate`` body; ``ValueError`` when it is not one."""
         try:
-            root = et.fromstring(await request.body())
+            root = _parse_xml(await request.body())
         except et.XMLSyntaxError as ex:
             raise ValueError(f"not well-formed XML: {ex}") from ex
         if root.tag != _tag("propertyupdate"):

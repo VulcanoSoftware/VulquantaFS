@@ -56,3 +56,44 @@ def test_tracing_starts_only_when_asked_and_not_at_start(monkeypatch):
     monkeypatch.delenv("VULQUANTAFS_TRACEMALLOC")
     MemoryMonitor().start_tracing()
     assert not tracemalloc.is_tracing()
+
+
+def test_describe_says_who_holds_a_large_buffer():
+    import io
+
+    class Holder:
+        def __init__(self):
+            self.buffer = io.BytesIO(bytes(3 * 1024 * 1024))
+
+    holder = Holder()
+    text = describe(1.0)
+    assert "largest buffers" in text
+    assert "BytesIO held by" in text
+    del holder
+
+
+def test_monitor_is_off_unless_the_environment_asks(monkeypatch):
+    monkeypatch.setattr(memory_monitor, "resident_mb", lambda: 100.0)
+    monkeypatch.delenv("VULQUANTAFS_MEMORY_MONITOR", raising=False)
+    monkeypatch.delenv("VULQUANTAFS_TRACEMALLOC", raising=False)
+    monitor = MemoryMonitor(interval=3600)
+    monitor.start()
+    assert monitor._thread is None
+
+    monkeypatch.setenv("VULQUANTAFS_MEMORY_MONITOR", "1")
+    monitor = MemoryMonitor(interval=3600)
+    try:
+        monitor.start()
+        assert monitor._thread is not None
+    finally:
+        monitor.stop()
+
+
+def test_a_bytesio_sharing_its_payload_is_measured_by_the_payload():
+    import io
+
+    payload = bytes(3 * 1024 * 1024)
+    shared = io.BytesIO(payload)
+
+    assert memory_monitor._buffer_size(shared) >= len(payload)
+    assert shared.tell() == 0

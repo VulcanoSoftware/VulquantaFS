@@ -8,7 +8,6 @@ from unittest.mock import Mock, patch
 
 from vulquantafs.core.model import FileStat
 from vulquantafs.core.repository.impl.metadata import github_repo
-
 from vulquantafs.core.repository.impl.metadata.github_repo import (
     GithubRepoMetadataRepository,
 )

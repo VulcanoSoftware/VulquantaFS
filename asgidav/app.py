@@ -154,7 +154,8 @@ def create_app(
         try:
             r = await ProppatchRequest.from_request(request)
         except ValueError as ex:
-            return BAD_REQUEST(f"Malformed PROPPATCH body: {ex}")
+            logger.info("Malformed PROPPATCH body for %s: %s", path, ex)
+            return BAD_REQUEST("Malformed PROPPATCH body.")
         if member := await get_member(path):
             resp = await proppatch(member, r.updates, base_path)
             return Response(
@@ -281,7 +282,8 @@ def create_app(
             try:
                 member = await (await root()).create_empty_resource(path)
             except NotImplementedError as e:
-                return FORBIDDEN(f"Cannot create {path}: {e}")
+                logger.info("Cannot create %s: %s", path, e)
+                return FORBIDDEN(f"Cannot create {path}.")
             created = True
         if isinstance(member, Resource):
             if size > 0:
@@ -320,7 +322,8 @@ def create_app(
             except NotImplementedError as e:
                 # RFC 4918 9.3.1: a collection that refuses new members
                 # answers 403, not a server error.
-                return FORBIDDEN(f"Cannot create {path}: {e}")
+                logger.info("Cannot create %s: %s", path, e)
+                return FORBIDDEN(f"Cannot create {path}.")
             return CREATED
         return CONFLICT(f"Parent folder {parent_path} does not exist.")
 

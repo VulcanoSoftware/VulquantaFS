@@ -94,6 +94,32 @@ class TestMessages:
         assert isinstance(kwargs["file"], discord.File)
         assert kwargs["file"].filename == "f.bin"
 
+    async def test_send_file_frees_the_buffer_even_when_the_send_fails(
+        self, api, channel
+    ):
+        seen = []
+
+        async def send(**kwargs):
+            seen.append(kwargs["file"].fp)
+            raise discord.HTTPException(Mock(status=500, reason="x"), "boom")
+
+        channel.send.side_effect = send
+        with pytest.raises(discord.HTTPException):
+            await api.send_file(CHANNEL, b"x" * 1024, "f.bin")
+        assert seen and seen[0].closed
+
+        channel.send.side_effect = None
+        channel.send.return_value = make_message(12)
+        seen.clear()
+
+        async def ok(**kwargs):
+            seen.append(kwargs["file"].fp)
+            return make_message(12)
+
+        channel.send.side_effect = ok
+        await api.send_file(CHANNEL, b"x" * 1024, "f.bin")
+        assert seen[0].closed
+
     async def test_send_file_without_caption(self, api, channel):
         await api.send_file(CHANNEL, b"data", "f.bin")
         assert channel.send.call_args.kwargs["content"] is None

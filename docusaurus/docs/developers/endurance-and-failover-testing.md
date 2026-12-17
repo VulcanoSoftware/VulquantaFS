@@ -122,6 +122,65 @@ Only continue to Phase 2 when the whole matrix comes back clean. An outage test 
 
 The point is not to see whether the transfer errors out — it will — but whether it picks itself up, on its own, without a resend and without losing bytes.
 
+### Setting up a Debian test machine
+
+The scripts are plain Bash on top of `iptables`, so any recent Debian (or Ubuntu) works. A throwaway VM is the best choice; a spare laptop that you can reach with a keyboard also does. These steps assume Debian 12 or newer and a user with `sudo`.
+
+**1. Install what the scripts need.**
+
+```bash
+sudo apt update
+sudo apt install -y git curl iptables ca-certificates
+```
+
+- `iptables` provides both `iptables` and `ip6tables`. On Debian 11 and newer it runs on top of nftables; the scripts work the same.
+- `curl` fetches the Telegram and GitHub address lists. Without a network the scripts fall back to a built-in Telegram list and the resolved hostnames, so run `block` while the machine is still online.
+- `getent` (part of `libc-bin`) and `systemd-run` (part of `systemd`) are already there on a default Debian install. `systemd-run` is only used by `internet-block` for its automatic release.
+
+**2. Install VulquantaFS on the same machine and capture its log.** The block applies to the whole host, so the server has to run on the machine you block (or on a host that routes through it). With Docker, both the host's own traffic (`OUTPUT`) and the containers' traffic (`FORWARD`) are covered, because the chains are hooked into both.
+
+```bash
+sudo apt install -y docker.io
+git clone https://github.com/VulcanoSoftware/VulquantaFS.git
+cd VulquantaFS
+```
+
+Then start the server as described in the [deployment guide](../technical-users/deployment.md), with `2>&1 | tee server.log` or `docker logs -f` so the output is kept. For these runs, add `-e VULQUANTAFS_MEMORY_MONITOR=1` to see how memory behaves during an outage.
+
+**3. Make the scripts executable and run them as root.** Automatic and emergency recovery run the scripts directly, not through Bash, so they must be executable. Set the bit once, before the first block:
+
+```bash
+chmod +x scripts/*-block
+```
+
+Run them from the repository root, so that `scripts/telegram-block` resolves (as in the next step), and use `sudo` (a plain user is refused with "Draai als root (sudo)").
+
+**4. Check that a block really works, then release it.** Do this once before the first real run:
+
+```bash
+curl -m 5 -sS -o /dev/null https://api.telegram.org && echo "reachable before the block"   # must say so
+sudo scripts/telegram-block block
+sudo iptables -S TGBLOCK | head                    # the chain exists and has rules
+curl -m 5 -sS -o /dev/null https://api.telegram.org; echo "curl exit code: $?"
+sudo scripts/telegram-block unblock
+curl -m 5 -sS -o /dev/null -w '%{http_code}\n' https://api.telegram.org   # reachable again
+```
+
+Only a blocked host counts as a pass: curl exit code `28` (timeout after 5 seconds, `MODE=DROP`) or `7` (connection refused, `MODE=REJECT`). Exit code `6` means the name did not resolve, which says nothing about the firewall: fix DNS and run the check again. If the first `curl` did not succeed, the test proves nothing either. If the `curl` still succeeds while blocked, the host may reach the address over IPv6 or a proxy; check `sudo ip6tables -S TGBLOCK` and your proxy settings.
+
+**5. Keep a way back in.** Before the first `internet-block`, make sure of the following:
+
+- You are connected over SSH on the port in `SSH_PORT` (default `22`), or you have a console on the VM. `internet-block` leaves loopback, the LAN and that SSH port open, nothing else.
+- Your SSH route counts as "LAN". `internet-block` only passes private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, link-local and multicast). A VPN address such as Tailscale's `100.x.y.z` is *not* among them, so an SSH session over it is cut off until the automatic release fires. Use the machine's LAN address, or a console.
+- `AUTO` is not `0`. The default of 15 minutes schedules an `unblock` through `systemd-run`, so a forgotten block releases itself. Check that the script did not print a warning about the scheduling: if `systemd-run` failed, the block stays until you release it yourself with the emergency release below.
+- You know the emergency release, which removes every chain the scripts create and is safe to run when nothing is blocked:
+
+```bash
+for s in telegram discord gh gitlab internet dns; do sudo scripts/$s-block unblock; done
+```
+
+If a script was interrupted and the chains are left behind, `sudo iptables -L -n | grep BLOCK` shows what remains. A reboot also clears them, since the rules are not saved.
+
 ### The scripts
 
 `scripts/` contains one blocker per backend. Each takes `block` or `unblock`, builds an `iptables`/`ip6tables` chain, and removes it again on `unblock`.

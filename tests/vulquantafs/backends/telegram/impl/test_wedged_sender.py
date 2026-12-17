@@ -96,3 +96,35 @@ class TestWedgedSenderRecovery:
         await asyncio.sleep(0.1)
         assert client.disconnect_calls == 0
         assert client.is_connected() is True
+
+    @pytest.mark.asyncio
+    async def test_a_sender_telethon_is_already_redialling_is_left_alone(self):
+        client = WedgedClient()
+        client._sender = Mock(_reconnecting=True)  # type: ignore[attr-defined]
+        api = TelethonAPI(client)  # type: ignore[arg-type]
+
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(api._connected_rpc("the probe", client, _hang), 0.05)  # type: ignore[arg-type]
+
+        await asyncio.sleep(0.1)
+        assert client.disconnect_calls == 0
+
+    @pytest.mark.asyncio
+    async def test_a_running_reconnect_task_is_left_alone_after_its_flag_cleared(
+        self,
+    ):
+        client = WedgedClient()
+        redial = asyncio.get_running_loop().create_task(asyncio.Event().wait())
+        client._sender = Mock(_reconnecting=False, _reconnect_task=redial)  # type: ignore[attr-defined]
+        api = TelethonAPI(client)  # type: ignore[arg-type]
+
+        try:
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(
+                    api._connected_rpc("the probe", client, _hang),  # type: ignore[arg-type]
+                    0.05,
+                )
+            await asyncio.sleep(0.1)
+            assert client.disconnect_calls == 0
+        finally:
+            redial.cancel()

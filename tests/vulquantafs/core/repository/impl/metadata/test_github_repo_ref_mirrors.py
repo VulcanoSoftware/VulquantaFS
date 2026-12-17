@@ -10,7 +10,6 @@ from github.Repository import Repository
 
 from vulquantafs.config import GithubRepoConfig
 from vulquantafs.core.backfill import _sync_ref
-from vulquantafs.core.repository.interface import FDRepositoryResp
 from vulquantafs.core.model import (
     TGFSDirectory,
     TGFSFileDesc,
@@ -25,6 +24,7 @@ from vulquantafs.core.repository.impl.metadata.github_repo.gh_directory import (
     file_ref_segment,
     parse_ref_segment,
 )
+from vulquantafs.core.repository.interface import FDRepositoryResp
 
 
 def mirror_segment(name: str, message_id: int, mirrors: dict) -> str:

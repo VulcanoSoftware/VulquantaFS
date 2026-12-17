@@ -1,4 +1,5 @@
 import json
+
 import pytest
 
 from vulquantafs.backends.base import StoreCapabilities
@@ -10,10 +11,10 @@ from vulquantafs.core.repository.impl.metadata.pinned_message import (
 from vulquantafs.core.repository.interface import IFileContentRepository
 from vulquantafs.errors import MetadataNotInitialized, NoPinnedMessage, NoStoredMetadata
 from vulquantafs.reqres import (
+    Document,
     FileMessageFromBuffer,
     MessageRespWithDocument,
     SentFileMessage,
-    Document,
 )
 
 

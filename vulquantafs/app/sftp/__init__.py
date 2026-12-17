@@ -39,6 +39,8 @@ async def start_sftp_server(
     _warn_when_buffer_disk_is_small(sftp_cfg)
 
     acceptor = await asyncssh.listen(
+        keepalive_interval=KEEPALIVE_INTERVAL_S,
+        keepalive_count_max=KEEPALIVE_COUNT_MAX,
         host=sftp_cfg.host,
         port=sftp_cfg.port,
         server_factory=make_server_factory(config),
@@ -49,6 +51,16 @@ async def start_sftp_server(
 
     logger.info("Starting SFTP server on %s:%s", sftp_cfg.host, sftp_cfg.port)
     return acceptor
+
+
+# While Telegram reconnects, an upload stops acknowledging writes for several
+# seconds, and a client that sees no traffic at all (FileZilla: 20 s by
+# default) gives up and starts the file over. The server therefore pings an
+# idle connection every few seconds -- the client answers at the SSH level,
+# which counts as traffic for it and which no client setting has to change.
+# The count is generous so a long event-loop pause never drops a live client.
+KEEPALIVE_INTERVAL_S = 5
+KEEPALIVE_COUNT_MAX = 24
 
 
 def _warn_when_buffer_disk_is_small(sftp_cfg: SFTPConfig) -> None:
