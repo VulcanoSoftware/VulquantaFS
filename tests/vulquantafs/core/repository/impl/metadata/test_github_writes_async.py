@@ -720,3 +720,31 @@ class TestMkdirOnlyJoinsTheTreeOnceStored:
             release.set()
             await first
         assert ghc.repo.create_file.call_count == 1
+
+    async def test_an_invalid_name_writes_nothing(self, ghc):
+        from vulquantafs.errors import InvalidName
+
+        directory = GithubDirectory(ghc, "d", None)
+
+        with pytest.raises(InvalidName):
+            await directory.acreate_dir("-x")
+
+        ghc.repo.create_file.assert_not_called()
+        assert directory.children == []
+
+    async def test_removal_refuses_while_a_child_is_being_created(self, ghc):
+        from vulquantafs.errors import DirectoryIsNotEmpty
+
+        release = threading.Event()
+        ghc.repo.create_file.side_effect = lambda **_: release.wait(2)
+        root = GithubDirectory(ghc, "d", None)
+        parent = root.create_dir("p")
+
+        creating = asyncio.create_task(parent.acreate_dir("a"))
+        await asyncio.sleep(0.1)
+        try:
+            with pytest.raises(DirectoryIsNotEmpty):
+                await parent._delete_empty_on_writer()
+        finally:
+            release.set()
+            await creating

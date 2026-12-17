@@ -78,6 +78,9 @@ the fact on the commits that shipped them.
 - A directory being created on GitHub is only visible once its placeholder is
   stored, and a second mkdir of the same name meanwhile is refused; before, a
   nested mkdir could end up in memory only.
+- Creating a directory with an invalid name (for example `-x`) on GitHub no
+  longer leaves a placeholder behind that breaks the next load, and removing a
+  directory is refused while one of its children is still being created.
 - WebDAV bodies that use XML entities are refused (400) instead of being read
   half-way.
 - A Telegram sender is also left alone during Telethon's own redial loop, not

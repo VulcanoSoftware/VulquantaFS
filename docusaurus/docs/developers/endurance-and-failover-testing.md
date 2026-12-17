@@ -151,10 +151,9 @@ Then start the server as described in the [deployment guide](../technical-users/
 
 ```bash
 chmod +x scripts/*-block
-sudo scripts/telegram-block block
 ```
 
-Run them from the repository root, so that `scripts/telegram-block` resolves, and use `sudo` (a plain user is refused with "Draai als root (sudo)").
+Run them from the repository root, so that `scripts/telegram-block` resolves (as in the next step), and use `sudo` (a plain user is refused with "Draai als root (sudo)").
 
 **4. Check that a block really works, then release it.** Do this once before the first real run:
 

@@ -13,6 +13,7 @@ from github.GitCommit import GitCommit
 from github.Repository import Repository
 
 from vulquantafs.core.model import TGFSDirectory, TGFSFileRef
+from vulquantafs.core.model.common import validate_name
 from vulquantafs.crypto.path_names import stored_path_name
 from vulquantafs.errors import (
     DirectoryIsNotEmpty,
@@ -855,6 +856,9 @@ class GithubDirectory(TGFSDirectory):
         is refused instead of writing twice.
         """
         self._require_not_removing()
+        # Refuse a bad name before anything is written: the placeholder would
+        # otherwise stay in the repository and break the next load.
+        validate_name(name)
         pending = self.__dict__.setdefault("_pending_dirs", set())
         if name in pending or self.find_dirs([name]):
             raise FileOrDirectoryAlreadyExists(name)
@@ -901,7 +905,13 @@ class GithubDirectory(TGFSDirectory):
         async with self._ghc.lock:
             if not self.is_attached():
                 raise FileOrDirectoryDoesNotExist(self.absolute_path)
-            if self.find_dirs() or self.find_files():
+            # A child still being created counts: its placeholder is already
+            # on its way to the repository.
+            if (
+                self.__dict__.get("_pending_dirs")
+                or self.find_dirs()
+                or self.find_files()
+            ):
                 raise DirectoryIsNotEmpty(self.absolute_path)
             if self.parent is None:
                 super().delete()
