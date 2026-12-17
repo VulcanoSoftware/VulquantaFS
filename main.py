@@ -102,6 +102,33 @@ def start_cache_sweeper(
     return sweeper
 
 
+RESTORE_PATIENCE_S = 30.0
+_background_tasks: set[asyncio.Task] = set()
+
+
+async def _restore_backups_without_blocking(
+    clients: Clients, replication: ReplicationQueue
+) -> None:
+    """Seed the queue from the stores' snapshots, but never hold the servers
+    back for it.
+
+    A slow or unreadable metadata store (a huge tree, a key that no longer
+    opens it) used to keep the SFTP and WebDAV ports closed for as long as
+    the read took. The snapshot only matters for work the tree cannot derive,
+    so past the patience it carries on in the background."""
+    restore = asyncio.create_task(restore_replication_backups(clients, replication))
+    _background_tasks.add(restore)
+    restore.add_done_callback(_background_tasks.discard)
+    try:
+        await asyncio.wait_for(asyncio.shield(restore), RESTORE_PATIENCE_S)
+    except asyncio.TimeoutError:
+        logging.getLogger(__name__).warning(
+            "Reading the replication queue backups takes longer than %d s; "
+            "starting the servers and finishing it in the background",
+            int(RESTORE_PATIENCE_S),
+        )
+
+
 async def start_replication_workers(
     clients: Clients, config: Config, replication: ReplicationQueue
 ) -> List[ReplicationWorker]:
@@ -117,7 +144,7 @@ async def start_replication_workers(
     system with a metadata store also gets its queue snapshotted there,
     so losing the data directory does not lose pending content gaps.
     """
-    await restore_replication_backups(clients, replication)
+    await _restore_backups_without_blocking(clients, replication)
     workers: List[ReplicationWorker] = []
     for filesystem in config.filesystems.values():
         client = clients.get(filesystem.name)

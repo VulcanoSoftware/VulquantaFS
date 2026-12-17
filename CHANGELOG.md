@@ -75,6 +75,12 @@ the fact on the commits that shipped them.
   responses no longer include exception text (it goes to the log); the test
   workflow runs with read-only token permissions; the Docker smoke check uses
   a random password and an owner-only config file.
+- The server no longer stays unreachable while it reads the replication queue
+  backups at startup: the wait is capped at 30 s (the read then finishes in the
+  background), and the GitHub backup is fetched by its path instead of by
+  walking the whole metadata tree. On a large repository whose names do not
+  open with the current key (for example after `master.salt` was deleted) this
+  read kept the SFTP and WebDAV ports closed for minutes.
 - A directory being created on GitHub is only visible once its placeholder is
   stored, and a second mkdir of the same name meanwhile is refused; before, a
   nested mkdir could end up in memory only.
