@@ -114,19 +114,24 @@ function card(s){
       eta:status==="operational"||!eta.value?null:
         (s.eta&&eta.value===etaShown?s.eta:new Date(eta.value).toISOString())})});
     await refresh()}catch(e){if(e.message!=="expired"){$("err").textContent=e.message;
-      // A 409 means someone else changed it: show the current state.
-      refresh().catch(()=>{})}}};
+      // Show the current state (after a 409: someone else's change) while
+      // keeping what was typed on every card; nothing is sent again.
+      refresh(true).catch(()=>{})}}};
   apply.onclick=()=>send(sel.value);restore.onclick=()=>send("operational");
   row.appendChild(apply);row.appendChild(restore);c.appendChild(row);return c;
 }
 let refreshSeq=0;
-async function refresh(){
+async function refresh(keepDrafts){
   // Only the newest refresh may draw: an older, slower one must not undo it.
   const seq=++refreshSeq;
+  const drafts={};
+  if(keepDrafts)document.querySelectorAll("#services select,#services textarea,#services input")
+    .forEach(e=>{drafts[e.id]=e.value});
   const st=await (await fetch("/api/outage",{cache:"no-store"})).json();
   const hist=await api("/api/outage/history");
   if(seq!==refreshSeq)return;
   const box=$("services");box.replaceChildren(...st.services.map(card));
+  Object.entries(drafts).forEach(([id,v])=>{const e=document.getElementById(id);if(e)e.value=v});
   const body=$("history");
   body.replaceChildren(...hist.map(i=>{const tr=el("tr");
     const last=i.updates[i.updates.length-1];

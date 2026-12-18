@@ -70,6 +70,23 @@ def _clean_eta(eta: Optional[str]) -> Optional[str]:
         raise OutageError("eta is outside the supported date range") from None
 
 
+def _valid_incident(incident: Any) -> bool:
+    """A persisted incident has every field the store reads."""
+    return (
+        isinstance(incident, dict)
+        and isinstance(incident.get("id"), str)
+        and isinstance(incident.get("service"), str)
+        and isinstance(incident.get("started_at"), str)
+        and "started_by" in incident
+        and (
+            incident.get("resolved_at") is None
+            or isinstance(incident["resolved_at"], str)
+        )
+        and "resolved_by" in incident
+        and isinstance(incident.get("updates"), list)
+    )
+
+
 class OutageStore:
     def __init__(
         self,
@@ -98,7 +115,10 @@ class OutageStore:
                 for s, v in dict(data.get("current", {})).items()
                 if s in self._services and v.get("status") in STATUSES
             }
-            incidents = [i for i in data.get("incidents", []) if isinstance(i, dict)]
+            incidents = list(data.get("incidents", []))
+            for incident in incidents:
+                if not _valid_incident(incident):
+                    raise ValueError("an incident record is incomplete")
         except (OSError, ValueError, AttributeError, TypeError) as ex:
             # An unreadable file must not keep the server from starting; the
             # damaged copy is kept for inspection.
@@ -243,9 +263,13 @@ class OutageStore:
     # -- views ----------------------------------------------------------------
 
     def _version(self, service: str) -> str:
-        """Changes with every update of the service's open incident."""
-        incident = self._open_incident(service)
-        if service not in self._current or incident is None:
+        """Changes with every update of the service, including the one that
+        resolves its incident, so a form loaded before a whole incident
+        cycle no longer matches afterwards."""
+        incident = next(
+            (i for i in reversed(self._incidents) if i["service"] == service), None
+        )
+        if incident is None:
             return ""
         # Opaque: the public view carries it, but no incident id.
         raw = f"{incident['id']}:{len(incident['updates'])}"
@@ -260,7 +284,7 @@ class OutageStore:
                 "message": None,
                 "eta": None,
                 "since": None,
-                "version": "",
+                "version": self._version(service),
             }
         return {
             "service": service,

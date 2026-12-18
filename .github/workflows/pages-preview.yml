@@ -119,17 +119,28 @@ jobs:
       SHA: ${{ github.event.pull_request.head.sha }}
       BRANCH: ${{ github.event.pull_request.head.ref }}
     steps:
+      - name: Check that the pull request is still open
+        id: state
+        # A rerun of this job after the PR was closed must not bring its
+        # preview back.
+        run: |
+          STATE=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR}" --jq .state)
+          echo "open=$([ "$STATE" = open ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          [ "$STATE" = open ] || echo "PR #$PR is $STATE; not publishing"
+
       - name: Stop when the build failed
-        if: ${{ needs.build.result != 'success' }}
+        if: ${{ steps.state.outputs.open == 'true' && needs.build.result != 'success' }}
         run: exit 1
 
       - name: Fetch the built preview
+        if: ${{ steps.state.outputs.open == 'true' }}
         uses: actions/download-artifact@v4
         with:
           name: pages-preview-${{ github.event.pull_request.number }}
           path: staged
 
       - name: Publish to the preview branch
+        if: ${{ steps.state.outputs.open == 'true' }}
         run: |
           git config --global user.name "github-actions[bot]"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -161,6 +172,7 @@ jobs:
           done
 
       - name: Redeploy the Pages site
+        if: ${{ steps.state.outputs.open == 'true' }}
         run: |
           # The default branch's gh-pages.yml adds the previews once this
           # support is merged; until then the PR branch's copy does the job.
@@ -175,7 +187,7 @@ jobs:
           gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$REF"
 
       - name: Comment on the pull request
-        if: success()
+        if: ${{ success() && steps.state.outputs.open == 'true' }}
         run: |
           OWNER_LC=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
           BASE="https://${OWNER_LC}.github.io/${{ github.event.repository.name }}/pr-preview/${PR}"
@@ -203,7 +215,7 @@ jobs:
           fi
 
       - name: Report a failed preview
-        if: failure()
+        if: ${{ failure() && steps.state.outputs.open != 'false' }}
         run: |
           cat > body.md <<BODY
           ${MARKER}
@@ -241,13 +253,16 @@ jobs:
       PR: ${{ github.event.pull_request.number }}
     steps:
       - name: Remove the preview from the preview branch
+        id: cleanup
         run: |
           # A rerun of an old close event must not delete the preview of a
           # pull request that was reopened since.
           STATE=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR}" --jq .state)
           if [ "$STATE" != closed ]; then
-            echo "PR #$PR is $STATE again; keeping its preview"; exit 0
+            echo "PR #$PR is $STATE again; keeping its preview"
+            echo "removed=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
+          echo "removed=true" >> "$GITHUB_OUTPUT"
           git config --global user.name "github-actions[bot]"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
           URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
@@ -269,10 +284,12 @@ jobs:
           done
 
       - name: Redeploy the Pages site
+        if: ${{ steps.cleanup.outputs.removed == 'true' }}
         run: gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "${{ github.event.repository.default_branch }}"
         # After the merge the default branch's gh-pages.yml adds the previews.
 
       - name: Update the pull request comment
+        if: ${{ steps.cleanup.outputs.removed == 'true' }}
         run: |
           ID=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" --paginate \
             --jq "[.[] | select(.body | contains(\"${MARKER}\"))][0].id // empty")

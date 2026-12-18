@@ -453,4 +453,23 @@ def test_a_stale_version_is_refused(tmp_path):
     with pytest.raises(OutageConflict):
         store.set_status("telegram", "operational", "b", if_version=stale)
     store.set_status("telegram", "operational", "b", if_version=version())
-    assert version() == ""
+    # Resolved: not back to the pre-incident version, so a form loaded
+    # before the whole cycle is still refused.
+    assert version() != ""
+    with pytest.raises(OutageConflict):
+        store.set_status("telegram", "degraded", "c", if_version="")
+
+
+def test_an_incomplete_incident_record_quarantines_the_state(tmp_path):
+    import json
+    import os
+
+    from vulquantafs.outage import OutageStore
+
+    path = tmp_path / "o.json"
+    path.write_text(
+        json.dumps({"current": {"telegram": {"status": "degraded"}}, "incidents": [{}]})
+    )
+    store = OutageStore(str(path))
+    assert store.public()["services"][0]["status"] == "operational"
+    assert os.path.exists(str(path) + ".corrupt")
