@@ -1,3 +1,4 @@
+import functools
 import hashlib
 import hmac
 import time
@@ -24,10 +25,14 @@ class JWTPayload(TypedDict):
     acct: NotRequired[str]
 
 
+@functools.lru_cache(maxsize=256)
 def _account_tag(username: str, password: str) -> str:
-    message = f"{username}\0{password}".encode()
-    secret = str(jwt_config.secret).encode()
-    return hmac.new(secret, message, hashlib.sha256).hexdigest()[:32]
+    # A slow key-derivation function, computed once per account and cached,
+    # so a token never carries a cheap hash of the password.
+    salt = f"{jwt_config.secret}\0{username}".encode()
+    return hashlib.scrypt(
+        password.encode(), salt=salt, n=2**14, r=8, p=1, dklen=16
+    ).hex()
 
 
 def login(username: str, password: str) -> str:
