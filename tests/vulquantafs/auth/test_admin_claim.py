@@ -43,3 +43,11 @@ def test_authenticate_restores_it_and_old_tokens_are_never_admin(users):
 def test_basic_auth_carries_it_too(users):
     assert basic.authenticate("root", "pw").admin is True
     assert basic.authenticate("bob", "pw").admin is False
+
+
+def test_demoting_or_removing_an_admin_revokes_an_unexpired_token(users):
+    token = bearer.login("root", "pw")
+    users["root"] = UserConfig("pw", False, False)  # demoted
+    assert bearer.authenticate(token).admin is False
+    del users["root"]  # removed
+    assert bearer.authenticate(token).admin is False

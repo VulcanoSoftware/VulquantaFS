@@ -79,6 +79,30 @@ const asNumber = (value: unknown, fallback: number): number => {
   return text !== "" && Number.isFinite(number) ? number : fallback;
 };
 
+// An unquoted YAML 1.1 integer as the server's PyYAML safe_load reads it
+// (0b binary, 0 octal, 0x hex, "_" separators, base-60 "1:04"); null when the
+// text is not an integer there.
+const yamlInt = (value: unknown): number | null => {
+  const raw = asString(value).trim();
+  if (!/^[-+]?(?:0b[01_]+|0x[0-9a-fA-F_]+|0[0-7_]+|0|[1-9][0-9_]*(?::[0-5]?[0-9])*)$/.test(raw)) {
+    return null;
+  }
+  let text = raw.replace(/_/g, "");
+  let sign = 1;
+  if (text[0] === "-" || text[0] === "+") {
+    if (text[0] === "-") sign = -1;
+    text = text.slice(1);
+  }
+  if (text === "0") return 0;
+  if (text.startsWith("0b")) return sign * parseInt(text.slice(2), 2);
+  if (text.startsWith("0x")) return sign * parseInt(text.slice(2), 16);
+  if (text.startsWith("0")) return sign * parseInt(text, 8);
+  if (text.includes(":")) {
+    return sign * text.split(":").reduce((acc, part) => acc * 60 + parseInt(part, 10), 0);
+  }
+  return sign * parseInt(text, 10);
+};
+
 const asBoolean = (value: unknown, fallback: boolean): boolean => {
   const text = asString(value).trim().toLowerCase();
   if (["true", "yes", "on"].includes(text)) return true;
@@ -482,7 +506,7 @@ const readMemory = (raw: unknown, notes: Notes): MemoryLimitConfig => {
   if (data.defer_timeout_s !== undefined) {
     notes.add("vulquantafs.memory.defer_timeout_s is not part of this form and was left out");
   }
-  const maxMb = asNumber(data.max_mb, NaN);
+  const maxMb = yamlInt(data.max_mb) ?? NaN;
   if (!Number.isInteger(maxMb) || maxMb < 64) {
     notes.add(
       `vulquantafs.memory.max_mb must be a whole number of at least 64; the budget was left out`

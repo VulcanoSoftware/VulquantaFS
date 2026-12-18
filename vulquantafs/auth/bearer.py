@@ -58,5 +58,15 @@ def authenticate(token: str) -> User:
 
     username = payload["username"]
     cls = ReadonlyUser if payload["readonly"] else AdminUser
-    # Tokens issued before admins existed carry no flag: never an admin.
-    return cls(username, admin=bool(payload.get("admin", False)))
+    # The claim alone does not make an admin: the user must still be an
+    # administrator in the running config, so demoting or removing one (and
+    # restarting) revokes the role even for unexpired tokens. Tokens issued
+    # before admins existed carry no flag: never an admin.
+    current = (config.vulquantafs.users or {}).get(username)
+    admin = (
+        payload.get("admin") is True
+        and current is not None
+        and current.admin is True
+        and not current.readonly
+    )
+    return cls(username, admin=admin)

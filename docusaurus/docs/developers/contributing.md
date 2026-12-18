@@ -157,7 +157,7 @@ VulquantaFS uses 6 GitHub Actions workflows in `.github/workflows/`: the five de
 - **Triggers**: Pull requests whose head branch is named `preview/*` and comes from the same repository (forks are skipped, their token cannot write). Runs on open, update, reopen and close.
 - **What it does**: Builds the web frontend and the documentation with a per-PR base path and stores them in the data branch `pr-previews` under `pr-preview/<PR number>/`. It then dispatches `gh-pages.yml`, which adds that folder to the production site, so the preview is at `https://<owner>.github.io/<repo>/pr-preview/<n>/` (documentation under `docs/`).
 - **PR comment**: One comment, found by a hidden marker and updated on every run, with the PR number, branch, commit, status and both URLs; a failed build is reported in the same comment.
-- **Cleanup**: Closing the PR removes its folder, redeploys and updates the comment.
+- **Cleanup**: Closing the PR removes its folder, redeploys and updates the comment. The preview is only gone from the public site once that redeployment succeeds; if the dispatch or the Pages deployment fails, rerun `gh-pages.yml` and check that the preview URL returns 404.
 - **Production**: Production pages are always built from `master`; previews never change them.
 - **Limits**: The dispatched `gh-pages.yml` is the one on the default branch, so previews work only after this workflow and the `gh-pages.yml` change are merged. The deployment takes a few minutes after the comment appears.
 

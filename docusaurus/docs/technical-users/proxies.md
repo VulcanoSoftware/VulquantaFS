@@ -45,6 +45,10 @@ The `kill_switch` (per service, default `false`) decides what happens when the p
 - The proxy settings apply to the Telethon and Pyrogram clients, the Discord client and its CDN downloads, and the GitHub and GitLab metadata repositories. Other outgoing traffic (for example your own `docker pull`) is not covered.
 - GitHub support sets the connection class of the PyGithub library, which is process-wide; one GitHub proxy applies to all GitHub repositories.
 
+## Downgrading
+
+The `network` block and the kill switch are enforced by this version of VulquantaFS, not by the config file. An older version ignores the block and starts its clients without a proxy, even with the same config. If you need traffic to go only through the proxy, enforce that outside the application as well (firewall or container network), especially before running an older version.
+
 ## Credentials
 
 Proxy passwords are never logged. They are redacted in the startup report and in error messages, which show `socks5h://user:***@host:port`. The config file itself holds them in plain text, so protect it like the rest of the config.
