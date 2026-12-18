@@ -31,7 +31,8 @@ export function NetworkField({
   const protocols = PROXY_PROTOCOLS[service];
   const set = <K extends keyof ProxyEntry>(key: K, v: ProxyEntry[K]) =>
     onChange({ ...value, [key]: v });
-  const portInvalid = value.port < 1 || value.port > 65535;
+  const portInvalid =
+    !Number.isInteger(value.port) || value.port < 1 || value.port > 65535;
   const hostMissing = value.enabled && value.host.trim() === "";
 
   return (

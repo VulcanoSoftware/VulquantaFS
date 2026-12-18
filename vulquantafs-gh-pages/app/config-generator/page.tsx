@@ -953,6 +953,7 @@ export default function ConfigGenerator() {
       return (
         entry.enabled &&
         (entry.host.trim() === "" ||
+          !Number.isInteger(entry.port) ||
           entry.port < 1 ||
           entry.port > 65535 ||
           (entry.password !== "" && entry.username === "") ||

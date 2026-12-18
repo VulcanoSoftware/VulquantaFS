@@ -543,6 +543,19 @@ const readNetwork = (raw: unknown, notes: Notes): NetworkConfig => {
       notes.add(`${path}: protocol '${protocol}' is not usable here and the proxy was left out`);
       return;
     }
+    // The importer reads every scalar as text, so it cannot tell a quoted
+    // credential from an unquoted number or null, which the server reads as
+    // a number ("12_34" -> 1234) or as no credential. Say so instead of
+    // silently changing a working login.
+    const ambiguous = (v: string) =>
+      /^[+-]?\d[\d_]*$/.test(v) && v.includes("_") ||
+      ["null", "~", "true", "false"].includes(v.toLowerCase());
+    if (ambiguous(username) || ambiguous(password)) {
+      notes.add(
+        `${path}: the username or password looks like a number, null or boolean. ` +
+          "It was kept as the exact text; check it against your running server."
+      );
+    }
     entry.protocol = protocol as ProxyEntry["protocol"];
     entry.host = host.replace(/^\[(.*)\]$/, "$1");
     entry.port = port;
