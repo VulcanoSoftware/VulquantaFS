@@ -447,7 +447,7 @@ def test_a_stale_version_is_refused(tmp_path):
         ]
 
     seen = version()
-    assert seen == ""
+    assert seen.endswith(".0")
     store.set_status("telegram", "degraded", "a", if_version=seen)
     stale = seen
     with pytest.raises(OutageConflict):
@@ -455,9 +455,9 @@ def test_a_stale_version_is_refused(tmp_path):
     store.set_status("telegram", "operational", "b", if_version=version())
     # Resolved: not back to the pre-incident version, so a form loaded
     # before the whole cycle is still refused.
-    assert version() != ""
+    assert version() != seen
     with pytest.raises(OutageConflict):
-        store.set_status("telegram", "degraded", "c", if_version="")
+        store.set_status("telegram", "degraded", "c", if_version=seen)
 
 
 def test_an_incomplete_incident_record_quarantines_the_state(tmp_path):
@@ -529,3 +529,35 @@ def test_a_quarantined_state_does_not_reuse_old_versions(tmp_path):
     fresh.set_status("telegram", "degraded", "b")
     with pytest.raises(OutageConflict):
         fresh.set_status("telegram", "operational", "a", if_version=old)
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        {"current": {"telegram": {"status": "degraded"}}},  # fields missing
+        {
+            "incidents": [
+                {
+                    "id": "x",
+                    "service": "telegram",
+                    "started_at": "t",
+                    "started_by": "a",
+                    "resolved_at": None,
+                    "resolved_by": None,
+                    "updates": [],  # no opening update
+                }
+            ]
+        },
+    ],
+)
+def test_incomplete_records_quarantine_the_state(tmp_path, state):
+    import json
+    import os
+
+    from vulquantafs.outage import OutageStore
+
+    path = tmp_path / "o.json"
+    path.write_text(json.dumps(state))
+    store = OutageStore(str(path))
+    assert os.path.exists(str(path) + ".corrupt")
+    assert store.public()["services"][0]["status"] == "operational"

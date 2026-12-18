@@ -85,7 +85,22 @@ def _valid_incident(incident: Any) -> bool:
             )
         )
         and "resolved_by" in incident
+        # Every incident the store writes has at least its opening update.
         and isinstance(incident.get("updates"), list)
+        and len(incident["updates"]) > 0
+        and all(
+            isinstance(u, dict) and u.get("status") in STATUSES
+            for u in incident["updates"]
+        )
+    )
+
+
+def _valid_current(entry: Any) -> bool:
+    """A persisted current status has every field the public view reads."""
+    return (
+        isinstance(entry, dict)
+        and entry.get("status") in STATUSES
+        and all(k in entry for k in ("message", "eta", "since", "updated_at"))
     )
 
 
@@ -121,8 +136,10 @@ class OutageStore:
             current = {
                 s: v
                 for s, v in dict(data.get("current", {})).items()
-                if s in self._services and v.get("status") in STATUSES
+                if s in self._services
             }
+            if not all(_valid_current(v) for v in current.values()):
+                raise ValueError("a current status record is incomplete")
             revisions = {
                 s: int(v)
                 for s, v in dict(data.get("revisions", {})).items()
@@ -300,7 +317,9 @@ class OutageStore:
         """Changes with every change of the service, resolutions included,
         and never repeats, so a stale form is always recognised."""
         revision = self._revisions.get(service, 0)
-        return f"{self._epoch}.{revision}" if revision else ""
+        # The epoch also on revision 0: a fresh (or quarantined) store never
+        # matches a form loaded from an earlier one.
+        return f"{self._epoch}.{revision}"
 
     def _service_view(self, service: str) -> Dict[str, Any]:
         cur = self._current.get(service)

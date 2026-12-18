@@ -110,10 +110,10 @@ function card(s){
   c.appendChild(lab("Incident message (optional)",msg));c.appendChild(msg);
   c.appendChild(lab("Estimated resolution (optional, local time)",eta));c.appendChild(eta);
   const row=el("p");const apply=el("button","Apply");const restore=el("button","Restore operational","secondary");
-  const send=async(status)=>{$("err").textContent="";
+  const send=async(status)=>{if(busy)return;busy=true;setButtons(false);$("err").textContent="";
   // What this card sends: after success these values are no longer drafts,
   // but edits typed while the request ran (other values) still are.
-  const sent={[sel.id]:status,[msg.id]:msg.value,[eta.id]:eta.value};try{
+  const sent={[sel.id]:sel.value,[msg.id]:msg.value,[eta.id]:eta.value};try{
     await api("/api/outage/"+s.service,{method:"PUT",body:JSON.stringify({status,if_version:s.version||"",
       message:status==="operational"?null:(msg.value||null),
       eta:status==="operational"||!eta.value?null:
@@ -121,11 +121,15 @@ function card(s){
     await refresh(true,sent)}catch(e){if(e.message!=="expired"){$("err").textContent=e.message;
       // Show the current state (after a 409: someone else's change) while
       // keeping what was typed on every card; nothing is sent again.
-      refresh(true).catch(()=>{})}}};
+      refresh(true).catch(()=>{})}}
+    // One action and its refresh at a time: no competing refreshes.
+    finally{busy=false;setButtons(true)}};
   apply.onclick=()=>send(sel.value);restore.onclick=()=>send("operational");
   row.appendChild(apply);row.appendChild(restore);c.appendChild(row);return c;
 }
 let refreshSeq=0;
+let busy=false;
+function setButtons(on){document.querySelectorAll("#services button").forEach(b=>{b.disabled=!on})}
 async function refresh(keepDrafts,sent){
   // Only the newest refresh may draw: an older, slower one must not undo it.
   const seq=++refreshSeq;
@@ -137,7 +141,11 @@ async function refresh(keepDrafts,sent){
   // particular) shows the server's current value, not a stale copy.
   const drafts={};
   if(keepDrafts)document.querySelectorAll("#services select,#services textarea,#services input")
-    .forEach(e=>{if(e.value!==e.dataset.initial&&!(sent&&sent[e.id]===e.value))drafts[e.id]=e.value});
+    .forEach(e=>{
+      // A field this action sent is a draft only if it changed since it was
+      // sent; any other field if it differs from what its card first showed.
+      const changed=sent&&e.id in sent?e.value!==sent[e.id]:e.value!==e.dataset.initial;
+      if(changed)drafts[e.id]=e.value});
   const box=$("services");box.replaceChildren(...st.services.map(card));
   Object.entries(drafts).forEach(([id,v])=>{const e=document.getElementById(id);if(e)e.value=v});
   const body=$("history");
