@@ -66,6 +66,8 @@ Inside a container, `127.0.0.1` and `localhost` are the container itself, not th
 
 3. **Run the proxy as its own container** in the same Compose project and use its service name as the host, for example `host: tor` with `protocol: socks5h` and `port: 9050`.
 
+In the config generator, choose **On the Docker host** under *Where does the proxy run?*: it writes `host.docker.internal` as the proxy host and adds the `host-gateway` mapping to the generated `docker run` command and `docker-compose.yml`.
+
 `127.0.0.1` inside the container is right only when the proxy shares the container's network (for example `network_mode: "service:proxy"`).
 
 ## Downgrading

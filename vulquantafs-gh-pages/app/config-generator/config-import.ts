@@ -25,6 +25,7 @@ import {
   GITLAB_DEFAULTS,
   LISTING_DEFAULTS,
   METADATA_PUSH_DEFAULTS,
+  DOCKER_HOST_NAME,
   ListingConfig,
   MemoryLimitConfig,
   NetworkConfig,
@@ -629,6 +630,10 @@ const readNetwork = (raw: unknown, notes: Notes, typed: unknown): NetworkConfig 
     }
     entry.protocol = protocol as ProxyEntry["protocol"];
     entry.host = host.replace(/^\[(.*)\]$/, "$1");
+    if (entry.host.toLowerCase() === DOCKER_HOST_NAME) {
+      entry.location = "docker_host";
+      entry.host = "";
+    }
     entry.port = port;
     entry.username = username;
     entry.password = password;

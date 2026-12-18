@@ -158,8 +158,16 @@ export const PROXY_SERVICES = ["telegram", "discord", "github", "gitlab"] as con
 export type ProxyService = (typeof PROXY_SERVICES)[number];
 export type ProxyProtocol = "socks4" | "socks5" | "socks5h" | "http" | "https";
 
+// Where the proxy runs, seen from VulquantaFS in its container. UI only:
+// "docker_host" writes host.docker.internal as the proxy host and adds the
+// host-gateway mapping to the generated docker command.
+export type ProxyLocation = "container" | "docker_host";
+
+export const DOCKER_HOST_NAME = "host.docker.internal";
+
 export interface ProxyEntry {
   enabled: boolean;
+  location: ProxyLocation;
   protocol: ProxyProtocol;
   host: string;
   port: number;
@@ -182,6 +190,7 @@ export const PROXY_PROTOCOLS: Record<ProxyService, ProxyProtocol[]> = {
 
 export const newProxyEntry = (): ProxyEntry => ({
   enabled: false,
+  location: "container",
   protocol: "socks5h",
   host: "",
   port: 1080,

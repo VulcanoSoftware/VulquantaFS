@@ -52,6 +52,7 @@ import {
   FilesystemConfig,
   LISTING_DEFAULTS,
   ListingConfig,
+  DOCKER_HOST_NAME,
   MemoryLimitConfig,
   NetworkConfig,
   ProxyService,
@@ -777,7 +778,8 @@ export default function ConfigGenerator() {
         if (!entry.enabled) return acc;
         acc[service] = {
           protocol: entry.protocol,
-          host: entry.host.trim(),
+          host:
+            entry.location === "docker_host" ? DOCKER_HOST_NAME : entry.host.trim(),
           port: entry.port,
           ...(entry.username !== "" ? { username: entry.username } : {}),
           ...(entry.password !== "" ? { password: entry.password } : {}),
@@ -953,7 +955,7 @@ export default function ConfigGenerator() {
       const entry = config.network[service];
       return (
         entry.enabled &&
-        (entry.host.trim() === "" ||
+        ((entry.location === "container" && entry.host.trim() === "") ||
           !Number.isInteger(entry.port) ||
           entry.port < 1 ||
           entry.port > 65535 ||
@@ -2418,6 +2420,11 @@ export default function ConfigGenerator() {
               containerName="vulquantafs"
               dataDir="/home/vulquantafs/.vulquantafs"
               hostDirName=".vulquantafs"
+              hostGateway={(Object.keys(config.network) as ProxyService[]).some(
+                (s) =>
+                  config.network[s].enabled &&
+                  config.network[s].location === "docker_host"
+              )}
               ports={[
                 config.vulquantafs.server.port,
                 ...(config.vulquantafs.sftp.enabled ? [config.vulquantafs.sftp.port] : []),

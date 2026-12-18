@@ -30,6 +30,9 @@ interface DockerRunPanelProps {
   ports: number[];
   // Environment variables passed through from the shell (-e NAME).
   envVars: string[];
+  // A proxy runs on the Docker host: map host.docker.internal to it (Docker
+  // Desktop has the name already; on Linux it needs host-gateway).
+  hostGateway?: boolean;
 }
 
 // Memory limit the generated command starts with. A bulk upload of 20,000
@@ -66,6 +69,7 @@ export function DockerRunPanel({
   hostDirName,
   ports,
   envVars,
+  hostGateway = false,
 }: DockerRunPanelProps) {
   const [variant, setVariant] = useState<Variant>("run");
   const [registry, setRegistry] = useState<Registry>("dockerhub");
@@ -121,6 +125,7 @@ export function DockerRunPanel({
     ...(memoryMonitor ? ["-e VULQUANTAFS_MEMORY_MONITOR=1"] : []),
     ...(memoryMonitor && memoryTracing ? ["-e VULQUANTAFS_TRACEMALLOC=1"] : []),
     ...uniquePorts.map((p) => `-p ${p}:${p}`),
+    ...(hostGateway ? ["--add-host=host.docker.internal:host-gateway"] : []),
     ...envVars.map((name) => `-e ${name}`),
     `-v "${hostPath}:${dataDir}"`,
     `${selectedImage}:latest`,
@@ -142,6 +147,9 @@ export function DockerRunPanel({
       : []),
     ...(uniquePorts.length > 0
       ? ["    ports:", ...uniquePorts.map((p) => `      - "${p}:${p}"`)]
+      : []),
+    ...(hostGateway
+      ? ["    extra_hosts:", '      - "host.docker.internal:host-gateway"']
       : []),
     "    environment:",
     '      MALLOC_ARENA_MAX: "2"',
