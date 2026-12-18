@@ -105,6 +105,9 @@ class OutageStore:
         # Counts every change per service; kept apart from the incident
         # history, which is trimmed, so a version never repeats.
         self._revisions: Dict[str, int] = {}
+        # Changes when the state starts afresh (new or quarantined file), so
+        # a form loaded before that never matches a later announcement.
+        self._epoch = uuid.uuid4().hex[:8]
         self._load()
 
     # -- persistence ---------------------------------------------------
@@ -146,6 +149,9 @@ class OutageStore:
             return
         self._current, self._incidents = current, incidents
         self._revisions = revisions
+        epoch = data.get("epoch")
+        if isinstance(epoch, str) and epoch:
+            self._epoch = epoch
 
     def _save(self) -> None:
         if not self._path:
@@ -160,6 +166,7 @@ class OutageStore:
                         "current": self._current,
                         "incidents": self._incidents,
                         "revisions": self._revisions,
+                        "epoch": self._epoch,
                     },
                     f,
                 )
@@ -293,7 +300,7 @@ class OutageStore:
         """Changes with every change of the service, resolutions included,
         and never repeats, so a stale form is always recognised."""
         revision = self._revisions.get(service, 0)
-        return f"r{revision}" if revision else ""
+        return f"{self._epoch}.{revision}" if revision else ""
 
     def _service_view(self, service: str) -> Dict[str, Any]:
         cur = self._current.get(service)

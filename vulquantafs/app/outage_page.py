@@ -110,12 +110,15 @@ function card(s){
   c.appendChild(lab("Incident message (optional)",msg));c.appendChild(msg);
   c.appendChild(lab("Estimated resolution (optional, local time)",eta));c.appendChild(eta);
   const row=el("p");const apply=el("button","Apply");const restore=el("button","Restore operational","secondary");
-  const send=async(status)=>{$("err").textContent="";try{
+  const send=async(status)=>{$("err").textContent="";
+  // What this card sends: after success these values are no longer drafts,
+  // but edits typed while the request ran (other values) still are.
+  const sent={[sel.id]:status,[msg.id]:msg.value,[eta.id]:eta.value};try{
     await api("/api/outage/"+s.service,{method:"PUT",body:JSON.stringify({status,if_version:s.version||"",
       message:status==="operational"?null:(msg.value||null),
       eta:status==="operational"||!eta.value?null:
         (s.eta&&eta.value===etaShown?s.eta:new Date(eta.value).toISOString())})});
-    await refresh()}catch(e){if(e.message!=="expired"){$("err").textContent=e.message;
+    await refresh(true,sent)}catch(e){if(e.message!=="expired"){$("err").textContent=e.message;
       // Show the current state (after a 409: someone else's change) while
       // keeping what was typed on every card; nothing is sent again.
       refresh(true).catch(()=>{})}}};
@@ -123,7 +126,7 @@ function card(s){
   row.appendChild(apply);row.appendChild(restore);c.appendChild(row);return c;
 }
 let refreshSeq=0;
-async function refresh(keepDrafts){
+async function refresh(keepDrafts,sent){
   // Only the newest refresh may draw: an older, slower one must not undo it.
   const seq=++refreshSeq;
   const st=await (await fetch("/api/outage",{cache:"no-store"})).json();
@@ -134,7 +137,7 @@ async function refresh(keepDrafts){
   // particular) shows the server's current value, not a stale copy.
   const drafts={};
   if(keepDrafts)document.querySelectorAll("#services select,#services textarea,#services input")
-    .forEach(e=>{if(e.value!==e.dataset.initial)drafts[e.id]=e.value});
+    .forEach(e=>{if(e.value!==e.dataset.initial&&!(sent&&sent[e.id]===e.value))drafts[e.id]=e.value});
   const box=$("services");box.replaceChildren(...st.services.map(card));
   Object.entries(drafts).forEach(([id,v])=>{const e=document.getElementById(id);if(e)e.value=v});
   const body=$("history");

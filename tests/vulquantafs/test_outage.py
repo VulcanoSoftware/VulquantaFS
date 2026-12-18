@@ -511,3 +511,21 @@ def test_an_incident_without_resolved_at_quarantines_the_state(tmp_path):
     path.write_text(json.dumps({"current": {}, "incidents": [incident]}))
     OutageStore(str(path))
     assert os.path.exists(str(path) + ".corrupt")
+
+
+def test_a_quarantined_state_does_not_reuse_old_versions(tmp_path):
+    import pytest
+
+    from vulquantafs.outage import OutageConflict, OutageStore
+
+    path = tmp_path / "o.json"
+    store = OutageStore(str(path))
+    store.set_status("telegram", "degraded", "a")
+    old = [s for s in store.public()["services"] if s["service"] == "telegram"][0][
+        "version"
+    ]
+    path.write_text("{ not json")
+    fresh = OutageStore(str(path))  # quarantines and starts empty
+    fresh.set_status("telegram", "degraded", "b")
+    with pytest.raises(OutageConflict):
+        fresh.set_status("telegram", "operational", "a", if_version=old)

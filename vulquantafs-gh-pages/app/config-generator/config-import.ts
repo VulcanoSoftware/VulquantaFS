@@ -473,7 +473,8 @@ const readUsers = (raw: unknown, notes: Notes): UserConfig[] => {
       username,
       password: asString(data.password),
       readonly: asBoolean(data.readonly, false),
-      admin: asBoolean(data.admin, false),
+      // The server refuses admin with readonly; never carry it hidden.
+      admin: asBoolean(data.admin, false) && !asBoolean(data.readonly, false),
     };
   });
   return users.length > 0
