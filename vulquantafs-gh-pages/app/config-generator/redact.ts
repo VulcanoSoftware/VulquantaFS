@@ -16,6 +16,7 @@ const SECRET_YAML_KEYS = [
   "password",
   "secret",
   "tokens",
+  "username",
 ];
 
 export const redactSecrets = (node: unknown): unknown => {

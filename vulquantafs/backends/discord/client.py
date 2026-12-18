@@ -28,6 +28,7 @@ import aiohttp
 import discord
 from discord.utils import snowflake_time
 
+from vulquantafs import netproxy
 from vulquantafs.errors import MessageNotFound, TechnicalError
 from vulquantafs.reqres import Document, MessageResp
 
@@ -82,7 +83,9 @@ def is_transient(ex: Exception) -> bool:
             return True
         if 400 <= status < 500:
             return False
-    return isinstance(ex, (asyncio.TimeoutError, ConnectionError, IOError))
+    return isinstance(
+        ex, (asyncio.TimeoutError, ConnectionError, IOError, *netproxy.client_errors())
+    )
 
 
 def _release(buffer: io.BytesIO) -> None:
@@ -109,7 +112,9 @@ class DiscordBotAPI:
 
     async def _session(self) -> aiohttp.ClientSession:
         if self._http is None or self._http.closed:
-            self._http = aiohttp.ClientSession()
+            self._http = aiohttp.ClientSession(
+                **netproxy.aiohttp_session_kwargs("discord")
+            )
         return self._http
 
     async def _channel(self, channel_id: int) -> Any:
@@ -391,7 +396,9 @@ def _new_bot() -> discord.Client:
     intents.message_content = True
     intents.guilds = True
 
-    bot = discord.Client(intents=intents)
+    # REST, the gateway and (below) CDN downloads share the service proxy;
+    # without one this is the plain, unchanged client.
+    bot = discord.Client(intents=intents, **netproxy.connector_kwargs("discord"))
 
     @bot.event
     async def on_ready():

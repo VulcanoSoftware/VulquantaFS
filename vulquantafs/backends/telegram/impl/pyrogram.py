@@ -9,6 +9,7 @@ from pyrogram import types as t
 from pyrogram.raw import functions as rf
 from pyrogram.raw import types as rt
 
+from vulquantafs import netproxy
 from vulquantafs.backends.telegram.interface import ITDLibClient
 from vulquantafs.config import Config
 from vulquantafs.errors import TechnicalError, UnDownloadableMessage
@@ -59,6 +60,9 @@ def assert_update[T](updates: rt.Updates, type_: type[T]) -> T:
 
 
 class PyrogramAPI(ITDLibClient):
+    async def close(self) -> None:
+        await self._client.stop()
+
     def __init__(self, client: Client):
         super().__init__()
         self._client = client
@@ -432,6 +436,12 @@ class Session:
             f.write(session_string)
 
 
+def _proxy() -> dict | None:
+    """The Telegram proxy in Pyrogram's format, or ``None`` for direct."""
+    spec = netproxy.proxy_for("telegram")
+    return netproxy.pyrogram_proxy(spec) if spec else None
+
+
 async def login_as_account(config: Config) -> Client:
     if not config.telegram.account:
         raise TechnicalError("Account configuration is missing")
@@ -442,12 +452,20 @@ async def login_as_account(config: Config) -> Client:
     session = Session(config.telegram.account.session_file)
     if sess := session.get():
         client = Client(
-            name="account", session_string=sess, api_id=api_id, api_hash=api_hash
+            proxy=_proxy(),
+            name="account",
+            session_string=sess,
+            api_id=api_id,
+            api_hash=api_hash,
         )
         await client.start()
     else:
         client = Client(
-            name="account", api_id=api_id, api_hash=api_hash, in_memory=True
+            proxy=_proxy(),
+            name="account",
+            api_id=api_id,
+            api_hash=api_hash,
+            in_memory=True,
         )
         await client.start()
         session.save(await client.export_session_string())
@@ -475,11 +493,16 @@ async def login_as_bots(config: Config) -> List[Client]:
 
         if sess := session.get():
             client = Client(
-                name=bot_id, session_string=sess, api_id=api_id, api_hash=api_hash
+                proxy=_proxy(),
+                name=bot_id,
+                session_string=sess,
+                api_id=api_id,
+                api_hash=api_hash,
             )
             await client.start()
         else:
             client = Client(
+                proxy=_proxy(),
                 name="vulquantafs",
                 bot_token=token,
                 api_id=api_id,

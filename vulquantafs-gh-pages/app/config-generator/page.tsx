@@ -23,7 +23,7 @@ import yaml from "js-yaml";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { vscDarkPlus } from "react-syntax-highlighter/dist/esm/styles/prism";
-import { DOCKERHUB_IMAGE, GHCR_IMAGE, PAGES_URL } from "../lib/coordinates";
+import { DOCKERHUB_IMAGE, GHCR_IMAGE } from "../lib/coordinates";
 import { ColumnResizeHandle } from "../appearance/ColumnResizeHandle";
 import { CustomizePanel } from "../appearance/CustomizePanel";
 import { DEFAULT_SETTINGS, useAppearance } from "../appearance/AppearanceProvider";
@@ -38,6 +38,7 @@ import { FieldRow } from "./components/FieldRow";
 import { FilesystemField } from "./components/FilesystemField";
 import { FormSection } from "./components/FormSection";
 import { LoadConfigButton } from "./components/LoadConfigButton";
+import { NetworkField } from "./components/NetworkField";
 import { StoreField } from "./components/StoreField";
 import { UserField } from "./components/UserField";
 import { importConfig } from "./config-import";
@@ -50,6 +51,9 @@ import {
   FilesystemConfig,
   LISTING_DEFAULTS,
   ListingConfig,
+  MemoryLimitConfig,
+  NetworkConfig,
+  ProxyService,
   SftpConfig,
   StoreConfig,
   SyncMode,
@@ -78,6 +82,8 @@ type ConfigUpdatePaths = {
   stores: StoreConfig[];
   filesystems: FilesystemConfig[];
   "vulquantafs.users": UserConfig[];
+  "vulquantafs.memory": MemoryLimitConfig;
+  network: NetworkConfig;
   "vulquantafs.jwt.secret": string;
   "vulquantafs.jwt.algorithm": string;
   "vulquantafs.jwt.life": number;
@@ -267,6 +273,10 @@ export default function ConfigGenerator() {
         newConfig.vulquantafs.cache = value as CacheConfig;
       } else if (path === "vulquantafs.listing") {
         newConfig.vulquantafs.listing = value as ListingConfig;
+      } else if (path === "vulquantafs.memory") {
+        newConfig.vulquantafs.memory = value as MemoryLimitConfig;
+      } else if (path === "network") {
+        newConfig.network = value as NetworkConfig;
       }
 
       setConfig(newConfig);
@@ -760,7 +770,25 @@ export default function ConfigGenerator() {
       })
     );
 
+    const proxies = (Object.keys(config.network) as ProxyService[]).reduce(
+      (acc, service) => {
+        const entry = config.network[service];
+        if (!entry.enabled || entry.host.trim() === "") return acc;
+        acc[service] = {
+          protocol: entry.protocol,
+          host: entry.host.trim(),
+          port: entry.port,
+          ...(entry.username !== "" ? { username: entry.username } : {}),
+          ...(entry.password !== "" ? { password: entry.password } : {}),
+          kill_switch: entry.kill_switch,
+        };
+        return acc;
+      },
+      {} as Record<string, Record<string, unknown>>
+    );
+
     const configForYaml = {
+      ...(Object.keys(proxies).length ? { network: { proxies } } : {}),
       backends: {
         ...(config.telegram.enabled && telegramUsed
           ? {
@@ -809,10 +837,13 @@ export default function ConfigGenerator() {
             acc[user.username] = {
               password: user.password,
               ...(user.readonly ? { readonly: true } : {}),
+              ...(user.admin && !user.readonly ? { admin: true } : {}),
             };
           }
           return acc;
-        }, {} as { [key: string]: { password: string; readonly?: boolean } }),
+        }, {} as {
+          [key: string]: { password: string; readonly?: boolean; admin?: boolean };
+        }),
         jwt: config.vulquantafs.jwt,
         server: config.vulquantafs.server,
         ...(() => {
@@ -870,6 +901,12 @@ export default function ConfigGenerator() {
             }
           );
           return Object.keys(block).length ? { listing: block } : {};
+        })(),
+        ...(() => {
+          // A soft RAM budget; no block when it is off.
+          const memory = config.vulquantafs.memory;
+          if (!memory.enabled) return {};
+          return { memory: { max_mb: memory.max_mb } };
         })(),
         encryption: (() => {
           const enc = config.vulquantafs.encryption;
@@ -941,7 +978,7 @@ export default function ConfigGenerator() {
   const addUser = () => {
     const newUsers = [
       ...config.vulquantafs.users,
-      { username: "", password: "", readonly: false },
+      { username: "", password: "", readonly: false, admin: false },
     ];
     updateConfig("vulquantafs.users", newUsers);
   };
@@ -1390,6 +1427,7 @@ export default function ConfigGenerator() {
                     username={user.username}
                     password={user.password}
                     readonly={user.readonly}
+                    admin={user.admin}
                     onUsernameChange={(username) =>
                       updateUser(index, "username", username)
                     }
@@ -1399,6 +1437,9 @@ export default function ConfigGenerator() {
                     onReadonlyChange={(readonly) =>
                       updateUser(index, "readonly", readonly)
                     }
+                    onAdminChange={(admin) => {
+                      updateUser(index, "admin", admin);
+                    }}
                     onDelete={index > 0 ? () => removeUser(index) : undefined}
                     canDelete={index > 0}
                   />
@@ -1468,12 +1509,8 @@ export default function ConfigGenerator() {
                 VulquantaFS server will be at{" "}
                 <code>
                   http://{config.vulquantafs.server.host}:{config.vulquantafs.server.port}
-                </code>{" "}
-                {"("}Used in the{" "}
-                <a href={`${PAGES_URL}/telegram-mini-app/`}>
-                  <u>Telegram Mini App</u>
-                </a>
-                {")"}.
+                </code>
+                {"."}
               </Typography>
             </FormSection>
 
@@ -1835,6 +1872,83 @@ export default function ConfigGenerator() {
                   width={260}
                 />
               </FieldRow>
+            </FormSection>
+
+            <FormSection title="Proxies (Optional)">
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                Route the traffic of each service through its own proxy.
+                Telegram and Discord accept socks4, socks5, socks5h and http;
+                GitHub and GitLab also accept https. With socks5 the DNS
+                lookup happens on this machine; use socks5h to resolve on the
+                proxy. Credentials are never written to the log.
+              </Typography>
+              {(
+                [
+                  ["telegram", "Telegram"],
+                  ["discord", "Discord"],
+                  ["github", "GitHub"],
+                  ["gitlab", "GitLab"],
+                ] as [ProxyService, string][]
+              ).map(([service, label]) => (
+                <NetworkField
+                  key={service}
+                  service={service}
+                  label={label}
+                  value={config.network[service]}
+                  onChange={(entry) =>
+                    updateConfig("network", {
+                      ...config.network,
+                      [service]: entry,
+                    })
+                  }
+                />
+              ))}
+            </FormSection>
+
+            <FormSection title="Memory Limit (Optional)">
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                A soft budget: when the process uses more than this, new
+                uploads wait until memory drops. VulquantaFS is never killed
+                by it. A hard limit is set outside, with Docker{" "}
+                <code>--memory</code> or systemd <code>MemoryMax</code>, and
+                should be higher than this value.
+              </Typography>
+              <FormControlLabel
+                label="Limit memory use"
+                control={
+                  <Checkbox
+                    checked={config.vulquantafs.memory.enabled}
+                    onChange={(e) =>
+                      updateConfig("vulquantafs.memory", {
+                        ...config.vulquantafs.memory,
+                        enabled: e.target.checked,
+                      })
+                    }
+                  />
+                }
+              />
+              {config.vulquantafs.memory.enabled && (
+                <FieldRow>
+                  <ConfigTextField
+                    label="Budget (MB)"
+                    type="number"
+                    value={config.vulquantafs.memory.max_mb}
+                    onChange={(e) =>
+                      updateConfig("vulquantafs.memory", {
+                        ...config.vulquantafs.memory,
+                        max_mb: parseInt(e.target.value) || 0,
+                      })
+                    }
+                    error={config.vulquantafs.memory.max_mb < 64}
+                    helperText={
+                      config.vulquantafs.memory.max_mb < 64
+                        ? "At least 64"
+                        : undefined
+                    }
+                    width={200}
+                  />
+                </FieldRow>
+              )}
             </FormSection>
 
             <FormSection title="Transfer Performance (Optional)">

@@ -1,0 +1,48 @@
+---
+sidebar_position: 9
+title: Resource limits and shutdown
+description: The soft RAM budget, graceful shutdown on Ctrl+C, and the startup report.
+---
+
+# Resource limits and shutdown
+
+## Soft RAM budget
+
+```yaml
+vulquantafs:
+  memory:
+    max_mb: 1024
+    defer_timeout_s: 30
+```
+
+This is a **soft budget**, not a hard limit. While the process uses less than `max_mb`, everything runs as usual. At or above it, *new* uploads (WebDAV and SFTP) wait until usage falls below 90% of `max_mb`; transfers already running continue, and downloads are not delayed. After `defer_timeout_s` a waiting upload proceeds anyway, so a budget that is too small slows VulquantaFS down but never makes it hang or kills it. `GET /api/memory` shows `max_mb`, `resident_mb`, `over_budget`, `deferred_operations`, `defer_timeouts` and `waiting_now`.
+
+What the budget cannot do: stop memory that is already in use, or bound the memory of a single very large operation. Use an operating-system limit as the hard ceiling, set higher than `max_mb`:
+
+- Docker: `docker run --memory 2g ...` or `mem_limit: 2g` in Compose.
+- systemd: `MemoryMax=2G` in the unit.
+
+## Graceful shutdown
+
+One `Ctrl+C` (SIGINT) or `SIGTERM` starts an orderly shutdown with a message per step:
+
+1. Wait for running transfers to finish.
+2. Flush pending operations.
+3. Close the backend connections.
+4. Clean up resources.
+
+The whole sequence is bounded by `vulquantafs.shutdown_timeout_s` (default `20`). A second signal forces an immediate exit with status 130.
+
+Under Docker, make the stop grace period longer than `shutdown_timeout_s`, or Docker will send SIGKILL first:
+
+```yaml
+services:
+  vulquantafs:
+    stop_grace_period: 30s
+```
+
+systemd needs `TimeoutStopSec=30` in the unit for the same reason.
+
+## Startup report
+
+At start, a report in the style of fastfetch shows the version, commit, build, Python and platform, the data directory, the listening addresses, the enabled backends, stores and file systems, the proxy overview, the memory budget, and the effective configuration. Secrets (tokens, passwords, hashes, proxy credentials) are redacted centrally by key name, and known secret values are also scrubbed from text. Values that are not available, such as the commit in a build without git, show as `unknown`.

@@ -16,7 +16,35 @@ the fact on the commits that shipped them.
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking:** The Telegram Mini App (`/telegram-mini-app` on the web
+  frontend, its login flow and the Manager API endpoints that served it) is
+  removed. Telegram as a storage backend is unaffected. No configuration change
+  is needed; clients that used the Mini App should use WebDAV, SFTP or the web
+  frontend instead.
+
 ### Added
+
+- Per-service outgoing proxies (`network.proxies`) for Telegram, Discord, GitHub
+  and GitLab: socks4, socks5, socks5h, http and https (the latter not for
+  Telegram and Discord), with authentication and a per-service kill switch
+  that refuses startup when the proxy is unreachable. Credentials are never
+  logged. See the Proxies guide.
+- A soft RAM budget (`vulquantafs.memory.max_mb`) that defers new uploads instead
+  of killing the process, `GET /api/memory`, and documentation of the
+  difference with Docker and systemd hard limits.
+- Graceful shutdown on a single Ctrl+C or SIGTERM, with a message per step, a
+  time bound (`vulquantafs.shutdown_timeout_s`) and a forced exit on a second
+  signal.
+- A startup report with the effective configuration, centrally redacted.
+- The `/outage` administrator page and API for simulated service statuses with
+  history (users need `admin: true`, which requires `readonly: false`), and a
+  public status viewer on the web frontend.
+- Pages previews for pull requests from `preview/*` branches, with an upserted
+  PR comment and cleanup on close.
+- The config generator writes and reads proxies, the memory budget and the
+  administrator flag.
 
 - A memory dump now lists the largest buffers with what holds each one (and,
   while tracing, where it was allocated), so retained upload buffers can be

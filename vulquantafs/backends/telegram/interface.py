@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from abc import ABCMeta, abstractmethod
 from dataclasses import dataclass
 from itertools import cycle
@@ -65,6 +66,10 @@ class TransportCancelledError(ConnectionError):
 
 
 class ITDLibClient(metaclass=ABCMeta):
+    async def close(self) -> None:
+        """Disconnect from Telegram (a no-op for clients with nothing to close)."""
+        return
+
     def __init__(self):
         self._me: Optional[GetMeResp] = None
 
@@ -180,6 +185,18 @@ class TDLibApi:
     @property
     def bot(self) -> ITDLibClient:
         return self.bots[0]
+
+    async def close(self) -> None:
+        """Disconnect every logged-in client; one failing never stops the rest."""
+        clients = [*self.bots, *([self.account] if self.account else [])]
+        results = await asyncio.gather(
+            *(c.close() for c in clients), return_exceptions=True
+        )
+        for result in results:
+            if isinstance(result, BaseException):
+                logging.getLogger(__name__).warning(
+                    "Closing a Telegram client failed: %s", type(result).__name__
+                )
 
     @property
     def next_bot(self) -> ITDLibClient:

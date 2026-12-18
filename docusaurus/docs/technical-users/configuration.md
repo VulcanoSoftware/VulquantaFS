@@ -185,8 +185,9 @@ Main application parameters:
 - **`users`** and **`server`** are required keys (like `jwt`); `users` may be an empty mapping.
 - **`users`**: User accounts for WebDAV and SFTP authentication.
   - `readonly: true`: Users can list and download, but upload/delete operations return permission denied.
+  - `admin: true`: The user may use the [`/outage` admin page](./outage.md). It requires `readonly: false`; a config that combines both is rejected at startup. Default `false`.
   - When `users` is empty, every login is served as a read-only `anonymous` user. SFTP needs no credentials then; HTTP/WebDAV still requires an `Authorization` header, but accepts any credentials in it.
-- **`jwt`** *(required)*: Bearer-token settings used by the Manager API, the Telegram Mini App and WebDAV clients that log in via `POST /login` (see [Management API](./management-api.md)). This section has no default; the config loader refuses to start without it.
+- **`jwt`** *(required)*: Bearer-token settings used by the Manager API and WebDAV clients that log in via `POST /login` (see [Management API](./management-api.md)). This section has no default; the config loader refuses to start without it.
   - `secret` *(string)*: Secret used to sign the tokens. Use a long random string.
   - `algorithm` *(string)*: JWT signing algorithm (e.g. `HS256`).
   - `life` *(int)*: Token lifetime in seconds (`604800` = 7 days in `demo-config.yaml`).
@@ -198,6 +199,10 @@ Main application parameters:
   - `upload_buffer_dir` *(optional)*: Spill directory for the upload buffer (the system temp directory when empty).
   - `max_ahead_gap_mb` *(int, default `1024`)*: How far ahead of the streamed position a single write may jump before the upload fails. Within that bound writes may arrive in any order; a gap no write ever fills is zero-filled when the client closes the file.
   - `fast_readdir_min_files` *(int, default `256`)*: In directories with at least this many files, SFTP lists names and types without fetching each file's missing size and timestamps from storage. Known values are still sent; `STAT`/`LSTAT` can fetch the exact values. Set to `0` for clients that require exact attributes in every listing.
+- **`memory`** *(optional)*: A soft RAM budget, see [Resource limits and shutdown](./resources-and-shutdown.md).
+  - `max_mb` *(int, at least `64`)*: When the process uses `max_mb` or more, new uploads wait until it falls below 90% of it. Without the key there is no budget.
+  - `defer_timeout_s` *(number, default `30`)*: How long an upload waits before it proceeds anyway. The process is never killed by this budget.
+- **`shutdown_timeout_s`** *(number, default `20`)*: Total time the graceful shutdown may take, see [Resource limits and shutdown](./resources-and-shutdown.md).
 - **`encryption`**: Client-side AES-256-GCM settings (see [Security & At-Rest Encryption](./encryption.md)).
 - **`cache`** (off unless `enabled: true`): Local disk cache configuration (see [Local Cache & Performance Tuning](./cache-and-performance.md)).
 - **`listing`**: Folder listing behaviour (see [Local Cache & Performance Tuning](./cache-and-performance.md)).
@@ -211,6 +216,19 @@ Main application parameters:
   - `connection_pool_size` *(int, default `1`)*: MTProto connections each bot opens.
   - `chunk_cache_mb` *(int, default `0` = off)*, `chunk_cache_readahead` *(int, default `2`)*, `chunk_cache_block_kb` *(int, default `1024`)*: In-memory cache for downloaded bytes.
   - `tee_buffer_mb` *(int, default `64`)*: MiB buffered per store during `sync: tee` writes. Uploads whose size is not known in advance use at most 1 MiB per branch, so less of the transfer is still queued after the last client write.
+
+---
+
+### 5. `network` Section (optional)
+
+Per-service outgoing proxies. Without this block nothing changes. See [Proxies](./proxies.md).
+
+```yaml
+network:
+  proxies:
+    telegram: {protocol: socks5h, host: 127.0.0.1, port: 9050, kill_switch: true}
+    github:   {url: "https://user:pass@proxy.lan:8443"}
+```
 
 ---
 

@@ -1,0 +1,226 @@
+"""Simulated service statuses and their incident history.
+
+Administrators can *simulate* an outage or maintenance window for a service
+(Telegram, Discord, GitHub, GitLab) so the status information VulquantaFS
+publishes can be tested end to end.  This module is a plain state store: it
+imports nothing from the backends and holds no client, so no simulated state
+can ever touch a real connection.  Every public status carries
+``"simulated": true`` to keep it apart from any real availability detection.
+
+State and history live in a JSON file (atomically replaced) so they survive a
+restart.  Adding a service is one entry in :data:`SERVICES`.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import tempfile
+import threading
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
+
+SERVICES = ("telegram", "discord", "github", "gitlab")
+OPERATIONAL = "operational"
+STATUSES = (OPERATIONAL, "degraded", "partial_outage", "major_outage", "maintenance")
+MAX_MESSAGE_CHARS = 500
+MAX_HISTORY = 500
+
+
+class OutageError(ValueError):
+    """An invalid service, status, message or ETA."""
+
+
+def _utc(ts: float) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds")
+
+
+def _clean_message(message: Optional[str]) -> Optional[str]:
+    if message is None:
+        return None
+    if not isinstance(message, str):
+        raise OutageError("message must be text")
+    message = "".join(c for c in message if c == "\n" or c.isprintable()).strip()
+    if len(message) > MAX_MESSAGE_CHARS:
+        raise OutageError(f"message is longer than {MAX_MESSAGE_CHARS} characters")
+    return message or None
+
+
+def _clean_eta(eta: Optional[str]) -> Optional[str]:
+    if eta is None or eta == "":
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(eta).replace("Z", "+00:00"))
+    except ValueError:
+        raise OutageError("eta must be an ISO 8601 date and time") from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+class OutageStore:
+    def __init__(
+        self,
+        path: Optional[str] = None,
+        services: tuple[str, ...] = SERVICES,
+        clock: Callable[[], float] = lambda: datetime.now(timezone.utc).timestamp(),
+    ) -> None:
+        self._path = path
+        self._services = services
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._current: Dict[str, Dict[str, Any]] = {}
+        self._incidents: List[Dict[str, Any]] = []
+        self._load()
+
+    # -- persistence ---------------------------------------------------
+
+    def _load(self) -> None:
+        if not self._path or not os.path.exists(self._path):
+            return
+        try:
+            with open(self._path, encoding="utf-8") as f:
+                data = json.load(f)
+            current = {
+                s: v
+                for s, v in dict(data.get("current", {})).items()
+                if s in self._services and v.get("status") in STATUSES
+            }
+            incidents = [i for i in data.get("incidents", []) if isinstance(i, dict)]
+        except (OSError, ValueError, AttributeError, TypeError) as ex:
+            # An unreadable file must not keep the server from starting; the
+            # damaged copy is kept for inspection.
+            logger.warning(
+                "Outage state %s is unreadable (%s); starting empty", self._path, ex
+            )
+            try:
+                os.replace(self._path, self._path + ".corrupt")
+            except OSError:
+                pass
+            return
+        self._current, self._incidents = current, incidents
+
+    def _save(self) -> None:
+        if not self._path:
+            return
+        directory = os.path.dirname(self._path) or "."
+        os.makedirs(directory, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=directory, prefix=".outage-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump({"current": self._current, "incidents": self._incidents}, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self._path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    # -- changes ------------------------------------------------------------
+
+    def set_status(
+        self,
+        service: str,
+        status: str,
+        actor: str,
+        message: Optional[str] = None,
+        eta: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        if service not in self._services:
+            raise OutageError(f"unknown service {service!r}")
+        if status not in STATUSES:
+            raise OutageError(
+                f"unknown status {status!r}; use one of {', '.join(STATUSES)}"
+            )
+        message, eta = _clean_message(message), _clean_eta(eta)
+        now = _utc(self._clock())
+        with self._lock:
+            previous = self._current.get(service)
+            was_active = previous is not None and previous["status"] != OPERATIONAL
+            incident = self._open_incident(service)
+            if status == OPERATIONAL:
+                self._current.pop(service, None)
+                if incident is not None:
+                    incident["resolved_at"], incident["resolved_by"] = now, actor
+                    incident["updates"].append(
+                        {"at": now, "by": actor, "status": status, "message": message}
+                    )
+            else:
+                if not was_active or incident is None:
+                    incident = {
+                        "id": uuid.uuid4().hex[:12],
+                        "service": service,
+                        "started_at": now,
+                        "started_by": actor,
+                        "resolved_at": None,
+                        "resolved_by": None,
+                        "updates": [],
+                    }
+                    self._incidents.append(incident)
+                    del self._incidents[:-MAX_HISTORY]
+                incident["updates"].append(
+                    {
+                        "at": now,
+                        "by": actor,
+                        "status": status,
+                        "message": message,
+                        "eta": eta,
+                    }
+                )
+                self._current[service] = {
+                    "status": status,
+                    "message": message,
+                    "eta": eta,
+                    "since": incident["started_at"],
+                    "updated_at": now,
+                    "incident": incident["id"],
+                }
+            self._save()
+            logger.info(
+                "Simulated status of %s set to %s by %s", service, status, actor
+            )
+            return self._service_view(service)
+
+    def _open_incident(self, service: str) -> Optional[Dict[str, Any]]:
+        for incident in reversed(self._incidents):
+            if incident["service"] == service and incident["resolved_at"] is None:
+                return incident
+        return None
+
+    # -- views ----------------------------------------------------------------
+
+    def _service_view(self, service: str) -> Dict[str, Any]:
+        cur = self._current.get(service)
+        if cur is None:
+            return {
+                "service": service,
+                "status": OPERATIONAL,
+                "message": None,
+                "eta": None,
+                "since": None,
+            }
+        return {
+            "service": service,
+            **{k: cur[k] for k in ("status", "message", "eta", "since", "updated_at")},
+        }
+
+    def public(self) -> Dict[str, Any]:
+        """What visitors see: no actors, no ids, nothing administrative."""
+        with self._lock:
+            services = [self._service_view(s) for s in self._services]
+        return {
+            "simulated": True,
+            "services": services,
+            "active_incidents": [s for s in services if s["status"] != OPERATIONAL],
+        }
+
+    def history(self, limit: int = 100) -> List[Dict[str, Any]]:
+        with self._lock:
+            return json.loads(json.dumps(self._incidents[-limit:][::-1]))

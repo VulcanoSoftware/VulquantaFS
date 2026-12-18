@@ -25,6 +25,12 @@ import {
   LISTING_DEFAULTS,
   METADATA_PUSH_DEFAULTS,
   ListingConfig,
+  MemoryLimitConfig,
+  NetworkConfig,
+  PROXY_PROTOCOLS,
+  PROXY_SERVICES,
+  ProxyEntry,
+  newProxyEntry,
   MetadataEntry,
   MetadataLayout,
   MetadataPushConfig,
@@ -430,16 +436,17 @@ const readLegacyStoresAndFilesystems = (
 const readUsers = (raw: unknown, notes: Notes): UserConfig[] => {
   const users = Object.entries(asMapping(raw)).map(([username, value]) => {
     const data = asMapping(value);
-    notes.unknownKeys(`vulquantafs.users.${username}`, data, ["password", "readonly"]);
+    notes.unknownKeys(`vulquantafs.users.${username}`, data, ["password", "readonly", "admin"]);
     return {
       username,
       password: asString(data.password),
       readonly: asBoolean(data.readonly, false),
+      admin: asBoolean(data.admin, false),
     };
   });
   return users.length > 0
     ? users
-    : [{ username: "", password: "", readonly: false }];
+    : [{ username: "", password: "", readonly: false, admin: false }];
 };
 
 const readTransfer = (
@@ -457,6 +464,74 @@ const readTransfer = (
     transfer[key] = asNumber(raw[key], fallback[key]);
   });
   return transfer;
+};
+
+const readMemory = (raw: unknown, notes: Notes): MemoryLimitConfig => {
+  const data = asMapping(raw);
+  notes.unknownKeys("vulquantafs.memory", data, ["max_mb", "defer_timeout_s"]);
+  if (data.max_mb === undefined) return { enabled: false, max_mb: 1024 };
+  if (data.defer_timeout_s !== undefined) {
+    notes.add("vulquantafs.memory.defer_timeout_s is not part of this form and was left out");
+  }
+  return { enabled: true, max_mb: asNumber(data.max_mb, 1024) };
+};
+
+const readNetwork = (raw: unknown, notes: Notes): NetworkConfig => {
+  const network = asMapping(raw);
+  notes.unknownKeys("network", network, ["enabled", "proxies"]);
+  const result = Object.fromEntries(
+    PROXY_SERVICES.map((s) => [s, newProxyEntry()])
+  ) as NetworkConfig;
+  if (!asBoolean(network.enabled, true)) {
+    if (Object.keys(asMapping(network.proxies)).length > 0) {
+      notes.add("network.enabled is off in this file; the proxies were left out");
+    }
+    return result;
+  }
+  const proxies = asMapping(network.proxies);
+  notes.unknownKeys("network.proxies", proxies, [...PROXY_SERVICES]);
+  PROXY_SERVICES.forEach((service) => {
+    if (!isMapping(proxies[service])) return;
+    const data = asMapping(proxies[service]);
+    const path = `network.proxies.${service}`;
+    notes.unknownKeys(path, data, [
+      "url", "protocol", "host", "port", "username", "password", "kill_switch", "enabled",
+    ]);
+    const entry: ProxyEntry = { ...newProxyEntry() };
+    let protocol = asString(data.protocol).trim().toLowerCase();
+    let host = asString(data.host).trim();
+    let port = asNumber(data.port, 1080);
+    let username = asString(data.username);
+    let password = asString(data.password);
+    const url = asString(data.url).trim();
+    if (url !== "") {
+      try {
+        const parsed = new URL(url);
+        protocol = parsed.protocol.replace(":", "").toLowerCase();
+        host = parsed.hostname;
+        port = parsed.port !== "" ? Number(parsed.port) : port;
+        username = decodeURIComponent(parsed.username);
+        password = decodeURIComponent(parsed.password);
+      } catch {
+        notes.add(`${path}.url could not be read and the proxy was left out`);
+        return;
+      }
+    }
+    const allowed = PROXY_PROTOCOLS[service] as readonly string[];
+    if (!allowed.includes(protocol)) {
+      notes.add(`${path}: protocol '${protocol}' is not usable here and the proxy was left out`);
+      return;
+    }
+    entry.protocol = protocol as ProxyEntry["protocol"];
+    entry.host = host;
+    entry.port = port;
+    entry.username = username;
+    entry.password = password;
+    entry.kill_switch = asBoolean(data.kill_switch, false);
+    entry.enabled = asBoolean(data.enabled, true);
+    result[service] = entry;
+  });
+  return result;
 };
 
 const readListing = (raw: unknown, notes: Notes): ListingConfig => {
@@ -593,6 +668,7 @@ export const importConfig = (text: string): ImportedConfig => {
     "tgdcfs",
     "tgfs",
     "telegram",
+    "network",
   ]);
 
   // Backend credentials: ``backends.telegram``, or top-level ``telegram``
@@ -674,6 +750,7 @@ export const importConfig = (text: string): ImportedConfig => {
     "encryption",
     "cache",
     "listing",
+    "memory",
     ...(legacyLayout ? ["metadata"] : []),
   ]);
   config.vulquantafs.users = readUsers(app.users, notes);
@@ -724,6 +801,8 @@ export const importConfig = (text: string): ImportedConfig => {
   );
   config.vulquantafs.cache = readCache(app.cache, notes);
   config.vulquantafs.listing = readListing(app.listing, notes);
+  config.vulquantafs.memory = readMemory(app.memory, notes);
+  config.network = readNetwork(doc.network, notes);
   config.vulquantafs.encryption = readEncryption(
     app.encryption,
     config.vulquantafs.encryption,

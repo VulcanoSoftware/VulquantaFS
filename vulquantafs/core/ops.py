@@ -9,11 +9,10 @@ from vulquantafs.reqres import (
     FileMessageFromBuffer,
     FileMessageFromPath,
     FileMessageFromStream,
-    FileMessageImported,
-    MessageRespWithDocument,
     UploadableFileMessage,
 )
 from vulquantafs.tasks import create_upload_task
+from vulquantafs.utils import memlimit
 
 from .client import Client
 from .model import TGFSDirectory, TGFSFileDesc, TGFSFileRef
@@ -213,6 +212,8 @@ class Ops:
         file_msg: UploadableFileMessage,
         journal_file_ref: bool = False,
     ) -> TGFSFileDesc:
+        # A new upload is the memory-hungry step a configured budget defers.
+        await memlimit.admit(f"upload of {dirname}/{file_msg.name}")
         size = file_msg.get_size()
         task_tracker = await create_upload_task(
             f"/{self._client.name}{dirname}/{file_msg.name}",
@@ -286,22 +287,6 @@ class Ops:
                 size=size,
             ),
             journal_file_ref=journal_file_ref,
-        )
-
-    async def import_from_existing_file_message(
-        self, message: MessageRespWithDocument, remote: str
-    ) -> TGFSFileDesc:
-        self._validate_path(remote)
-        dirname, basename = os.path.dirname(remote), os.path.basename(remote)
-        d = self.cd(dirname)
-
-        return await self._client.file_api.upload(
-            d,
-            FileMessageImported.new(
-                name=basename,
-                size=message.document.size,
-                message_id=message.message_id,
-            ),
         )
 
     async def download(

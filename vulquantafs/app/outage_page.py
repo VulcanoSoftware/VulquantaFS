@@ -1,0 +1,131 @@
+"""The ``/outage`` administration page (one self-contained HTML document).
+
+The page holds no secrets and no data: the shell is public, everything it
+shows comes from the API after an administrator has logged in, and the API
+enforces the permissions.  Hiding controls here is only convenience.  All
+dynamic text is inserted with ``textContent`` and the response carries a
+nonce-based Content-Security-Policy, so an incident message can never run
+as script.  The bearer token lives in a JavaScript variable only (a reload
+logs out) and is never put into storage, a cookie or the URL.
+"""
+
+PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VulquantaFS outage simulation</title>
+<style nonce="__NONCE__">
+:root{color-scheme:dark light;font-family:system-ui,sans-serif}
+body{margin:0;background:#0f172a;color:#e2e8f0}
+main{max-width:56rem;margin:0 auto;padding:1.5rem}
+h1{font-size:1.4rem}h2{font-size:1.1rem;margin:0 0 .5rem}
+.card{background:#1e293b;border:1px solid #334155;border-radius:.6rem;padding:1rem;margin:.8rem 0}
+label{display:block;font-size:.85rem;margin:.5rem 0 .2rem;color:#94a3b8}
+input,select,textarea,button{font:inherit;padding:.4rem .6rem;border-radius:.4rem;border:1px solid #475569;background:#0f172a;color:inherit;max-width:100%}
+textarea{width:100%;box-sizing:border-box}
+button{cursor:pointer;background:#2563eb;border-color:#2563eb;margin-right:.4rem}
+button.secondary{background:transparent;border-color:#475569}
+.badge{display:inline-block;padding:.1rem .5rem;border-radius:1rem;font-size:.8rem;background:#166534}
+.badge.degraded{background:#854d0e}.badge.partial_outage{background:#9a3412}
+.badge.major_outage{background:#991b1b}.badge.maintenance{background:#1d4ed8}
+.note{color:#fbbf24;font-size:.85rem}.err{color:#f87171}
+table{width:100%;border-collapse:collapse;font-size:.85rem}
+td,th{text-align:left;padding:.3rem;border-bottom:1px solid #334155}
+.hidden{display:none}
+</style></head><body><main>
+<h1>VulquantaFS outage simulation</h1>
+<p class="note">Simulated statuses only: they change what the status information
+shows and never touch the real connections to Telegram, Discord, GitHub or GitLab.</p>
+<section id="login" class="card">
+<h2>Administrator login</h2>
+<form id="loginform"><label for="u">Username</label><input id="u" autocomplete="username" required>
+<label for="p">Password</label><input id="p" type="password" autocomplete="current-password">
+<p><button type="submit">Log in</button></p><p id="loginerr" class="err"></p></form>
+</section>
+<section id="dash" class="hidden">
+<p><span id="who"></span> <button class="secondary" id="logout">Log out</button></p>
+<div id="services"></div>
+<div class="card"><h2>Incident history</h2><table><thead><tr><th>Service</th><th>Started</th>
+<th>By</th><th>Resolved</th><th>Last status</th></tr></thead><tbody id="history"></tbody></table></div>
+<p id="err" class="err"></p>
+</section></main>
+<script nonce="__NONCE__">
+"use strict";
+const STATUSES=["operational","degraded","partial_outage","major_outage","maintenance"];
+let token=null;
+const $=id=>document.getElementById(id);
+function el(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e}
+async function api(path,opts={}){
+  const headers={"Authorization":"Bearer "+token,"X-Requested-With":"VulquantaFS"};
+  if(opts.body)headers["Content-Type"]="application/json";
+  const r=await fetch(path,{...opts,headers,credentials:"omit",cache:"no-store"});
+  if(r.status===401){logout("Your session expired; please log in again.");throw new Error("expired")}
+  if(!r.ok){let d="";try{d=(await r.json()).detail}catch(e){}throw new Error(d||("Request failed ("+r.status+")"))}
+  return r.json();
+}
+function logout(msg){token=null;$("dash").classList.add("hidden");$("login").classList.remove("hidden");
+  $("p").value="";$("loginerr").textContent=msg||""}
+$("logout").onclick=()=>logout("");
+$("loginform").onsubmit=async ev=>{
+  ev.preventDefault();$("loginerr").textContent="";
+  try{
+    const r=await fetch("/login",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({username:$("u").value,password:$("p").value}),credentials:"omit"});
+    if(!r.ok)throw new Error("Login failed.");
+    token=(await r.json()).token;
+    const me=await api("/api/outage/session");
+    $("who").textContent="Signed in as "+me.user;
+    $("login").classList.add("hidden");$("dash").classList.remove("hidden");$("p").value="";
+    await refresh();
+  }catch(e){if(e.message!=="expired"){token=null;$("loginerr").textContent=
+    e.message==="Login failed."?e.message:"This account is not an administrator."}}
+};
+function card(s){
+  const c=el("div",undefined,"card");const h=el("h2",s.service+" ");
+  h.appendChild(el("span",s.status.replace("_"," "),"badge "+s.status));c.appendChild(h);
+  if(s.since)c.appendChild(el("div","Since "+s.since+(s.eta?" · estimated resolution "+s.eta:"")));
+  if(s.message)c.appendChild(el("div",s.message));
+  const sel=el("select");STATUSES.forEach(v=>{const o=el("option",v.replace("_"," "));o.value=v;if(v===s.status)o.selected=true;sel.appendChild(o)});
+  const msg=el("textarea");msg.rows=2;msg.maxLength=500;msg.value=s.message||"";
+  const eta=el("input");eta.type="datetime-local";
+  c.appendChild(el("label","Status"));c.appendChild(sel);
+  c.appendChild(el("label","Incident message (optional)"));c.appendChild(msg);
+  c.appendChild(el("label","Estimated resolution (optional, local time)"));c.appendChild(eta);
+  const row=el("p");const apply=el("button","Apply");const restore=el("button","Restore operational","secondary");
+  const send=async(status)=>{$("err").textContent="";try{
+    await api("/api/outage/"+s.service,{method:"PUT",body:JSON.stringify({status,
+      message:status==="operational"?null:(msg.value||null),
+      eta:status==="operational"||!eta.value?null:new Date(eta.value).toISOString()})});
+    await refresh()}catch(e){if(e.message!=="expired")$("err").textContent=e.message}};
+  apply.onclick=()=>send(sel.value);restore.onclick=()=>send("operational");
+  row.appendChild(apply);row.appendChild(restore);c.appendChild(row);return c;
+}
+async function refresh(){
+  const st=await (await fetch("/api/outage",{cache:"no-store"})).json();
+  const box=$("services");box.replaceChildren(...st.services.map(card));
+  const hist=await api("/api/outage/history");const body=$("history");
+  body.replaceChildren(...hist.map(i=>{const tr=el("tr");
+    const last=i.updates[i.updates.length-1];
+    [i.service,i.started_at,i.started_by,i.resolved_at?i.resolved_at+" ("+i.resolved_by+")":"active",last.status]
+      .forEach(t=>tr.appendChild(el("td",t)));return tr}));
+}
+</script></body></html>
+"""
+
+CSP = (
+    "default-src 'none'; script-src 'nonce-{n}'; style-src 'nonce-{n}'; "
+    "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
+
+
+def render(nonce: str) -> str:
+    return PAGE.replace("__NONCE__", nonce)
+
+
+def headers(nonce: str) -> dict:
+    return {
+        "Content-Security-Policy": CSP.format(n=nonce),
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "no-referrer",
+    }

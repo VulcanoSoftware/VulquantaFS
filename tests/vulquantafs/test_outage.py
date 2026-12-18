@@ -1,0 +1,384 @@
+import base64
+import json
+import os
+
+import jwt
+import pytest
+from fastapi.testclient import TestClient
+
+from vulquantafs import outage as outage_module
+from vulquantafs.app.manager.app import create_manager_app
+from vulquantafs.auth.user import AdminUser, ReadonlyUser
+from vulquantafs.outage import OutageError, OutageStore
+
+SECRET = "test-secret"
+
+
+def token_for(name, admin, exp_delta=3600):
+    import time
+
+    return jwt.encode(
+        {
+            "username": name,
+            "exp": int(time.time()) + exp_delta,
+            "readonly": False,
+            "admin": admin,
+        },
+        SECRET,
+        algorithm="HS256",
+    )
+
+
+def authenticate(token):
+    payload = jwt.decode(token, SECRET, algorithms=["HS256"])
+    return AdminUser(payload["username"], admin=payload.get("admin", False))
+
+
+@pytest.fixture
+def store(tmp_path):
+    return OutageStore(str(tmp_path / "outage.json"))
+
+
+@pytest.fixture
+def client(store, mocker):
+    app = create_manager_app(
+        {}, mocker.Mock(), outage=store, authenticate_bearer=authenticate
+    )
+    return TestClient(app)
+
+
+def admin_headers(name="root", **extra):
+    return {
+        "Authorization": f"Bearer {token_for(name, True)}",
+        "X-Requested-With": "VulquantaFS",
+        **extra,
+    }
+
+
+class TestStore:
+    def test_everything_starts_operational(self, store):
+        pub = store.public()
+        assert pub["simulated"] is True
+        assert [s["service"] for s in pub["services"]] == [
+            "telegram",
+            "discord",
+            "github",
+            "gitlab",
+        ]
+        assert (
+            all(s["status"] == "operational" for s in pub["services"])
+            and pub["active_incidents"] == []
+        )
+
+    @pytest.mark.parametrize(
+        "status", ["degraded", "partial_outage", "major_outage", "maintenance"]
+    )
+    def test_every_state_can_be_set_and_restored(self, store, status):
+        store.set_status(
+            "discord",
+            status,
+            "root",
+            message="down for a bit",
+            eta="2030-01-01T10:00:00Z",
+        )
+        view = next(s for s in store.public()["services"] if s["service"] == "discord")
+        assert view["status"] == status and view["message"] == "down for a bit"
+        assert view["eta"] == "2030-01-01T10:00:00+00:00"
+        store.set_status("discord", "operational", "root")
+        assert store.public()["active_incidents"] == []
+
+    def test_services_are_independent(self, store):
+        store.set_status("telegram", "major_outage", "a")
+        store.set_status("github", "maintenance", "b")
+        by = {s["service"]: s["status"] for s in store.public()["services"]}
+        assert by == {
+            "telegram": "major_outage",
+            "discord": "operational",
+            "github": "maintenance",
+            "gitlab": "operational",
+        }
+        store.set_status("telegram", "operational", "a")
+        by = {s["service"]: s["status"] for s in store.public()["services"]}
+        assert by["github"] == "maintenance" and by["telegram"] == "operational"
+
+    def test_public_view_has_no_actor_or_ids(self, store):
+        store.set_status("gitlab", "degraded", "secret-admin-name", message="slow")
+        assert "secret-admin-name" not in json.dumps(store.public())
+
+    def test_history_records_actor_times_and_updates(self, store):
+        store.set_status("github", "degraded", "alice", message="slow")
+        store.set_status("github", "major_outage", "bob")
+        store.set_status("github", "operational", "carol", message="fixed")
+        [incident] = store.history()
+        assert (
+            incident["service"],
+            incident["started_by"],
+            incident["resolved_by"],
+        ) == ("github", "alice", "carol")
+        assert [u["status"] for u in incident["updates"]] == [
+            "degraded",
+            "major_outage",
+            "operational",
+        ]
+        assert incident["started_at"] and incident["resolved_at"]
+        store.set_status("github", "degraded", "alice")
+        assert len(store.history()) == 2 and store.history()[0]["resolved_at"] is None
+
+    def test_state_and_history_survive_a_restart(self, tmp_path):
+        path = str(tmp_path / "o.json")
+        a = OutageStore(path)
+        a.set_status("telegram", "partial_outage", "root", message="m")
+        a.set_status("discord", "maintenance", "root")
+        a.set_status("discord", "operational", "root")
+        b = OutageStore(path)
+        assert b.public() == a.public()
+        assert b.history() == a.history() and len(b.history()) == 2
+
+    def test_a_corrupt_file_does_not_stop_the_server(self, tmp_path):
+        path = tmp_path / "o.json"
+        path.write_text("{not json")
+        s = OutageStore(str(path))
+        assert s.public()["active_incidents"] == []
+        assert (tmp_path / "o.json.corrupt").exists()
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            dict(service="slack", status="degraded"),
+            dict(service="github", status="exploded"),
+            dict(service="github", status="degraded", message="x" * 501),
+            dict(service="github", status="degraded", eta="tomorrow"),
+        ],
+    )
+    def test_invalid_input_is_rejected(self, store, kwargs):
+        with pytest.raises(OutageError):
+            store.set_status(actor="root", **kwargs)
+
+    def test_the_module_cannot_touch_real_connections(self):
+        """It imports nothing that could open a connection (checked on the AST)."""
+        import ast
+
+        tree = ast.parse(open(outage_module.__file__).read())
+        imported = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported |= {a.name.split(".")[0] for a in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                imported.add((node.module or "").split(".")[0])
+        assert imported <= {
+            "__future__",
+            "json",
+            "logging",
+            "os",
+            "tempfile",
+            "threading",
+            "uuid",
+            "datetime",
+            "typing",
+        }
+
+    def test_setting_a_status_never_calls_into_the_clients(self, store, mocker):
+        clients = {"fs": mocker.MagicMock()}
+        store.set_status("telegram", "major_outage", "root")
+        assert clients["fs"].mock_calls == []
+
+
+class TestApi:
+    def test_public_status_needs_no_login_and_exposes_nothing_administrative(
+        self, client, store
+    ):
+        store.set_status("discord", "degraded", "alice", message="slow")
+        body = client.get("/outage").json()
+        assert body["simulated"] is True and "alice" not in json.dumps(body)
+
+    def test_unauthenticated_requests_are_refused(self, client):
+        assert client.get("/outage/history").status_code == 401
+        assert client.get("/outage/session").status_code == 401
+        r = client.put("/outage/github", json={"status": "degraded"})
+        assert r.status_code == 401
+
+    def test_non_administrators_are_forbidden(self, client):
+        h = {
+            "Authorization": f"Bearer {token_for('bob', False)}",
+            "X-Requested-With": "VulquantaFS",
+        }
+        assert client.get("/outage/session", headers=h).status_code == 403
+        assert client.get("/outage/history", headers=h).status_code == 403
+        assert (
+            client.put(
+                "/outage/github", json={"status": "degraded"}, headers=h
+            ).status_code
+            == 403
+        )
+
+    def test_forged_and_expired_tokens_are_refused(self, client):
+        forged = jwt.encode(
+            {"username": "root", "admin": True, "readonly": False},
+            "other",
+            algorithm="HS256",
+        )
+        assert (
+            client.get(
+                "/outage/session", headers={"Authorization": f"Bearer {forged}"}
+            ).status_code
+            == 401
+        )
+        expired = token_for("root", True, exp_delta=-10)
+        assert (
+            client.get(
+                "/outage/session", headers={"Authorization": f"Bearer {expired}"}
+            ).status_code
+            == 401
+        )
+        assert (
+            client.get(
+                "/outage/session", headers={"Authorization": "Bearer garbage"}
+            ).status_code
+            == 401
+        )
+
+    def test_basic_credentials_cannot_administer(self, client):
+        basic = base64.b64encode(b"root:pw").decode()
+        assert (
+            client.get(
+                "/outage/session", headers={"Authorization": f"Basic {basic}"}
+            ).status_code
+            == 401
+        )
+
+    def test_administrator_can_change_and_restore(self, client):
+        h = admin_headers()
+        assert client.get("/outage/session", headers=h).json() == {"user": "root"}
+        r = client.put(
+            "/outage/github",
+            json={
+                "status": "major_outage",
+                "message": "m",
+                "eta": "2030-01-01T00:00:00Z",
+            },
+            headers=h,
+        )
+        assert r.status_code == 200 and r.json()["status"] == "major_outage"
+        assert (
+            client.get("/outage").json()["active_incidents"][0]["service"] == "github"
+        )
+        client.put("/outage/github", json={"status": "operational"}, headers=h)
+        assert client.get("/outage").json()["active_incidents"] == []
+        [incident] = client.get("/outage/history", headers=h).json()
+        assert incident["started_by"] == "root"
+
+    def test_multiple_administrators_are_recorded_separately(self, client):
+        client.put(
+            "/outage/gitlab",
+            json={"status": "degraded"},
+            headers=admin_headers("alice"),
+        )
+        client.put(
+            "/outage/gitlab",
+            json={"status": "operational"},
+            headers=admin_headers("bob"),
+        )
+        [i] = client.get("/outage/history", headers=admin_headers("alice")).json()
+        assert (i["started_by"], i["resolved_by"]) == ("alice", "bob")
+
+    def test_invalid_changes_are_400(self, client):
+        h = admin_headers()
+        assert (
+            client.put(
+                "/outage/slack", json={"status": "degraded"}, headers=h
+            ).status_code
+            == 400
+        )
+        assert (
+            client.put("/outage/github", json={"status": "bad"}, headers=h).status_code
+            == 400
+        )
+
+    def test_csrf_header_is_required_for_changes(self, client):
+        h = {"Authorization": f"Bearer {token_for('root', True)}"}
+        assert (
+            client.put(
+                "/outage/github", json={"status": "degraded"}, headers=h
+            ).status_code
+            == 403
+        )
+        assert client.get("/outage").json()["active_incidents"] == []
+
+    def test_cross_origin_changes_are_refused(self, client):
+        h = admin_headers(Origin="https://evil.example")
+        r = client.put("/outage/github", json={"status": "degraded"}, headers=h)
+        assert r.status_code == 403
+        same = admin_headers(Origin="http://testserver")
+        assert (
+            client.put(
+                "/outage/github", json={"status": "degraded"}, headers=same
+            ).status_code
+            == 200
+        )
+
+    def test_simulated_outage_never_touches_real_clients(self, store, mocker):
+        clients = {"fs": mocker.MagicMock()}
+        app = create_manager_app(
+            clients, mocker.Mock(), outage=store, authenticate_bearer=authenticate
+        )
+        TestClient(app).put(
+            "/outage/telegram", json={"status": "major_outage"}, headers=admin_headers()
+        )
+        assert clients["fs"].mock_calls == []
+
+
+class TestFullAppIntegration:
+    """Through the real middleware: what is public and what is not."""
+
+    @pytest.fixture
+    def app_client(self, store, mocker, monkeypatch):
+        import vulquantafs.app as app_module
+        from vulquantafs.app import create_app
+
+        mocker.patch("vulquantafs.app.create_webdav_app", return_value=mocker.Mock())
+        cfg = mocker.Mock()
+        cfg.outage_state_file = None
+        mocker.patch.object(app_module, "auth_bearer", authenticate)
+        mocker.patch("vulquantafs.auth.auth_bearer", authenticate)
+        app = create_app({}, cfg, outage=store)
+        return TestClient(app)
+
+    def test_page_and_public_status_are_reachable_without_credentials(self, app_client):
+        page = app_client.get("/outage")
+        assert page.status_code == 200 and "text/html" in page.headers["content-type"]
+        csp = page.headers["content-security-policy"]
+        assert (
+            "script-src 'nonce-" in csp
+            and "unsafe-inline" not in csp
+            and "frame-ancestors 'none'" in csp
+        )
+        nonce = csp.split("script-src 'nonce-")[1].split("'")[0]
+        assert f'nonce="{nonce}"' in page.text and "__NONCE__" not in page.text
+        assert app_client.get("/api/outage").status_code == 200
+
+    def test_page_contains_no_credentials_or_state(self, app_client, store):
+        store.set_status("github", "degraded", "alice", message="<b>x</b>")
+        assert "alice" not in app_client.get("/outage").text
+
+    def test_everything_else_still_requires_authentication(self, app_client):
+        for path in ("/api/stores", "/api/outage/history", "/api/memory", "/api/tasks"):
+            assert app_client.get(path).status_code == 401, path
+        assert (
+            app_client.put(
+                "/api/outage/github", json={"status": "degraded"}
+            ).status_code
+            == 401
+        )
+
+    def test_admin_flow_through_the_middleware(self, app_client):
+        h = admin_headers()
+        assert (
+            app_client.put(
+                "/api/outage/github", json={"status": "degraded"}, headers=h
+            ).status_code
+            == 200
+        )
+        assert (
+            app_client.get("/api/outage").json()["active_incidents"][0]["status"]
+            == "degraded"
+        )

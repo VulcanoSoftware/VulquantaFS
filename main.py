@@ -1,9 +1,11 @@
 import asyncio
+import contextlib
 import logging
 import os
-from typing import List, Optional
+from typing import Awaitable, Callable, Dict, List, Optional
+from urllib.parse import urlsplit
 
-from vulquantafs.utils.logger import setup_logging
+from vulquantafs.utils.logger import flush_logging, setup_logging
 from vulquantafs.utils.memory_monitor import MemoryMonitor
 from vulquantafs.utils.watchdog import EventLoopWatchdog
 
@@ -12,12 +14,13 @@ setup_logging()
 from uvicorn.config import Config as UvicornConfig
 from uvicorn.server import Server
 
+from vulquantafs import netproxy
 from vulquantafs.app import create_app
 from vulquantafs.app.sftp import start_sftp_server
 from vulquantafs.backends.base import IStore
 from vulquantafs.backends.discord import factory as discord
 from vulquantafs.backends.telegram import factory as telegram
-from vulquantafs.config import Config, StoreConfig, get_config
+from vulquantafs.config import Config, MetadataType, StoreConfig, get_config
 from vulquantafs.core import Client, Clients
 from vulquantafs.core.client import StoreFactory
 from vulquantafs.core.local_cache import CacheSweeper, LocalCache
@@ -29,7 +32,13 @@ from vulquantafs.core.replication import (
     queue_descriptor_gaps,
     restore_replication_backups,
 )
+from vulquantafs.shutdown import Shutdown, wait_for_transfers
+from vulquantafs.startup import print_banner
+from vulquantafs.utils import memlimit
 from vulquantafs.utils.message_cache import set_message_cache_size
+
+# Closers of everything a backend login opened, run by the graceful shutdown.
+_backend_closers: List[Callable[[], Awaitable[None]]] = []
 
 
 async def create_store_factory(config: Config) -> StoreFactory:
@@ -48,6 +57,16 @@ async def create_store_factory(config: Config) -> StoreFactory:
         tg = logins.create_task(login_telegram())
         dc = logins.create_task(login_discord())
     tdlib_api, discord_bots = tg.result(), dc.result()
+    if tdlib_api is not None:
+        _backend_closers.append(tdlib_api.close)
+    if discord_bots:
+
+        async def close_discord() -> None:
+            await asyncio.gather(
+                *(bot.close() for bot in discord_bots), return_exceptions=True
+            )
+
+        _backend_closers.append(close_discord)
     logging.getLogger(__name__).info("Storage backend logins complete")
 
     async def create_store(store_cfg: StoreConfig) -> IStore:
@@ -171,6 +190,20 @@ def start_metadata_heal_worker(clients: Clients) -> MetadataHealWorker:
     return worker
 
 
+_servers: List[Server] = []
+
+
+@contextlib.contextmanager
+def _signals_belong_to_shutdown():
+    """Stand-in for uvicorn's own signal capture.
+
+    Uvicorn would install its handlers for the duration of ``serve()`` and
+    re-raise the signal afterwards; the single orderly shutdown in
+    :class:`vulquantafs.shutdown.Shutdown` owns Ctrl+C and SIGTERM instead.
+    """
+    yield
+
+
 async def run_server(app, host: str, port: int, name: str):
     """Run a server with proper configuration"""
     logger = logging.getLogger(__name__)
@@ -184,12 +217,93 @@ async def run_server(app, host: str, port: int, name: str):
         log_level="info",
     )
     server = Server(config=server_config)
-    await server.serve()
+    server.capture_signals = _signals_belong_to_shutdown  # type: ignore[method-assign]
+    _servers.append(server)
+    try:
+        await server.serve()
+    finally:
+        if server in _servers:
+            _servers.remove(server)
+
+
+def proxy_targets(config: Config) -> Dict[str, List[tuple[str, int]]]:
+    """For each service this configuration uses: where its traffic goes."""
+    targets: Dict[str, List[tuple[str, int]]] = {}
+    if config.uses_backend["telegram"]:
+        targets["telegram"] = [netproxy.DEFAULT_TARGETS["telegram"]]
+    if config.uses_backend["discord"]:
+        targets["discord"] = [netproxy.DEFAULT_TARGETS["discord"]]
+    for fs in config.filesystems.values():
+        for meta in fs.metadata_stores:
+            if meta.type == MetadataType.GITHUB_REPO:
+                targets.setdefault("github", [netproxy.DEFAULT_TARGETS["github"]])
+            elif meta.type == MetadataType.GITLAB_REPO and meta.gitlab_repo:
+                url = urlsplit(meta.gitlab_repo.base_url)
+                port = url.port or (443 if url.scheme == "https" else 80)
+                host = (url.hostname or "gitlab.com", port)
+                if host not in targets.setdefault("gitlab", []):
+                    targets["gitlab"].append(host)
+    return targets
+
+
+async def prepare_network(config: Config) -> None:
+    """Install the proxies and check them before any client is built.
+
+    A proxy that cannot open a tunnel stops the start when its kill switch
+    is on and is dropped (direct connection, warning) when it is off.
+    """
+    netproxy.install(config.network)
+    await netproxy.verify_proxies(config.network, proxy_targets(config))
+    if github := netproxy.proxy_for("github"):
+        netproxy.install_github_proxy(github)
+
+
+async def _serve_until_shutdown(app, config: Config, shutdown: Shutdown) -> None:
+    """Run the HTTP server; on the first signal ask it to leave, bounded.
+
+    Uvicorn waits for open connections without limit; the shutdown budget
+    caps that wait, after which the remaining connections are cut.
+    """
+    serve = asyncio.create_task(
+        run_server(
+            app,
+            config.vulquantafs.server.host,
+            config.vulquantafs.server.port,
+            "VulquantaFS",
+        )
+    )
+    requested = asyncio.create_task(shutdown.requested.wait())
+    try:
+        await asyncio.wait({serve, requested}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        requested.cancel()
+    if serve.done():
+        serve.result()  # a server that failed to start raises here
+        return
+    for server in list(_servers):
+        server.should_exit = True
+    budget = config.vulquantafs.shutdown_timeout_s
+    done, _ = await asyncio.wait({serve}, timeout=budget)
+    if not done:
+        logging.getLogger(__name__).warning(
+            "HTTP connections still open after %g s; closing them", budget
+        )
+        for server in list(_servers):
+            server.force_exit = True
+        await asyncio.wait({serve}, timeout=5)
+    if serve.done() and not serve.cancelled():
+        serve.result()
 
 
 async def main():
     logger = logging.getLogger(__name__)
     config = get_config()
+    # What is secret is decided in vulquantafs.redact; nothing below prints
+    # configuration on its own.
+    print_banner(config)
+    _backend_closers.clear()
+    memlimit.install(memlimit.MemoryBudget(config.vulquantafs.memory))
+    await prepare_network(config)
     # Size and dates read by listings since the last write (see the
     # finally block): the watchdog reads the loop's pace off them while
     # a stall is ongoing, before any handler could log it.
@@ -220,14 +334,9 @@ async def main():
     # Startup (bot sign-ins) is CPU-bound and must not be slowed by tracing.
     memory_monitor.start_tracing()
 
-    try:
-        await run_server(
-            app,
-            config.vulquantafs.server.host,
-            config.vulquantafs.server.port,
-            "VulquantaFS",
-        )
-    finally:
+    shutdown = Shutdown(config.vulquantafs.shutdown_timeout_s)
+
+    async def flush_pending() -> None:
         for worker in workers:
             await worker.stop()
         await heal_worker.stop()
@@ -238,13 +347,41 @@ async def main():
             await client.file_api.stats.close()
             if client.metadata_api is not None:
                 await client.metadata_api.close()
-        if sweeper is not None:
-            await sweeper.stop()
+
+    async def close_connections() -> None:
         if sftp_acceptor:
             sftp_acceptor.close()
             await sftp_acceptor.wait_closed()
+        for close in _backend_closers:
+            try:
+                await close()
+            except Exception as ex:  # noqa: BLE001 - keep closing the rest
+                logger.warning("Closing a backend failed: %s", type(ex).__name__)
+
+    async def clean_up() -> None:
+        if sweeper is not None:
+            await sweeper.stop()
         memory_monitor.stop()
         await watchdog.stop()
+
+    def stop_accepting_sftp() -> None:
+        if sftp_acceptor is not None:
+            sftp_acceptor.close()
+
+    shutdown.on_request(stop_accepting_sftp)
+    shutdown.add_step("Waiting for active operations", wait_for_transfers)
+    shutdown.add_step("Flushing pending operations", flush_pending)
+    shutdown.add_step("Closing connections", close_connections)
+    shutdown.add_step("Cleaning up resources", clean_up)
+    # From here Ctrl+C / SIGTERM mean "shut down in order"; before this point
+    # (still logging in) they keep interrupting the start as they always did.
+    shutdown.install()
+
+    try:
+        await _serve_until_shutdown(app, config, shutdown)
+    finally:
+        await shutdown.run()
+        flush_logging()
 
 
 def run() -> None:

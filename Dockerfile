@@ -36,7 +36,14 @@ COPY --from=builder /usr/local/bin /usr/local/bin
 # Copy application code
 COPY vulquantafs/ ./vulquantafs/
 COPY asgidav/ ./asgidav/
-COPY main.py ./
+COPY main.py pyproject.toml ./
+
+# Shown in the startup report; docker-publish.yml passes them. Without them
+# the version still comes from pyproject.toml and the commit reads "unknown".
+ARG VULQUANTAFS_COMMIT=""
+ARG VULQUANTAFS_BUILD=""
+ENV VULQUANTAFS_COMMIT=${VULQUANTAFS_COMMIT}
+ENV VULQUANTAFS_BUILD=${VULQUANTAFS_BUILD}
 
 # Create non-root user
 RUN useradd --create-home --shell /bin/bash vulquantafs

@@ -1,5 +1,7 @@
 # vulquantafs: Architecture and Implementation Plan
 
+> **Note:** the Telegram Mini App mentioned in this historical plan has been removed from the project; the manager endpoints it used (`/message`, `/import`) no longer exist.
+
 Status: phases 0 to 4 implemented (see "Progress" at the end). This document plans how to build vulquantafs as a new
 project: the tgfs code base as the main part, plus Discord as a second
 storage backend that can be configured next to Telegram, either as the

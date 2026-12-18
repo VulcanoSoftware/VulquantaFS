@@ -1,0 +1,210 @@
+name: Pages preview
+
+# Preview deployments of the web frontend and the documentation for pull
+# requests from branches named preview/*.
+#
+# Each such PR gets its own URL under the production Pages site:
+#   https://<owner>.github.io/<repo>/pr-preview/<PR number>/
+#   https://<owner>.github.io/<repo>/pr-preview/<PR number>/docs/
+#
+# GitHub Pages serves one artifact per repository, so previews are kept in the
+# data branch "pr-previews" (folder pr-preview/<n>/) and gh-pages.yml adds
+# that folder to every production deployment. This workflow updates the
+# branch and then dispatches gh-pages.yml. Production content is built from
+# master only and is never touched here.
+#
+# Limits: forks are skipped (their token cannot write), and because the
+# dispatch runs the gh-pages.yml on the default branch, this workflow takes
+# effect only once it and the gh-pages.yml change are merged.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: pages-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+env:
+  PREVIEW_BRANCH: pr-previews
+  MARKER: "<!-- vulquantafs-pages-preview -->"
+
+jobs:
+  preview:
+    if: >-
+      startsWith(github.event.pull_request.head.ref, 'preview/') &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+      SHA: ${{ github.event.pull_request.head.sha }}
+      BRANCH: ${{ github.event.pull_request.head.ref }}
+    steps:
+      - name: Checkout the pull request
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: |
+            ./vulquantafs-gh-pages/package-lock.json
+            ./docusaurus/package-lock.json
+
+      - name: Build the frontend
+        id: frontend
+        run: |
+          npm ci
+          npm run build
+        working-directory: ./vulquantafs-gh-pages
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          NEXT_BASE_PATH: /${{ github.event.repository.name }}/pr-preview/${{ github.event.pull_request.number }}
+
+      - name: Build the documentation
+        id: docs
+        run: |
+          npm ci
+          npm run build
+        working-directory: ./docusaurus
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          DOCS_BASE_URL: /${{ github.event.repository.name }}/pr-preview/${{ github.event.pull_request.number }}/docs/
+
+      - name: Stage the preview
+        run: |
+          mkdir -p staged/docs
+          cp -r vulquantafs-gh-pages/out/. staged/
+          cp -r docusaurus/build/. staged/docs/
+
+      - name: Publish to the preview branch
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            rm -rf data
+            if git ls-remote --exit-code --heads origin "$PREVIEW_BRANCH" >/dev/null 2>&1; then
+              git clone --quiet --depth 1 --branch "$PREVIEW_BRANCH" \
+                "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
+            else
+              git init --quiet data
+              git -C data checkout --quiet -b "$PREVIEW_BRANCH"
+              git -C data remote add origin \
+                "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+            fi
+            rm -rf "data/pr-preview/$PR"
+            mkdir -p "data/pr-preview/$PR"
+            cp -r staged/. "data/pr-preview/$PR/"
+            git -C data add -A
+            git -C data commit --quiet -m "Preview of PR #$PR at ${SHA:0:7}" || true
+            if git -C data push --quiet origin "$PREVIEW_BRANCH"; then break; fi
+            echo "push raced with another preview, retrying ($attempt)"; sleep $((attempt * 3))
+            [ "$attempt" = 5 ] && exit 1
+          done
+
+      - name: Redeploy the Pages site
+        run: gh workflow run gh-pages.yml --ref "${{ github.event.repository.default_branch }}"
+
+      - name: Comment on the pull request
+        if: success()
+        run: |
+          OWNER_LC=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          BASE="https://${OWNER_LC}.github.io/${{ github.event.repository.name }}/pr-preview/${PR}"
+          cat > body.md <<BODY
+          ${MARKER}
+          ### Pages preview
+
+          | | |
+          |---|---|
+          | Pull request | #${PR} |
+          | Branch | \`${BRANCH}\` |
+          | Commit | \`${SHA:0:7}\` |
+          | Status | Deployed (the site updates within a few minutes) |
+          | Frontend | ${BASE}/ |
+          | Documentation | ${BASE}/docs/ |
+
+          The preview is removed when this pull request is closed.
+          BODY
+          ID=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" --paginate \
+            --jq "[.[] | select(.body | contains(\"${MARKER}\"))][0].id // empty")
+          if [ -n "$ID" ]; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${ID}" -F body=@body.md >/dev/null
+          else
+            gh api "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" -F body=@body.md >/dev/null
+          fi
+
+      - name: Report a failed preview
+        if: failure()
+        run: |
+          cat > body.md <<BODY
+          ${MARKER}
+          ### Pages preview
+
+          | | |
+          |---|---|
+          | Pull request | #${PR} |
+          | Branch | \`${BRANCH}\` |
+          | Commit | \`${SHA:0:7}\` |
+          | Status | **Failed** |
+
+          See the [workflow run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}).
+          BODY
+          ID=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" --paginate \
+            --jq "[.[] | select(.body | contains(\"${MARKER}\"))][0].id // empty")
+          if [ -n "$ID" ]; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${ID}" -F body=@body.md >/dev/null
+          else
+            gh api "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" -F body=@body.md >/dev/null
+          fi
+
+  cleanup:
+    if: >-
+      startsWith(github.event.pull_request.head.ref, 'preview/') &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Remove the preview from the preview branch
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if ! git ls-remote --exit-code --heads "$URL" "$PREVIEW_BRANCH" >/dev/null 2>&1; then
+            echo "no preview branch, nothing to clean up"; exit 0
+          fi
+          for attempt in 1 2 3 4 5; do
+            rm -rf data
+            git clone --quiet --depth 1 --branch "$PREVIEW_BRANCH" \
+              "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
+            rm -rf "data/pr-preview/$PR"
+            git -C data add -A
+            git -C data commit --quiet -m "Remove preview of PR #$PR" || exit 0
+            if git -C data push --quiet origin "$PREVIEW_BRANCH"; then break; fi
+            sleep $((attempt * 3)); [ "$attempt" = 5 ] && exit 1
+          done
+
+      - name: Redeploy the Pages site
+        run: gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "${{ github.event.repository.default_branch }}"
+
+      - name: Update the pull request comment
+        run: |
+          ID=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" --paginate \
+            --jq "[.[] | select(.body | contains(\"${MARKER}\"))][0].id // empty")
+          [ -z "$ID" ] && exit 0
+          printf '%s\n### Pages preview\n\nThe preview of #%s was removed because the pull request is closed.\n' "$MARKER" "$PR" > body.md
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${ID}" -F body=@body.md >/dev/null

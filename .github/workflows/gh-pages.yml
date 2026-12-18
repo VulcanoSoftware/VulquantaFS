@@ -79,6 +79,20 @@ jobs:
           cp -r vulquantafs-gh-pages/out/. site/
           cp -r docusaurus/build/. site/docs/
 
+      # Previews of preview/* pull requests (see pages-preview.yml) live in a
+      # data branch and are served next to the production site. A missing
+      # branch simply means there are none.
+      - name: Add the pull request previews
+        run: |
+          if git ls-remote --exit-code --heads origin pr-previews >/dev/null 2>&1; then
+            git fetch --depth 1 origin pr-previews
+            git worktree add --detach previews FETCH_HEAD
+            if [ -d previews/pr-preview ]; then
+              mkdir -p site/pr-preview
+              cp -r previews/pr-preview/. site/pr-preview/
+            fi
+          fi
+
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v4
         with:
