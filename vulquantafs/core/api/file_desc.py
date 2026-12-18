@@ -12,7 +12,6 @@ from vulquantafs.core.repository.interface import (
 from vulquantafs.reqres import (
     FileContent,
     FileMessage,
-    FileMessageImported,
     SentFileMessage,
     UploadableFileMessage,
 )
@@ -39,7 +38,7 @@ class FileDescApi:
 
         With ``write_ack: cache`` the bytes go into the cache only and the
         version comes back pending; when the cache cannot take them, or for
-        imports and empty files, the usual path runs. ``None`` for a
+        empty files, the usual path runs. ``None`` for a
         message that carries no bytes at all.
         """
         if isinstance(file_msg, UploadableFileMessage):
@@ -48,7 +47,7 @@ class FileDescApi:
                 staged = await self.__fc_repo.stage(file_msg, version_id)
                 if staged is not None:
                     return TGFSFileVersion.pending_version(version_id, staged)
-        if isinstance(file_msg, UploadableFileMessage | FileMessageImported):
+        if isinstance(file_msg, UploadableFileMessage):
             sent_file_msg = await self.get_sent_file_message(file_msg)
             # A write that failed over to an acting store names it here, so
             # the version is owned by the store that actually holds the
@@ -94,10 +93,8 @@ class FileDescApi:
         )
 
     async def get_sent_file_message(
-        self, file_msg: UploadableFileMessage | FileMessageImported
+        self, file_msg: UploadableFileMessage
     ) -> List[SentFileMessage]:
-        if isinstance(file_msg, FileMessageImported):
-            return [SentFileMessage(file_msg.message_id, file_msg.size)]
         return await self.__fc_repo.save(file_msg)
 
     async def append_file_version(

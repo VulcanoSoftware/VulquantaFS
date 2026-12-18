@@ -38,6 +38,8 @@ The `kill_switch` (per service, default `false`) decides what happens when the p
 - **on**: VulquantaFS refuses to start.
 - **off**: that service connects directly and a warning is logged.
 
+When a service has several destinations (several GitLab instances), the proxy counts as unreachable only if it can reach none of them. A destination it cannot reach is logged and keeps using the proxy, so requests to it fail rather than going direct.
+
 ## Limits
 
 - With `socks4` and `socks5` the DNS lookup happens on the VulquantaFS host; use `socks5h` (or `http`) to resolve on the proxy.

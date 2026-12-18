@@ -15,7 +15,7 @@ from vulquantafs.core.backfill import (
 )
 from vulquantafs.core.local_cache import LocalCache
 from vulquantafs.core.replication import ReplicationQueue
-from vulquantafs.outage import OutageError, OutageStore
+from vulquantafs.outage import OutageConflict, OutageError, OutageStore
 from vulquantafs.tasks import task_store
 from vulquantafs.utils import memlimit
 
@@ -87,6 +87,8 @@ def create_manager_app(
         status: str
         message: Optional[str] = None
         eta: Optional[str] = None
+        # The "version" from GET /outage; a stale one is refused with 409.
+        if_version: Optional[str] = None
 
     @app.get("/outage/session")
     async def get_outage_session(request: Request):
@@ -104,8 +106,15 @@ def create_manager_app(
         actor = require_admin(request)
         try:
             return outage.set_status(
-                service, body.status, actor, message=body.message, eta=body.eta
+                service,
+                body.status,
+                actor,
+                message=body.message,
+                eta=body.eta,
+                if_version=body.if_version,
             )
+        except OutageConflict as ex:
+            raise HTTPException(409, str(ex)) from None
         except OutageError as ex:
             raise HTTPException(400, str(ex)) from None
 

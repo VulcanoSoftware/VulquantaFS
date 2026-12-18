@@ -305,6 +305,24 @@ class TestKillSwitch:
             assert set(net.proxies) == {"discord", "github"}
         server.close()
 
+    async def test_one_unreachable_destination_does_not_veto_the_proxy(
+        self, caplog, monkeypatch
+    ):
+        import vulquantafs.netproxy as mod
+
+        async def probe(spec, host, port):
+            if port == 2:
+                raise ProxyUnavailable("cannot reach 127.0.0.1:2")
+
+        monkeypatch.setattr(mod, "probe", probe)
+        net = self.net(gitlab={"url": "http://127.0.0.1:3128", "kill_switch": True})
+        with caplog.at_level(logging.WARNING):
+            await verify_proxies(net, {"gitlab": [("127.0.0.1", 1), ("127.0.0.1", 2)]})
+        assert "gitlab" in net.proxies  # kept, and the server starts
+        assert "keeping the proxy" in caplog.text
+        with pytest.raises(ProxyUnavailable, match="kill switch is on"):
+            await verify_proxies(net, {"gitlab": [("127.0.0.1", 2)]})
+
     async def test_services_without_a_proxy_or_not_in_use_are_untouched(self):
         net = self.net(
             gitlab={"url": f"socks5://127.0.0.1:{free_port()}", "kill_switch": True}

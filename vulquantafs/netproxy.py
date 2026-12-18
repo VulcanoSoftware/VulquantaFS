@@ -556,15 +556,30 @@ async def verify_proxies(
     """Check every configured proxy before any client is built.
 
     ``targets`` maps a service to the ``(host, port)`` pairs it will use.
-    A failing proxy aborts startup when its kill switch is on and is
-    dropped (direct connection, loud warning) when it is off.
+    A proxy that cannot tunnel to any of them aborts startup when its kill
+    switch is on and is dropped (direct connection, loud warning) when it
+    is off. A proxy that reaches some destinations but not others is kept:
+    one unreachable repository must not take the proxy away from the others
+    (or stop the server); traffic to it still goes through the proxy and
+    fails there, so nothing leaves directly.
     """
     for service, cfg in list(network.proxies.items()):
         if service not in targets:
             continue  # a proxy for a service this configuration never uses
-        try:
-            for host, port in targets[service] or [DEFAULT_TARGETS[service]]:
+        failures: list[ProxyUnavailable] = []
+        destinations = targets[service] or [DEFAULT_TARGETS[service]]
+        for host, port in destinations:
+            try:
                 await probe(cfg.spec, host, port)
+            except ProxyUnavailable as ex:
+                failures.append(ex)
+        try:
+            if len(failures) == len(destinations):
+                raise failures[0]
+            for failure in failures:
+                logger.warning(
+                    "%s: %s; keeping the proxy for the others", service, failure
+                )
         except ProxyUnavailable as ex:
             if cfg.kill_switch:
                 raise ProxyUnavailable(

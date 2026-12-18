@@ -37,7 +37,10 @@ jobs:
           # pages-preview.yml dispatches this workflow from a PR branch (before
           # the preview support is merged, the default branch's copy of this
           # file does not yet add the previews).
-          ref: ${{ github.event.repository.default_branch }}
+          # Runs on the default branch build the revision of the run (a rerun
+          # rebuilds what it built before). Dispatches from another ref (the
+          # pre-merge preview fallback) still build the default branch.
+          ref: ${{ github.ref_name == github.event.repository.default_branch && github.sha || github.event.repository.default_branch }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -96,7 +99,9 @@ jobs:
       # data branch and are served next to the production site. A missing
       # branch simply means there are none.
       - name: Add the pull request previews
-        if: ${{ !inputs.skip_previews }}
+        # Only a person can choose a production-only deploy; a dispatch from
+        # the preview workflow (github-actions[bot]) always keeps previews.
+        if: ${{ !(inputs.skip_previews && github.triggering_actor != 'github-actions[bot]') }}
         run: |
           rc=0; git ls-remote --exit-code --heads origin pr-previews >/dev/null 2>&1 || rc=$?
           # 2 = there is no preview branch; any other failure must not

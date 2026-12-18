@@ -168,6 +168,7 @@ class TestStore:
         assert imported <= {
             "__future__",
             "copy",
+            "hashlib",
             "json",
             "logging",
             "os",
@@ -431,3 +432,25 @@ def test_history_trim_keeps_an_open_incident(tmp_path, monkeypatch):
     store.set_status("telegram", "operational", "a")
     resolved = [i for i in store.history() if i["service"] == "telegram"]
     assert resolved and resolved[0]["resolved_at"] is not None
+
+
+def test_a_stale_version_is_refused(tmp_path):
+    import pytest
+
+    from vulquantafs.outage import OutageConflict, OutageStore
+
+    store = OutageStore(str(tmp_path / "o.json"))
+
+    def version():
+        return [s for s in store.public()["services"] if s["service"] == "telegram"][0][
+            "version"
+        ]
+
+    seen = version()
+    assert seen == ""
+    store.set_status("telegram", "degraded", "a", if_version=seen)
+    stale = seen
+    with pytest.raises(OutageConflict):
+        store.set_status("telegram", "operational", "b", if_version=stale)
+    store.set_status("telegram", "operational", "b", if_version=version())
+    assert version() == ""

@@ -109,11 +109,13 @@ function card(s){
   c.appendChild(lab("Estimated resolution (optional, local time)",eta));c.appendChild(eta);
   const row=el("p");const apply=el("button","Apply");const restore=el("button","Restore operational","secondary");
   const send=async(status)=>{$("err").textContent="";try{
-    await api("/api/outage/"+s.service,{method:"PUT",body:JSON.stringify({status,
+    await api("/api/outage/"+s.service,{method:"PUT",body:JSON.stringify({status,if_version:s.version||"",
       message:status==="operational"?null:(msg.value||null),
       eta:status==="operational"||!eta.value?null:
         (s.eta&&eta.value===etaShown?s.eta:new Date(eta.value).toISOString())})});
-    await refresh()}catch(e){if(e.message!=="expired")$("err").textContent=e.message}};
+    await refresh()}catch(e){if(e.message!=="expired"){$("err").textContent=e.message;
+      // A 409 means someone else changed it: show the current state.
+      refresh().catch(()=>{})}}};
   apply.onclick=()=>send(sel.value);restore.onclick=()=>send("operational");
   row.appendChild(apply);row.appendChild(restore);c.appendChild(row);return c;
 }

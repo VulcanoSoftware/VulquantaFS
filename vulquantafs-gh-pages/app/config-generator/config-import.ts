@@ -544,7 +544,17 @@ const readNetwork = (raw: unknown, notes: Notes): NetworkConfig => {
     const DEFAULT_PORT: Record<string, number> = {
       socks4: 1080, socks5: 1080, socks5h: 1080, http: 8080, https: 8080,
     };
-    let port = asNumber(data.port, DEFAULT_PORT[protocol] ?? 1080);
+    // Explicit ports follow the server's YAML integer rules (0100 is 64);
+    // the protocol default applies only when there is no port at all.
+    let port = DEFAULT_PORT[protocol] ?? 1080;
+    if (data.port !== undefined && data.port !== null && asString(data.port).trim() !== "") {
+      const explicit = yamlInt(data.port);
+      if (explicit === null) {
+        notes.add(`${path}.port '${asString(data.port)}' is not a whole number and was left out`);
+        return;
+      }
+      port = explicit;
+    }
     let username = asString(data.username);
     let password = asString(data.password);
     const url = asString(data.url).trim();

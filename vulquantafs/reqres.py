@@ -370,14 +370,3 @@ class FileMessageFromStream(UploadableFileMessage):
         del self.buffer[:take]
         self._read_size += take
         return res
-
-
-@dataclass
-class FileMessageImported(FileMessage):
-    message_id: int
-
-    @classmethod
-    def new(
-        cls, message_id: int, size: int, name: str = "unnamed"
-    ) -> "FileMessageImported":
-        return cls(name=name, size=size, message_id=message_id)

@@ -14,6 +14,7 @@ restart.  Adding a service is one entry in :data:`SERVICES`.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import logging
 import os
@@ -34,6 +35,10 @@ MAX_HISTORY = 500
 
 class OutageError(ValueError):
     """An invalid service, status, message or ETA."""
+
+
+class OutageConflict(OutageError):
+    """The status changed since the administrator loaded it."""
 
 
 def _utc(ts: float) -> str:
@@ -135,7 +140,11 @@ class OutageStore:
         actor: str,
         message: Optional[str] = None,
         eta: Optional[str] = None,
+        if_version: Optional[str] = None,
     ) -> Dict[str, Any]:
+        """``if_version`` is the ``version`` the caller saw; when given, a
+        change made by someone else in between is refused, so a stale form
+        never edits or resolves a newer incident."""
         if service not in self._services:
             raise OutageError(f"unknown service {service!r}")
         if status not in STATUSES:
@@ -145,6 +154,10 @@ class OutageStore:
         message, eta = _clean_message(message), _clean_eta(eta)
         now = _utc(self._clock())
         with self._lock:
+            if if_version is not None and if_version != self._version(service):
+                raise OutageConflict(
+                    f"{service} was changed by someone else; reload and try again"
+                )
             # Published state changes only once it is saved: on a failed save
             # both containers go back to what they were.
             backup = (copy.deepcopy(self._current), copy.deepcopy(self._incidents))
@@ -229,6 +242,15 @@ class OutageStore:
 
     # -- views ----------------------------------------------------------------
 
+    def _version(self, service: str) -> str:
+        """Changes with every update of the service's open incident."""
+        incident = self._open_incident(service)
+        if service not in self._current or incident is None:
+            return ""
+        # Opaque: the public view carries it, but no incident id.
+        raw = f"{incident['id']}:{len(incident['updates'])}"
+        return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
     def _service_view(self, service: str) -> Dict[str, Any]:
         cur = self._current.get(service)
         if cur is None:
@@ -238,10 +260,12 @@ class OutageStore:
                 "message": None,
                 "eta": None,
                 "since": None,
+                "version": "",
             }
         return {
             "service": service,
             **{k: cur[k] for k in ("status", "message", "eta", "since", "updated_at")},
+            "version": self._version(service),
         }
 
     def public(self) -> Dict[str, Any]:

@@ -27,10 +27,11 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, closed]
 
+# Read-only by default. The build job runs the pull request's code and gets
+# no write token; only the publish and cleanup jobs, which never run PR code,
+# can write.
 permissions:
-  contents: write
-  pull-requests: write
-  actions: write
+  contents: read
 
 concurrency:
   group: pages-preview-${{ github.event.pull_request.number }}
@@ -41,14 +42,15 @@ env:
   MARKER: "<!-- vulquantafs-pages-preview -->"
 
 jobs:
-  preview:
+  build:
     if: >-
       startsWith(github.event.pull_request.head.ref, 'preview/') &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.action != 'closed'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     env:
-      GH_TOKEN: ${{ github.token }}
       PR: ${{ github.event.pull_request.number }}
       SHA: ${{ github.event.pull_request.head.sha }}
       BRANCH: ${{ github.event.pull_request.head.ref }}
@@ -57,6 +59,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -95,13 +98,45 @@ jobs:
           cp -r vulquantafs-gh-pages/out/. staged/
           cp -r docusaurus/build/. staged/docs/
 
+      - name: Keep the built preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: pages-preview-${{ github.event.pull_request.number }}
+          path: staged
+          retention-days: 1
+
+  preview:
+    needs: build
+    if: ${{ always() && needs.build.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+      SHA: ${{ github.event.pull_request.head.sha }}
+      BRANCH: ${{ github.event.pull_request.head.ref }}
+    steps:
+      - name: Stop when the build failed
+        if: ${{ needs.build.result != 'success' }}
+        run: exit 1
+
+      - name: Fetch the built preview
+        uses: actions/download-artifact@v4
+        with:
+          name: pages-preview-${{ github.event.pull_request.number }}
+          path: staged
+
       - name: Publish to the preview branch
         run: |
           git config --global user.name "github-actions[bot]"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
           for attempt in 1 2 3 4 5; do
             rm -rf data
-            rc=0; git ls-remote --exit-code --heads origin "$PREVIEW_BRANCH" >/dev/null 2>&1 || rc=$?
+            URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+            rc=0; git ls-remote --exit-code --heads "$URL" "$PREVIEW_BRANCH" >/dev/null 2>&1 || rc=$?
             # 2 = no such branch (first preview); anything else is an error
             if [ "$rc" != 0 ] && [ "$rc" != 2 ]; then
               echo "could not reach the repository (git ls-remote exit $rc)"; exit 1
@@ -137,7 +172,7 @@ jobs:
             REF="$BRANCH"
           fi
           echo "dispatching gh-pages.yml from $REF"
-          gh workflow run gh-pages.yml --ref "$REF"
+          gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$REF"
 
       - name: Comment on the pull request
         if: success()
@@ -197,12 +232,22 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.action == 'closed'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
     env:
       GH_TOKEN: ${{ github.token }}
       PR: ${{ github.event.pull_request.number }}
     steps:
       - name: Remove the preview from the preview branch
         run: |
+          # A rerun of an old close event must not delete the preview of a
+          # pull request that was reopened since.
+          STATE=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR}" --jq .state)
+          if [ "$STATE" != closed ]; then
+            echo "PR #$PR is $STATE again; keeping its preview"; exit 0
+          fi
           git config --global user.name "github-actions[bot]"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
           URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
