@@ -482,7 +482,14 @@ const readMemory = (raw: unknown, notes: Notes): MemoryLimitConfig => {
   if (data.defer_timeout_s !== undefined) {
     notes.add("vulquantafs.memory.defer_timeout_s is not part of this form and was left out");
   }
-  return { enabled: true, max_mb: asNumber(data.max_mb, 1024) };
+  const maxMb = asNumber(data.max_mb, NaN);
+  if (!Number.isInteger(maxMb) || maxMb < 64) {
+    notes.add(
+      `vulquantafs.memory.max_mb must be a whole number of at least 64; the budget was left out`
+    );
+    return { enabled: false, max_mb: 1024 };
+  }
+  return { enabled: true, max_mb: maxMb };
 };
 
 const readNetwork = (raw: unknown, notes: Notes): NetworkConfig => {

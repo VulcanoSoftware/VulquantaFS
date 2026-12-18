@@ -961,7 +961,12 @@ export default function ConfigGenerator() {
       );
     }
   );
-  const exportBlocked = incompleteProxies.length > 0;
+  // vulquantafs/utils/memlimit.py: an integer of at least 64.
+  const memoryBudgetValid =
+    !config.vulquantafs.memory.enabled ||
+    (Number.isInteger(config.vulquantafs.memory.max_mb) &&
+      config.vulquantafs.memory.max_mb >= 64);
+  const exportBlocked = incompleteProxies.length > 0 || !memoryBudgetValid;
 
   const generateRedactedYaml = () =>
     yaml.dump(redactSecrets(buildConfigForYaml()), { indent: 2 });
@@ -1927,9 +1932,11 @@ export default function ConfigGenerator() {
 
             <FormSection title="Memory Limit (Optional)">
               <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-                A soft budget: when the process uses more than this, new
-                uploads wait until memory drops. VulquantaFS is never killed
-                by it. A hard limit is set outside, with Docker{" "}
+                A soft budget: when the process uses this much, new
+                uploads wait until memory drops, for at most 30 seconds by
+                default (<code>defer_timeout_s</code>); after that they
+                proceed even if usage is still high. VulquantaFS is never
+                killed by it. A hard limit is set outside, with Docker{" "}
                 <code>--memory</code> or systemd <code>MemoryMax</code>, and
                 should be higher than this value.
               </Typography>
@@ -1956,13 +1963,13 @@ export default function ConfigGenerator() {
                     onChange={(e) =>
                       updateConfig("vulquantafs.memory", {
                         ...config.vulquantafs.memory,
-                        max_mb: parseInt(e.target.value) || 0,
+                        max_mb: Number(e.target.value),
                       })
                     }
-                    error={config.vulquantafs.memory.max_mb < 64}
+                    error={!memoryBudgetValid}
                     helperText={
-                      config.vulquantafs.memory.max_mb < 64
-                        ? "At least 64"
+                      !memoryBudgetValid
+                        ? "A whole number, at least 64"
                         : undefined
                     }
                     width={200}
@@ -2265,10 +2272,21 @@ export default function ConfigGenerator() {
             <Box sx={{ mb: 2 }}>
               {exportBlocked && (
                 <Alert severity="error" sx={{ mb: 1 }}>
-                  Finish or turn off the proxy for{" "}
-                  {incompleteProxies.join(", ")} (a host and a valid port are required; a password needs a username, and socks4 has no password)
-                  before exporting; otherwise that service would connect
-                  directly.
+                  {incompleteProxies.length > 0 && (
+                    <>
+                      Finish or turn off the proxy for{" "}
+                      {incompleteProxies.join(", ")} (a host and a valid port
+                      are required; a password needs a username, and socks4
+                      has no password) before exporting; otherwise that
+                      service would connect directly.{" "}
+                    </>
+                  )}
+                  {!memoryBudgetValid && (
+                    <>
+                      The memory budget must be a whole number of at least 64
+                      MB, or turn the limit off.
+                    </>
+                  )}
                 </Alert>
               )}
               <Button

@@ -74,7 +74,7 @@ export function NetworkField({
               label="Port"
               type="number"
               value={value.port}
-              onChange={(e) => set("port", parseInt(e.target.value) || 0)}
+              onChange={(e) => set("port", Number(e.target.value))}
               error={portInvalid}
               helperText={portInvalid ? "1 - 65535" : undefined}
               width={110}
