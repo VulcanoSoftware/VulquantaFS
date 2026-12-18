@@ -499,7 +499,7 @@ def test_an_incident_without_resolved_at_quarantines_the_state(tmp_path):
 
     from vulquantafs.outage import OutageStore
 
-    incident = {
+    incident: dict = {
         "id": "x",
         "service": "telegram",
         "started_at": "t",
