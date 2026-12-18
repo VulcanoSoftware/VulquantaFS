@@ -30,6 +30,21 @@ const isPyImplicit = (text: string): boolean =>
   FLOAT.test(text) ||
   TIMESTAMP.test(text);
 
+/**
+ * For yaml.dump: js-yaml quotes strings that look like YAML 1.2 values, but
+ * PyYAML (YAML 1.1) also reads e.g. 2024_ or 0x_ as numbers. With this schema
+ * every string PyYAML would not read back as a string is quoted.
+ */
+export const PYYAML_DUMP_SCHEMA = yaml.DEFAULT_SCHEMA.extend({
+  implicit: [
+    new yaml.Type("tag:vulquantafs,2026:pyyaml-implicit", {
+      kind: "scalar",
+      resolve: (data: unknown) => typeof data === "string" && isPyImplicit(data),
+      construct: (data: string) => data,
+    }),
+  ],
+});
+
 /** FAILSAFE, except that unquoted non-string scalars come back as PlainScalar. */
 export const PLAIN_SCALAR_SCHEMA = yaml.FAILSAFE_SCHEMA.extend({
   implicit: [

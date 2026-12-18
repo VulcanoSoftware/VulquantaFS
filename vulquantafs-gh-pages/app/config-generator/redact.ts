@@ -33,7 +33,9 @@ export const redactSecrets = (node: unknown): unknown => {
             )
           : typeof value === "string" && value.trim() !== ""
           ? REDACTED
-          : value,
+          : // A mapping under a secret-looking key (a user named "password"
+            // or "username") is walked into, not passed through unredacted.
+            redactSecrets(value),
       ];
     })
   );

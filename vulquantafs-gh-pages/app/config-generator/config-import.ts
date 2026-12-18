@@ -463,6 +463,11 @@ const readUsers = (raw: unknown, notes: Notes): UserConfig[] => {
   const users = Object.entries(asMapping(raw)).map(([username, value]) => {
     const data = asMapping(value);
     notes.unknownKeys(`vulquantafs.users.${username}`, data, ["password", "readonly", "admin"]);
+    if (asBoolean(data.admin, false) && asBoolean(data.readonly, false)) {
+      notes.add(
+        `vulquantafs.users.${username}: admin together with readonly is refused by the server; admin was turned off`
+      );
+    }
     return {
       username,
       password: asString(data.password),
@@ -517,6 +522,15 @@ const readMemory = (raw: unknown, notes: Notes): MemoryLimitConfig => {
   return { enabled: true, max_mb: maxMb };
 };
 
+// Like Python's urllib.parse.unquote: decodes %XX (UTF-8, invalid bytes
+// replaced) and leaves a malformed escape such as "%zz" as written.
+const pyUnquote = (text: string): string =>
+  text.replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
+    const bytes = new Uint8Array(run.length / 3);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(run.slice(i * 3 + 1, i * 3 + 3), 16);
+    return new TextDecoder("utf-8").decode(bytes);
+  });
+
 const readNetwork = (raw: unknown, notes: Notes, typed: unknown): NetworkConfig => {
   const network = asMapping(raw);
   // The same block read with unquoted scalars marked (see yaml-scalars.ts).
@@ -543,6 +557,11 @@ const readNetwork = (raw: unknown, notes: Notes, typed: unknown): NetworkConfig 
     const entry: ProxyEntry = { ...newProxyEntry() };
     let protocol = asString(data.protocol).trim().toLowerCase();
     let host = asString(data.host).trim();
+    const typedHost = asMapping(typedProxies[service]).host;
+    if (typedHost instanceof PlainScalar) {
+      // An unquoted 0x7f000001 is "2130706433" on the server.
+      host = (serverText(typedHost).text ?? "").trim();
+    }
     // Same defaults as the server (vulquantafs/netproxy.py).
     const DEFAULT_PORT: Record<string, number> = {
       socks4: 1080, socks5: 1080, socks5h: 1080, http: 8080, https: 8080,
@@ -583,13 +602,15 @@ const readNetwork = (raw: unknown, notes: Notes, typed: unknown): NetworkConfig 
         // URL.port is "" for the scheme's own default (http :80, https :443),
         // so read an explicit port from the text itself.
         const explicit = url.match(/^[a-z0-9+.-]+:\/\/[^/?#]*?:(\d+)(?:[/?#]|$)/i);
-        port = explicit
+        // The server treats port 0 in a URL as "no port" (protocol default).
+        const urlPort = explicit
           ? Number(explicit[1])
           : parsed.port !== ""
             ? Number(parsed.port)
-            : DEFAULT_PORT[protocol] ?? port;
-        username = decodeURIComponent(parsed.username);
-        password = decodeURIComponent(parsed.password);
+            : 0;
+        port = urlPort !== 0 ? urlPort : DEFAULT_PORT[protocol] ?? port;
+        username = pyUnquote(parsed.username);
+        password = pyUnquote(parsed.password);
       } catch {
         notes.add(`${path}.url could not be read and the proxy was left out`);
         return;

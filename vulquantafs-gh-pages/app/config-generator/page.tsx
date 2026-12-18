@@ -39,6 +39,7 @@ import { FilesystemField } from "./components/FilesystemField";
 import { FormSection } from "./components/FormSection";
 import { LoadConfigButton } from "./components/LoadConfigButton";
 import { NetworkField } from "./components/NetworkField";
+import { PYYAML_DUMP_SCHEMA } from "./yaml-scalars";
 import { StoreField } from "./components/StoreField";
 import { UserField } from "./components/UserField";
 import { importConfig } from "./config-import";
@@ -941,7 +942,7 @@ export default function ConfigGenerator() {
     return configForYaml;
   };
 
-  const generateYaml = () => yaml.dump(buildConfigForYaml(), { indent: 2 });
+  const generateYaml = () => yaml.dump(buildConfigForYaml(), { indent: 2, schema: PYYAML_DUMP_SCHEMA });
 
   // An enabled proxy without a host (or with a bad port) is never dropped
   // silently: that would export a config that connects directly. Export is
@@ -964,12 +965,17 @@ export default function ConfigGenerator() {
   // vulquantafs/utils/memlimit.py: an integer of at least 64.
   const memoryBudgetValid =
     !config.vulquantafs.memory.enabled ||
-    (Number.isInteger(config.vulquantafs.memory.max_mb) &&
+    // Safe integers only: 1e21 is an "integer" in JS but is written as
+    // 1e+21, which the server reads as text.
+    (Number.isSafeInteger(config.vulquantafs.memory.max_mb) &&
       config.vulquantafs.memory.max_mb >= 64);
   const exportBlocked = incompleteProxies.length > 0 || !memoryBudgetValid;
 
   const generateRedactedYaml = () =>
-    yaml.dump(redactSecrets(buildConfigForYaml()), { indent: 2 });
+    yaml.dump(redactSecrets(buildConfigForYaml()), {
+      indent: 2,
+      schema: PYYAML_DUMP_SCHEMA,
+    });
 
   const downloadFile = (name: string, yamlContent: string) => {
     const blob = new Blob([yamlContent], { type: "text/yaml" });
