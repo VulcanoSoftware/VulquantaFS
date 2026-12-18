@@ -115,7 +115,18 @@ jobs:
           done
 
       - name: Redeploy the Pages site
-        run: gh workflow run gh-pages.yml --ref "${{ github.event.repository.default_branch }}"
+        run: |
+          # The default branch's gh-pages.yml adds the previews once this
+          # support is merged; until then the PR branch's copy does the job.
+          # Either way production is built from the default branch.
+          DEFAULT="${{ github.event.repository.default_branch }}"
+          REF="$DEFAULT"
+          if ! gh api "repos/${GITHUB_REPOSITORY}/contents/.github/workflows/gh-pages.yml?ref=${DEFAULT}" \
+               --jq .content | base64 -d | grep -q pr-previews; then
+            REF="$BRANCH"
+          fi
+          echo "dispatching gh-pages.yml from $REF"
+          gh workflow run gh-pages.yml --ref "$REF"
 
       - name: Comment on the pull request
         if: success()
