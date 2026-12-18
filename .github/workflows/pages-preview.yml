@@ -124,9 +124,15 @@ jobs:
         # A rerun of this job after the PR was closed must not bring its
         # preview back.
         run: |
-          STATE=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR}" --jq .state)
-          echo "open=$([ "$STATE" = open ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-          [ "$STATE" = open ] || echo "PR #$PR is $STATE; not publishing"
+          read -r STATE HEAD < <(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR}" --jq '"\(.state) \(.head.sha)"')
+          # Also skip a replay of an older run: only the PR's current head
+          # may replace its preview.
+          if [ "$STATE" = open ] && [ "$HEAD" = "$SHA" ]; then
+            echo "open=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "open=false" >> "$GITHUB_OUTPUT"
+            echo "PR #$PR is $STATE at ${HEAD:0:7}, this run built ${SHA:0:7}; not publishing"
+          fi
 
       - name: Stop when the build failed
         if: ${{ steps.state.outputs.open == 'true' && needs.build.result != 'success' }}

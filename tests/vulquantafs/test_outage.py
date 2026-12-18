@@ -473,3 +473,41 @@ def test_an_incomplete_incident_record_quarantines_the_state(tmp_path):
     store = OutageStore(str(path))
     assert store.public()["services"][0]["status"] == "operational"
     assert os.path.exists(str(path) + ".corrupt")
+
+
+def test_the_version_survives_history_trimming(tmp_path, monkeypatch):
+    import pytest
+
+    import vulquantafs.outage as mod
+
+    monkeypatch.setattr(mod, "MAX_HISTORY", 1)
+    store = mod.OutageStore(str(tmp_path / "o.json"))
+    store.set_status("telegram", "degraded", "a")
+    store.set_status("telegram", "operational", "a")
+    store.set_status("github", "degraded", "a")  # evicts telegram's incident
+    store.set_status("github", "operational", "a")
+    with pytest.raises(mod.OutageConflict):
+        store.set_status("telegram", "degraded", "b", if_version="")
+    reloaded = mod.OutageStore(str(tmp_path / "o.json"))
+    with pytest.raises(mod.OutageConflict):
+        reloaded.set_status("telegram", "degraded", "b", if_version="")
+
+
+def test_an_incident_without_resolved_at_quarantines_the_state(tmp_path):
+    import json
+    import os
+
+    from vulquantafs.outage import OutageStore
+
+    incident = {
+        "id": "x",
+        "service": "telegram",
+        "started_at": "t",
+        "started_by": "a",
+        "resolved_by": None,
+        "updates": [],
+    }
+    path = tmp_path / "o.json"
+    path.write_text(json.dumps({"current": {}, "incidents": [incident]}))
+    OutageStore(str(path))
+    assert os.path.exists(str(path) + ".corrupt")

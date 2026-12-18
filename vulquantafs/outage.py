@@ -14,7 +14,6 @@ restart.  Adding a service is one entry in :data:`SERVICES`.
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 import logging
 import os
@@ -79,8 +78,11 @@ def _valid_incident(incident: Any) -> bool:
         and isinstance(incident.get("started_at"), str)
         and "started_by" in incident
         and (
-            incident.get("resolved_at") is None
-            or isinstance(incident["resolved_at"], str)
+            "resolved_at" in incident
+            and (
+                incident["resolved_at"] is None
+                or isinstance(incident["resolved_at"], str)
+            )
         )
         and "resolved_by" in incident
         and isinstance(incident.get("updates"), list)
@@ -100,6 +102,9 @@ class OutageStore:
         self._lock = threading.Lock()
         self._current: Dict[str, Dict[str, Any]] = {}
         self._incidents: List[Dict[str, Any]] = []
+        # Counts every change per service; kept apart from the incident
+        # history, which is trimmed, so a version never repeats.
+        self._revisions: Dict[str, int] = {}
         self._load()
 
     # -- persistence ---------------------------------------------------
@@ -115,6 +120,15 @@ class OutageStore:
                 for s, v in dict(data.get("current", {})).items()
                 if s in self._services and v.get("status") in STATUSES
             }
+            revisions = {
+                s: int(v)
+                for s, v in dict(data.get("revisions", {})).items()
+                if s in self._services and not isinstance(v, bool)
+            }
+            # A file written before revisions existed: an active service has
+            # been changed at least once.
+            for s in current:
+                revisions[s] = max(revisions.get(s, 0), 1)
             incidents = list(data.get("incidents", []))
             for incident in incidents:
                 if not _valid_incident(incident):
@@ -131,6 +145,7 @@ class OutageStore:
                 pass
             return
         self._current, self._incidents = current, incidents
+        self._revisions = revisions
 
     def _save(self) -> None:
         if not self._path:
@@ -140,7 +155,14 @@ class OutageStore:
         fd, tmp = tempfile.mkstemp(dir=directory, prefix=".outage-", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump({"current": self._current, "incidents": self._incidents}, f)
+                json.dump(
+                    {
+                        "current": self._current,
+                        "incidents": self._incidents,
+                        "revisions": self._revisions,
+                    },
+                    f,
+                )
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp, self._path)
@@ -180,11 +202,15 @@ class OutageStore:
                 )
             # Published state changes only once it is saved: on a failed save
             # both containers go back to what they were.
-            backup = (copy.deepcopy(self._current), copy.deepcopy(self._incidents))
+            backup = (
+                copy.deepcopy(self._current),
+                copy.deepcopy(self._incidents),
+                dict(self._revisions),
+            )
             try:
                 return self._apply(service, status, actor, message, eta, now)
             except BaseException:
-                self._current, self._incidents = backup
+                self._current, self._incidents, self._revisions = backup
                 raise
 
     def _apply(
@@ -196,6 +222,7 @@ class OutageStore:
         eta: Optional[str],
         now: Any,
     ) -> Dict[str, Any]:
+        self._revisions[service] = self._revisions.get(service, 0) + 1
         previous = self._current.get(service)
         was_active = previous is not None and previous["status"] != OPERATIONAL
         incident = self._open_incident(service)
@@ -263,17 +290,10 @@ class OutageStore:
     # -- views ----------------------------------------------------------------
 
     def _version(self, service: str) -> str:
-        """Changes with every update of the service, including the one that
-        resolves its incident, so a form loaded before a whole incident
-        cycle no longer matches afterwards."""
-        incident = next(
-            (i for i in reversed(self._incidents) if i["service"] == service), None
-        )
-        if incident is None:
-            return ""
-        # Opaque: the public view carries it, but no incident id.
-        raw = f"{incident['id']}:{len(incident['updates'])}"
-        return hashlib.sha256(raw.encode()).hexdigest()[:16]
+        """Changes with every change of the service, resolutions included,
+        and never repeats, so a stale form is always recognised."""
+        revision = self._revisions.get(service, 0)
+        return f"r{revision}" if revision else ""
 
     def _service_view(self, service: str) -> Dict[str, Any]:
         cur = self._current.get(service)

@@ -103,6 +103,8 @@ function card(s){
   // (clearing the field does).
   eta.value=s.eta?localInput(s.eta):"";const etaShown=eta.value;
   sel.id="status-"+s.service;msg.id="message-"+s.service;eta.id="eta-"+s.service;
+  // What the card showed when drawn: only fields changed since are drafts.
+  [sel,msg,eta].forEach(e=>{e.dataset.initial=e.value});
   const lab=(text,ctl)=>{const l=el("label",text);l.htmlFor=ctl.id;return l};
   c.appendChild(lab("Status",sel));c.appendChild(sel);
   c.appendChild(lab("Incident message (optional)",msg));c.appendChild(msg);
@@ -124,12 +126,15 @@ let refreshSeq=0;
 async function refresh(keepDrafts){
   // Only the newest refresh may draw: an older, slower one must not undo it.
   const seq=++refreshSeq;
-  const drafts={};
-  if(keepDrafts)document.querySelectorAll("#services select,#services textarea,#services input")
-    .forEach(e=>{drafts[e.id]=e.value});
   const st=await (await fetch("/api/outage",{cache:"no-store"})).json();
   const hist=await api("/api/outage/history");
   if(seq!==refreshSeq)return;
+  // Snapshot just before redrawing, so edits made during the requests
+  // count too. Only edited fields are kept: an untouched field (an ETA in
+  // particular) shows the server's current value, not a stale copy.
+  const drafts={};
+  if(keepDrafts)document.querySelectorAll("#services select,#services textarea,#services input")
+    .forEach(e=>{if(e.value!==e.dataset.initial)drafts[e.id]=e.value});
   const box=$("services");box.replaceChildren(...st.services.map(card));
   Object.entries(drafts).forEach(([id,v])=>{const e=document.getElementById(id);if(e)e.value=v});
   const body=$("history");

@@ -353,18 +353,19 @@ async def main():
     async def close_connections() -> None:
         if sftp_acceptor:
             sftp_acceptor.close()
-            # wait_closed() waits for every client to disconnect (Python
-            # 3.12+), which an idle SFTP client never does; the backends
-            # below must still be closed.
-            try:
-                await asyncio.wait_for(sftp_acceptor.wait_closed(), timeout=1.0)
-            except TimeoutError:
-                logger.info("SFTP clients still connected; closing anyway")
         for close in _backend_closers:
             try:
                 await close()
             except Exception as ex:  # noqa: BLE001 - keep closing the rest
                 logger.warning("Closing a backend failed: %s", type(ex).__name__)
+        if sftp_acceptor:
+            # wait_closed() waits for every client to disconnect (Python
+            # 3.12+), which an idle SFTP client never does; it comes after
+            # the backends so it can never keep them open.
+            try:
+                await asyncio.wait_for(sftp_acceptor.wait_closed(), timeout=1.0)
+            except TimeoutError:
+                logger.info("SFTP clients still connected; closing anyway")
 
     async def clean_up() -> None:
         if sweeper is not None:
