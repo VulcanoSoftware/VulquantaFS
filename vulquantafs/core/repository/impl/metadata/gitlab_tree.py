@@ -24,6 +24,7 @@ import base64
 import hashlib
 import json
 import logging
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -281,6 +282,13 @@ class _GitlabApi(gitlab.Gitlab):
         if spec is not None:
             self.session.proxies.update(netproxy.requests_proxies(spec))
             self.session.trust_env = False
+            # trust_env = False also skips the CA bundle variables; keep them
+            # for a self-hosted GitLab behind a private CA.
+            ca = os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get(
+                "CURL_CA_BUNDLE"
+            )
+            if ca and self.ssl_verify is True:
+                self.ssl_verify = ca
 
     def _check_redirects(self, result: requests.Response) -> None:  # type: ignore[override]
         self._last_headers = dict(result.headers)

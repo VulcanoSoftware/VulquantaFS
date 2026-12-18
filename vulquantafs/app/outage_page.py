@@ -97,7 +97,7 @@ function card(s){
   const eta=el("input");eta.type="datetime-local";
   // Start from the stored ETA: changing only the message must not drop it
   // (clearing the field does).
-  eta.value=s.eta?localInput(s.eta):"";
+  eta.value=s.eta?localInput(s.eta):"";const etaShown=eta.value;
   sel.id="status-"+s.service;msg.id="message-"+s.service;eta.id="eta-"+s.service;
   const lab=(text,ctl)=>{const l=el("label",text);l.htmlFor=ctl.id;return l};
   c.appendChild(lab("Status",sel));c.appendChild(sel);
@@ -107,15 +107,21 @@ function card(s){
   const send=async(status)=>{$("err").textContent="";try{
     await api("/api/outage/"+s.service,{method:"PUT",body:JSON.stringify({status,
       message:status==="operational"?null:(msg.value||null),
-      eta:status==="operational"||!eta.value?null:new Date(eta.value).toISOString()})});
+      eta:status==="operational"||!eta.value?null:
+        (s.eta&&eta.value===etaShown?s.eta:new Date(eta.value).toISOString())})});
     await refresh()}catch(e){if(e.message!=="expired")$("err").textContent=e.message}};
   apply.onclick=()=>send(sel.value);restore.onclick=()=>send("operational");
   row.appendChild(apply);row.appendChild(restore);c.appendChild(row);return c;
 }
+let refreshSeq=0;
 async function refresh(){
+  // Only the newest refresh may draw: an older, slower one must not undo it.
+  const seq=++refreshSeq;
   const st=await (await fetch("/api/outage",{cache:"no-store"})).json();
+  const hist=await api("/api/outage/history");
+  if(seq!==refreshSeq)return;
   const box=$("services");box.replaceChildren(...st.services.map(card));
-  const hist=await api("/api/outage/history");const body=$("history");
+  const body=$("history");
   body.replaceChildren(...hist.map(i=>{const tr=el("tr");
     const last=i.updates[i.updates.length-1];
     [i.service,i.started_at,i.started_by,i.resolved_at?i.resolved_at+" ("+i.resolved_by+")":"active",last.status]

@@ -946,12 +946,17 @@ export default function ConfigGenerator() {
   // An enabled proxy without a host (or with a bad port) is never dropped
   // silently: that would export a config that connects directly. Export is
   // blocked until it is completed or turned off.
+  // The same rules the server applies to a proxy (vulquantafs/netproxy.py).
   const incompleteProxies = (Object.keys(config.network) as ProxyService[]).filter(
     (service) => {
       const entry = config.network[service];
       return (
         entry.enabled &&
-        (entry.host.trim() === "" || entry.port < 1 || entry.port > 65535)
+        (entry.host.trim() === "" ||
+          entry.port < 1 ||
+          entry.port > 65535 ||
+          (entry.password !== "" && entry.username === "") ||
+          (entry.protocol === "socks4" && entry.password !== ""))
       );
     }
   );
@@ -2260,7 +2265,7 @@ export default function ConfigGenerator() {
               {exportBlocked && (
                 <Alert severity="error" sx={{ mb: 1 }}>
                   Finish or turn off the proxy for{" "}
-                  {incompleteProxies.join(", ")} (host and port are required)
+                  {incompleteProxies.join(", ")} (a host and a valid port are required; a password needs a username, and socks4 has no password)
                   before exporting; otherwise that service would connect
                   directly.
                 </Alert>

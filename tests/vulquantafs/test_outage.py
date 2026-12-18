@@ -414,3 +414,20 @@ class TestReviewFixes:
         assert view["status"] == "degraded" and view["message"] == "first"
         assert len(store.history()) == 1
         assert len(store.history()[0]["updates"]) == 1
+
+
+def test_history_trim_keeps_an_open_incident(tmp_path, monkeypatch):
+    import vulquantafs.outage as mod
+
+    monkeypatch.setattr(mod, "MAX_HISTORY", 3)
+    store = mod.OutageStore(str(tmp_path / "o.json"))
+    store.set_status("telegram", "degraded", "a", message="still down")
+    for _ in range(4):
+        store.set_status("github", "major_outage", "a")
+        store.set_status("github", "operational", "a")
+    history = store.history()
+    assert len(history) == 3
+    assert any(i["service"] == "telegram" and i["resolved_at"] is None for i in history)
+    store.set_status("telegram", "operational", "a")
+    resolved = [i for i in store.history() if i["service"] == "telegram"]
+    assert resolved and resolved[0]["resolved_at"] is not None

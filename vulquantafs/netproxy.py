@@ -460,6 +460,8 @@ async def _local_address(host: str, port: int) -> bytes:
                 f"{host} cannot be resolved locally (socks5 resolves names on "
                 f"this machine; use socks5h to resolve on the proxy)"
             ) from ex
+        # IPv4 first, like the runtime client (an IPv4-only proxy refuses v6).
+        infos.sort(key=lambda i: i[0] != socket.AF_INET)
         ip = ipaddress.ip_address(infos[0][4][0])
     return (b"\x01" if ip.version == 4 else b"\x04") + ip.packed
 

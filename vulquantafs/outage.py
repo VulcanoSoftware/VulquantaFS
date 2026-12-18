@@ -185,7 +185,7 @@ class OutageStore:
                     "updates": [],
                 }
                 self._incidents.append(incident)
-                del self._incidents[:-MAX_HISTORY]
+                self._trim_history()
             incident["updates"].append(
                 {
                     "at": now,
@@ -206,6 +206,20 @@ class OutageStore:
         self._save()
         logger.info("Simulated status of %s set to %s by %s", service, status, actor)
         return self._service_view(service)
+
+    def _trim_history(self) -> None:
+        """Drop the oldest *resolved* incidents beyond MAX_HISTORY; an open
+        incident is kept so a later update or resolution still finds it."""
+        excess = len(self._incidents) - MAX_HISTORY
+        if excess <= 0:
+            return
+        kept = []
+        for incident in self._incidents:
+            if excess > 0 and incident.get("resolved_at") is not None:
+                excess -= 1
+                continue
+            kept.append(incident)
+        self._incidents = kept
 
     def _open_incident(self, service: str) -> Optional[Dict[str, Any]]:
         for incident in reversed(self._incidents):

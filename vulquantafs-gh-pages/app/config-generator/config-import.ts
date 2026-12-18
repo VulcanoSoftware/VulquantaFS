@@ -73,7 +73,8 @@ const asString = (value: unknown, fallback = ""): string =>
   typeof value === "string" ? value : fallback;
 
 const asNumber = (value: unknown, fallback: number): number => {
-  const text = asString(value).trim();
+  // YAML 1.1 allows "_" in integers (3_128), as the server's loader does.
+  const text = asString(value).trim().replace(/^([+-]?\d[\d_]*)$/, (m) => m.replace(/_/g, ""));
   const number = Number(text);
   return text !== "" && Number.isFinite(number) ? number : fallback;
 };
