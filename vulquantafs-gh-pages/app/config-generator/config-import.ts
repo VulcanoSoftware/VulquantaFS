@@ -11,6 +11,7 @@
 // silently.
 
 import yaml from "js-yaml";
+import { PLAIN_SCALAR_SCHEMA, PlainScalar, serverText } from "./yaml-scalars";
 import {
   EncryptionConfig,
   PassphraseSource,
@@ -516,8 +517,10 @@ const readMemory = (raw: unknown, notes: Notes): MemoryLimitConfig => {
   return { enabled: true, max_mb: maxMb };
 };
 
-const readNetwork = (raw: unknown, notes: Notes): NetworkConfig => {
+const readNetwork = (raw: unknown, notes: Notes, typed: unknown): NetworkConfig => {
   const network = asMapping(raw);
+  // The same block read with unquoted scalars marked (see yaml-scalars.ts).
+  const typedProxies = asMapping(asMapping(typed).proxies);
   notes.unknownKeys("network", network, ["enabled", "proxies"]);
   const result = Object.fromEntries(
     PROXY_SERVICES.map((s) => [s, newProxyEntry()])
@@ -555,8 +558,21 @@ const readNetwork = (raw: unknown, notes: Notes): NetworkConfig => {
       }
       port = explicit;
     }
-    let username = asString(data.username);
-    let password = asString(data.password);
+    // A credential is the text the server ends up with: an unquoted 0123 is
+    // "83" there, an unquoted null is no credential, a quoted '0123' stays.
+    const typedEntry = asMapping(typedProxies[service]);
+    let inexact = false;
+    const credential = (key: "username" | "password"): string => {
+      const typedValue = typedEntry[key];
+      if (typedValue instanceof PlainScalar) {
+        const resolved = serverText(typedValue);
+        if (!resolved.exact) inexact = true;
+        return resolved.text ?? "";
+      }
+      return asString(data[key]);
+    };
+    let username = credential("username");
+    let password = credential("password");
     const url = asString(data.url).trim();
     if (url !== "") {
       try {
@@ -584,25 +600,10 @@ const readNetwork = (raw: unknown, notes: Notes): NetworkConfig => {
       notes.add(`${path}: protocol '${protocol}' is not usable here and the proxy was left out`);
       return;
     }
-    // The importer reads every scalar as text, so it cannot tell a quoted
-    // credential from an unquoted number or null, which the server reads as
-    // a number ("12_34" -> 1234) or as no credential. Say so instead of
-    // silently changing a working login.
-    // Ambiguous when the server would read a different text: an integer it
-    // respells (0123 octal, 1_000, 0x1F, 1:30), a null or a boolean.
-    const ambiguous = (v: string) => {
-      const n = yamlInt(v);
-      return (
-        (n !== null && String(n) !== v.trim()) ||
-        ["null", "~", "true", "false", "yes", "no", "on", "off"].includes(
-          v.trim().toLowerCase()
-        )
-      );
-    };
-    if (ambiguous(username) || ambiguous(password)) {
+    if (inexact && url === "") {
       notes.add(
-        `${path}: the username or password looks like a number, null or boolean. ` +
-          "It was kept as the exact text; check it against your running server."
+        `${path}: the username or password is an unquoted date or time, which the ` +
+          "server reads differently; it was kept as written. Quote it to be sure."
       );
     }
     entry.protocol = protocol as ProxyEntry["protocol"];
@@ -885,7 +886,11 @@ export const importConfig = (text: string): ImportedConfig => {
   config.vulquantafs.cache = readCache(app.cache, notes);
   config.vulquantafs.listing = readListing(app.listing, notes);
   config.vulquantafs.memory = readMemory(app.memory, notes);
-  config.network = readNetwork(doc.network, notes);
+  config.network = readNetwork(
+    doc.network,
+    notes,
+    asMapping(yaml.load(text, { schema: PLAIN_SCALAR_SCHEMA })).network
+  );
   config.vulquantafs.encryption = readEncryption(
     app.encryption,
     config.vulquantafs.encryption,
