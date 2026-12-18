@@ -101,6 +101,8 @@ allocated (this slows the server down, so use it only while diagnosing). The
 
 ## 2. Docker Compose Deployment
 
+If you use a proxy that runs on the host itself, see [Proxies: a proxy on the Docker host](./proxies.md#a-proxy-on-the-docker-host): inside the container `127.0.0.1` is not the host.
+
 Here is a production-ready `docker-compose.yml` including both the backend server and frontend nginx container:
 
 ```yaml

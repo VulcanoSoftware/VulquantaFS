@@ -47,6 +47,27 @@ When a service has several destinations (several GitLab instances), the proxy co
 - The proxy settings apply to the Telethon and Pyrogram clients, the Discord client and its CDN downloads, and the GitHub and GitLab metadata repositories. Other outgoing traffic (for example your own `docker pull`) is not covered.
 - GitHub support sets the connection class of the PyGithub library, which is process-wide; one GitHub proxy applies to all GitHub repositories.
 
+## A proxy on the Docker host
+
+Inside a container, `127.0.0.1` and `localhost` are the container itself, not the machine Docker runs on. A proxy that runs on the host is therefore not reachable as `127.0.0.1`; the startup check then says so. Pick one of these:
+
+1. **Use `host.docker.internal`** as the proxy host. Docker Desktop provides it; on Linux add it yourself:
+
+   ```yaml
+   services:
+     vulquantafs:
+       extra_hosts:
+         - "host.docker.internal:host-gateway"
+   ```
+
+   (`docker run --add-host=host.docker.internal:host-gateway ...`). The proxy on the host must then listen on the Docker bridge, not only on `127.0.0.1`: bind it to `0.0.0.0` (behind a firewall) or to the bridge address (usually `172.17.0.1`).
+
+2. **Share the host network** with `network_mode: host` (`docker run --network host`). Then `127.0.0.1` is the host, and a proxy bound to `127.0.0.1` works as is. The VulquantaFS ports are then published directly on the host.
+
+3. **Run the proxy as its own container** in the same Compose project and use its service name as the host, for example `host: tor` with `protocol: socks5h` and `port: 9050`.
+
+`127.0.0.1` inside the container is right only when the proxy shares the container's network (for example `network_mode: "service:proxy"`).
+
 ## Downgrading
 
 The `network` block and the kill switch are enforced by this version of VulquantaFS, not by the config file. An older version ignores the block and starts its clients without a proxy, even with the same config. If you need traffic to go only through the proxy, enforce that outside the application as well (firewall or container network), especially before running an older version.

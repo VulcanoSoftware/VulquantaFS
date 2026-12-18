@@ -414,6 +414,42 @@ def reset_github_proxy() -> None:
     Requester.resetConnectionClasses()
 
 
+# --- containers --------------------------------------------------------------
+
+
+def in_container() -> bool:
+    """True inside a Docker or Podman container (the image sets the env)."""
+    return (
+        os.environ.get("VULQUANTAFS_IN_CONTAINER") == "1"
+        or os.path.exists("/.dockerenv")
+        or os.path.exists("/run/.containerenv")
+    )
+
+
+def is_loopback(host: str) -> bool:
+    import ipaddress
+
+    if host.strip().lower().rstrip(".") == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def container_hint(host: str) -> str:
+    """Why a proxy on 127.0.0.1 fails in a container, and what to use."""
+    if not (in_container() and is_loopback(host)):
+        return ""
+    return (
+        "; VulquantaFS runs in a container, where 127.0.0.1 is the container "
+        "itself, not the host. For a proxy on the host use host.docker.internal "
+        "(on Linux add --add-host=host.docker.internal:host-gateway, or "
+        "extra_hosts in Compose) and let the proxy listen on the Docker bridge, "
+        "or run the container with network_mode: host"
+    )
+
+
 # --- handshake probe --------------------------------------------------------
 
 
@@ -451,7 +487,8 @@ async def probe(
         raise
     except (TimeoutError, OSError, ssl.SSLError, ValueError) as ex:
         raise ProxyUnavailable(
-            f"{spec.scheme} proxy {spec.host}:{spec.port} is not reachable ({type(ex).__name__})"
+            f"{spec.scheme} proxy {spec.host}:{spec.port} is not reachable "
+            f"({type(ex).__name__}){container_hint(spec.host)}"
         ) from None
     finally:
         if writer is not None:

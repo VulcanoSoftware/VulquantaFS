@@ -534,3 +534,23 @@ def test_the_github_proxy_keeps_connection_reuse():
         assert Requester._Requester__persist is True  # type: ignore[attr-defined]
     finally:
         reset_github_proxy()
+
+
+class TestContainerHint:
+    async def test_a_loopback_proxy_in_a_container_explains_the_host_route(
+        self, monkeypatch
+    ):
+        monkeypatch.setenv("VULQUANTAFS_IN_CONTAINER", "1")
+        spec = ProxySpec.parse(f"socks5h://127.0.0.1:{free_port()}")
+        with pytest.raises(ProxyUnavailable, match="host.docker.internal"):
+            await probe(spec, "127.0.0.1", 1)
+
+    async def test_no_hint_outside_a_container_or_for_other_hosts(self, monkeypatch):
+        import vulquantafs.netproxy as mod
+
+        monkeypatch.setattr(mod, "in_container", lambda: False)
+        assert mod.container_hint("127.0.0.1") == ""
+        monkeypatch.setattr(mod, "in_container", lambda: True)
+        assert mod.container_hint("proxy.lan") == ""
+        assert mod.container_hint("localhost") != ""
+        assert mod.container_hint("::1") != ""

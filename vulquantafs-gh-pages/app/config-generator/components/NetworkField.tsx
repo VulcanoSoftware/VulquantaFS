@@ -34,6 +34,9 @@ export function NetworkField({
   const portInvalid =
     !Number.isInteger(value.port) || value.port < 1 || value.port > 65535;
   const hostMissing = value.enabled && value.host.trim() === "";
+  const loopback = /^(localhost|127(\.\d{1,3}){3}|::1|\[::1\])$/i.test(
+    value.host.trim()
+  );
 
   return (
     <Box sx={{ mb: 2 }}>
@@ -67,7 +70,13 @@ export function NetworkField({
               value={value.host}
               onChange={(e) => set("host", e.target.value)}
               error={hostMissing}
-              helperText={hostMissing ? "Required" : undefined}
+              helperText={
+                hostMissing
+                  ? "Required"
+                  : loopback
+                    ? "In Docker this is the container itself; for a proxy on the host use host.docker.internal"
+                    : undefined
+              }
               width={240}
             />
             <ConfigTextField
