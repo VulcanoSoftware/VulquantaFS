@@ -531,6 +531,6 @@ def test_the_github_proxy_keeps_connection_reuse():
 
     try:
         install_github_proxy(ProxySpec.parse("http://127.0.0.1:3128"))
-        assert Requester._Requester__persist is True
+        assert Requester._Requester__persist is True  # type: ignore[attr-defined]
     finally:
         reset_github_proxy()
