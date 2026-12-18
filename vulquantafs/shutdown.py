@@ -35,6 +35,7 @@ class Shutdown:
         self._on_request: List[Callable[[], None]] = []
         self.requested = asyncio.Event()
         self.signals = 0
+        self.requested_at: Optional[float] = None
         self.problems: List[str] = []
 
     def add_step(self, label: str, step: Callable[[], Awaitable[None]]) -> None:
@@ -54,6 +55,7 @@ class Shutdown:
                     callback()
                 except Exception as ex:  # noqa: BLE001 - never block the shutdown
                     logger.warning("Stopping a listener failed: %s", type(ex).__name__)
+            self.requested_at = time.monotonic()
             self.requested.set()
         else:
             logger.warning(
@@ -74,9 +76,18 @@ class Shutdown:
                     ),
                 )
 
+    def remaining(self) -> float:
+        """Seconds left of the one budget that starts at the first signal."""
+        start = self.requested_at if self.requested_at is not None else time.monotonic()
+        return max(0.0, start + self.timeout_s - time.monotonic())
+
     async def run(self) -> bool:
-        """Run every step; ``True`` when all of them finished cleanly in time."""
-        deadline = time.monotonic() + self.timeout_s
+        """Run every step; ``True`` when all of them finished cleanly in time.
+
+        The budget started at the first signal, so time already spent
+        draining HTTP connections counts against it.
+        """
+        deadline = time.monotonic() + self.remaining()
         for label, step in self._steps:
             remaining = deadline - time.monotonic()
             logger.info("%s...", label)

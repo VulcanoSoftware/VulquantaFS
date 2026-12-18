@@ -1,7 +1,7 @@
 "use client";
 
 import { Alert, Box, Button, Chip, Container, Typography } from "@mui/material";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ConfigTextField } from "../config-generator/components/ConfigTextField";
 
 type Service = {
@@ -27,17 +27,28 @@ export default function OutagePage() {
   const [services, setServices] = useState<Service[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // Only the latest request may write the result: an older, slower answer
+  // for another server must not replace it.
+  const latest = useRef<AbortController | null>(null);
+
   const base = server.trim().replace(/\/+$/, "");
 
   const load = async () => {
+    latest.current?.abort();
+    const controller = new AbortController();
+    latest.current = controller;
     setError(null);
     setServices(null);
     try {
-      const res = await fetch(`${base}/api/outage`);
+      const res = await fetch(`${base}/api/outage`, {
+        signal: controller.signal,
+      });
       if (!res.ok) throw new Error(`The server answered ${res.status}`);
       const data = await res.json();
+      if (latest.current !== controller) return;
       setServices(Array.isArray(data.services) ? data.services : []);
     } catch (err) {
+      if (latest.current !== controller) return;
       setError(
         `${err instanceof Error ? err.message : String(err)}. ` +
           "The server must be reachable from this browser and allow cross-origin reads."

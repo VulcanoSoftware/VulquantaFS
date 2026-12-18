@@ -72,13 +72,21 @@ $("loginform").onsubmit=async ev=>{
       body:JSON.stringify({username:$("u").value,password:$("p").value}),credentials:"omit"});
     if(!r.ok)throw new Error("Login failed.");
     token=(await r.json()).token;
-    const me=await api("/api/outage/session");
+    let me;
+    try{me=await api("/api/outage/session")}
+    catch(e){if(e.message!=="expired"){logout("This account is not an administrator.")}return}
     $("who").textContent="Signed in as "+me.user;
     $("login").classList.add("hidden");$("dash").classList.remove("hidden");$("p").value="";
-    await refresh();
-  }catch(e){if(e.message!=="expired"){token=null;$("loginerr").textContent=
-    e.message==="Login failed."?e.message:"This account is not an administrator."}}
+    try{await refresh()}
+    catch(e){if(e.message!=="expired")logout("Could not load the status: "+e.message)}
+  }catch(e){token=null;$("loginerr").textContent=e.message==="Login failed."?e.message:"Could not reach the server."}
 };
+function localInput(iso){
+  // ISO (UTC) -> the value a datetime-local input expects, in local time.
+  const d=new Date(iso);if(isNaN(d))return "";
+  const p=n=>String(n).padStart(2,"0");
+  return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())+"T"+p(d.getHours())+":"+p(d.getMinutes());
+}
 function card(s){
   const c=el("div",undefined,"card");const h=el("h2",s.service+" ");
   h.appendChild(el("span",s.status.replace("_"," "),"badge "+s.status));c.appendChild(h);
@@ -87,9 +95,14 @@ function card(s){
   const sel=el("select");STATUSES.forEach(v=>{const o=el("option",v.replace("_"," "));o.value=v;if(v===s.status)o.selected=true;sel.appendChild(o)});
   const msg=el("textarea");msg.rows=2;msg.maxLength=500;msg.value=s.message||"";
   const eta=el("input");eta.type="datetime-local";
-  c.appendChild(el("label","Status"));c.appendChild(sel);
-  c.appendChild(el("label","Incident message (optional)"));c.appendChild(msg);
-  c.appendChild(el("label","Estimated resolution (optional, local time)"));c.appendChild(eta);
+  // Start from the stored ETA: changing only the message must not drop it
+  // (clearing the field does).
+  eta.value=s.eta?localInput(s.eta):"";
+  sel.id="status-"+s.service;msg.id="message-"+s.service;eta.id="eta-"+s.service;
+  const lab=(text,ctl)=>{const l=el("label",text);l.htmlFor=ctl.id;return l};
+  c.appendChild(lab("Status",sel));c.appendChild(sel);
+  c.appendChild(lab("Incident message (optional)",msg));c.appendChild(msg);
+  c.appendChild(lab("Estimated resolution (optional, local time)",eta));c.appendChild(eta);
   const row=el("p");const apply=el("button","Apply");const restore=el("button","Restore operational","secondary");
   const send=async(status)=>{$("err").textContent="";try{
     await api("/api/outage/"+s.service,{method:"PUT",body:JSON.stringify({status,

@@ -56,7 +56,7 @@ def setup_logging(
         _installed = True
 
 
-def flush_logging() -> None:
+def flush_logging(timeout_s: float = 2.0) -> None:
     """Write every queued record out and switch to direct writing.
 
     The listener thread would otherwise lose the last lines (the shutdown
@@ -66,7 +66,11 @@ def flush_logging() -> None:
     with _lock:
         if _listener is None or _handler is None:
             return
-        _listener.stop()  # drains the queue, then joins the thread
+        # stop() drains the queue and joins the writer thread without a
+        # timeout; if console I/O is stuck, give up after timeout_s.
+        stopper = threading.Thread(target=_listener.stop, daemon=True)
+        stopper.start()
+        stopper.join(timeout_s)
         _listener = None
         root = logging.getLogger()
         if _queue_handler is not None:

@@ -282,15 +282,17 @@ async def _serve_until_shutdown(app, config: Config, shutdown: Shutdown) -> None
         return
     for server in list(_servers):
         server.should_exit = True
-    budget = config.vulquantafs.shutdown_timeout_s
-    done, _ = await asyncio.wait({serve}, timeout=budget)
+    # One budget for everything: HTTP draining gets at most half of what is
+    # left, so the cleanup steps in Shutdown.run() keep the rest.
+    drain = shutdown.remaining() / 2
+    done, _ = await asyncio.wait({serve}, timeout=drain)
     if not done:
         logging.getLogger(__name__).warning(
-            "HTTP connections still open after %g s; closing them", budget
+            "HTTP connections still open after %g s; closing them", drain
         )
         for server in list(_servers):
             server.force_exit = True
-        await asyncio.wait({serve}, timeout=5)
+        await asyncio.wait({serve}, timeout=min(1.0, shutdown.remaining() / 4))
     if serve.done() and not serve.cancelled():
         serve.result()
 
@@ -381,7 +383,7 @@ async def main():
         await _serve_until_shutdown(app, config, shutdown)
     finally:
         await shutdown.run()
-        flush_logging()
+        await asyncio.to_thread(flush_logging)
 
 
 def run() -> None:

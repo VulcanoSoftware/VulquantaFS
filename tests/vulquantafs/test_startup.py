@@ -195,3 +195,14 @@ class TestContent:
         d["vulquantafs"].pop("memory")
         report = startup.render(Config.from_dict(d))
         assert "none (bounded buffers only)" in report and "telegram: direct" in report
+
+
+def test_url_password_containing_an_at_sign_is_fully_masked():
+    from vulquantafs.redact import mask_text
+
+    assert (
+        mask_text("https://user:pa@ss@gitlab.example/x")
+        == "https://***@gitlab.example/x"
+    )
+    assert mask_text("https://u:p@h/a@b") == "https://***@h/a@b"
+    assert mask_text("http://h/plain") == "http://h/plain"

@@ -22,6 +22,7 @@ import asyncio
 import ctypes
 import gc
 import logging
+import math
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Mapping, Optional
@@ -65,10 +66,11 @@ class MemoryConfig:
         if (
             isinstance(timeout, bool)
             or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
             or timeout <= 0
         ):
             raise ValueError(
-                "vulquantafs.memory.defer_timeout_s must be a positive number"
+                "vulquantafs.memory.defer_timeout_s must be a finite positive number"
             )
         return cls(max_mb=max_mb, defer_timeout_s=float(timeout))
 

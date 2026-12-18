@@ -58,3 +58,16 @@ def test_network_and_memory_blocks_are_validated_at_startup():
         cfg(vq_memory={"max_mb": 5})
     with pytest.raises(ValueError, match="shutdown_timeout_s"):
         cfg(vq_shutdown_timeout_s=0)
+
+
+def test_non_finite_timeouts_are_rejected():
+    import pytest
+
+    from vulquantafs.config import TGFSConfig
+    from vulquantafs.utils.memlimit import MemoryConfig
+
+    for bad in (float("inf"), float("nan")):
+        with pytest.raises(ValueError):
+            MemoryConfig.from_dict({"max_mb": 128, "defer_timeout_s": bad})
+        with pytest.raises(ValueError):
+            TGFSConfig.from_dict({"shutdown_timeout_s": bad})

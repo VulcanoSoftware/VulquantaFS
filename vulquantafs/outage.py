@@ -13,6 +13,7 @@ restart.  Adding a service is one entry in :data:`SERVICES`.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -55,11 +56,13 @@ def _clean_eta(eta: Optional[str]) -> Optional[str]:
         return None
     try:
         parsed = datetime.fromisoformat(str(eta).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc).isoformat(timespec="seconds")
     except ValueError:
         raise OutageError("eta must be an ISO 8601 date and time") from None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc).isoformat(timespec="seconds")
+    except OverflowError:  # year 1 / 9999 edges after the UTC conversion
+        raise OutageError("eta is outside the supported date range") from None
 
 
 class OutageStore:
@@ -142,51 +145,67 @@ class OutageStore:
         message, eta = _clean_message(message), _clean_eta(eta)
         now = _utc(self._clock())
         with self._lock:
-            previous = self._current.get(service)
-            was_active = previous is not None and previous["status"] != OPERATIONAL
-            incident = self._open_incident(service)
-            if status == OPERATIONAL:
-                self._current.pop(service, None)
-                if incident is not None:
-                    incident["resolved_at"], incident["resolved_by"] = now, actor
-                    incident["updates"].append(
-                        {"at": now, "by": actor, "status": status, "message": message}
-                    )
-            else:
-                if not was_active or incident is None:
-                    incident = {
-                        "id": uuid.uuid4().hex[:12],
-                        "service": service,
-                        "started_at": now,
-                        "started_by": actor,
-                        "resolved_at": None,
-                        "resolved_by": None,
-                        "updates": [],
-                    }
-                    self._incidents.append(incident)
-                    del self._incidents[:-MAX_HISTORY]
+            # Published state changes only once it is saved: on a failed save
+            # both containers go back to what they were.
+            backup = (copy.deepcopy(self._current), copy.deepcopy(self._incidents))
+            try:
+                return self._apply(service, status, actor, message, eta, now)
+            except BaseException:
+                self._current, self._incidents = backup
+                raise
+
+    def _apply(
+        self,
+        service: str,
+        status: str,
+        actor: str,
+        message: Optional[str],
+        eta: Optional[str],
+        now: Any,
+    ) -> Dict[str, Any]:
+        previous = self._current.get(service)
+        was_active = previous is not None and previous["status"] != OPERATIONAL
+        incident = self._open_incident(service)
+        if status == OPERATIONAL:
+            self._current.pop(service, None)
+            if incident is not None:
+                incident["resolved_at"], incident["resolved_by"] = now, actor
                 incident["updates"].append(
-                    {
-                        "at": now,
-                        "by": actor,
-                        "status": status,
-                        "message": message,
-                        "eta": eta,
-                    }
+                    {"at": now, "by": actor, "status": status, "message": message}
                 )
-                self._current[service] = {
+        else:
+            if not was_active or incident is None:
+                incident = {
+                    "id": uuid.uuid4().hex[:12],
+                    "service": service,
+                    "started_at": now,
+                    "started_by": actor,
+                    "resolved_at": None,
+                    "resolved_by": None,
+                    "updates": [],
+                }
+                self._incidents.append(incident)
+                del self._incidents[:-MAX_HISTORY]
+            incident["updates"].append(
+                {
+                    "at": now,
+                    "by": actor,
                     "status": status,
                     "message": message,
                     "eta": eta,
-                    "since": incident["started_at"],
-                    "updated_at": now,
-                    "incident": incident["id"],
                 }
-            self._save()
-            logger.info(
-                "Simulated status of %s set to %s by %s", service, status, actor
             )
-            return self._service_view(service)
+            self._current[service] = {
+                "status": status,
+                "message": message,
+                "eta": eta,
+                "since": incident["started_at"],
+                "updated_at": now,
+                "incident": incident["id"],
+            }
+        self._save()
+        logger.info("Simulated status of %s set to %s by %s", service, status, actor)
+        return self._service_view(service)
 
     def _open_incident(self, service: str) -> Optional[Dict[str, Any]]:
         for incident in reversed(self._incidents):

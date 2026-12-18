@@ -28,7 +28,9 @@ _SAFE_KEY = re.compile(
     re.IGNORECASE,
 )
 _URL_USERINFO = re.compile(
-    r"(?P<scheme>[a-z][a-z0-9+.\-]*://)[^/\s:@]*(?::[^/\s@]*)?@", re.IGNORECASE
+    # Everything up to the LAST "@" of the authority: a password may hold "@".
+    r"(?P<scheme>[a-z][a-z0-9+.\-]*://)[^/?#\s]*@",
+    re.IGNORECASE,
 )
 _MIN_SECRET_LEN = 4
 

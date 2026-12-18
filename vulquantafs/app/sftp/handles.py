@@ -9,7 +9,6 @@ from typing import AsyncIterator, Awaitable, Callable, List, Optional
 
 from vulquantafs.core import Ops
 from vulquantafs.errors import TechnicalError
-from vulquantafs.utils import memlimit
 
 logger = logging.getLogger(__name__)
 
@@ -242,10 +241,8 @@ class WriteHandle(Handle):
         return self._size
 
     async def write(self, offset: int, data: bytes) -> None:
-        if self._task is None and data:
-            # The first write starts the upload: where a configured memory
-            # budget defers new work (never while holding the handle lock).
-            await memlimit.admit(f"SFTP upload of {self._path}")
+        # The memory budget defers the upload itself, at the one boundary in
+        # core.ops (_upload); admitting here as well would delay it twice.
         try:
             async with self._lock:
                 if self._closed:

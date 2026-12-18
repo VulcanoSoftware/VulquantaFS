@@ -90,7 +90,13 @@ jobs:
       # branch simply means there are none.
       - name: Add the pull request previews
         run: |
-          if git ls-remote --exit-code --heads origin pr-previews >/dev/null 2>&1; then
+          rc=0; git ls-remote --exit-code --heads origin pr-previews >/dev/null 2>&1 || rc=$?
+          # 2 = there is no preview branch; any other failure must not
+          # silently publish a site without the existing previews.
+          if [ "$rc" != 0 ] && [ "$rc" != 2 ]; then
+            echo "could not list the preview branch (exit $rc)"; exit 1
+          fi
+          if [ "$rc" = 0 ]; then
             git fetch --depth 1 origin pr-previews
             git worktree add --detach previews FETCH_HEAD
             if [ -d previews/pr-preview ]; then

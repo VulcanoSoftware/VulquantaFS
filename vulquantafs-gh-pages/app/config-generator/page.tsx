@@ -773,7 +773,7 @@ export default function ConfigGenerator() {
     const proxies = (Object.keys(config.network) as ProxyService[]).reduce(
       (acc, service) => {
         const entry = config.network[service];
-        if (!entry.enabled || entry.host.trim() === "") return acc;
+        if (!entry.enabled) return acc;
         acc[service] = {
           protocol: entry.protocol,
           host: entry.host.trim(),
@@ -942,6 +942,20 @@ export default function ConfigGenerator() {
   };
 
   const generateYaml = () => yaml.dump(buildConfigForYaml(), { indent: 2 });
+
+  // An enabled proxy without a host (or with a bad port) is never dropped
+  // silently: that would export a config that connects directly. Export is
+  // blocked until it is completed or turned off.
+  const incompleteProxies = (Object.keys(config.network) as ProxyService[]).filter(
+    (service) => {
+      const entry = config.network[service];
+      return (
+        entry.enabled &&
+        (entry.host.trim() === "" || entry.port < 1 || entry.port > 65535)
+      );
+    }
+  );
+  const exportBlocked = incompleteProxies.length > 0;
 
   const generateRedactedYaml = () =>
     yaml.dump(redactSecrets(buildConfigForYaml()), { indent: 2 });
@@ -2243,8 +2257,17 @@ export default function ConfigGenerator() {
             </Typography>
 
             <Box sx={{ mb: 2 }}>
+              {exportBlocked && (
+                <Alert severity="error" sx={{ mb: 1 }}>
+                  Finish or turn off the proxy for{" "}
+                  {incompleteProxies.join(", ")} (host and port are required)
+                  before exporting; otherwise that service would connect
+                  directly.
+                </Alert>
+              )}
               <Button
                 fullWidth
+                disabled={exportBlocked}
                 variant="contained"
                 startIcon={<Download />}
                 onClick={downloadConfig}
@@ -2255,6 +2278,7 @@ export default function ConfigGenerator() {
               <Button
                 fullWidth
                 variant="outlined"
+                disabled={exportBlocked}
                 startIcon={<ContentCopy />}
                 onClick={copyToClipboard}
                 sx={{ mb: 1 }}
@@ -2264,6 +2288,7 @@ export default function ConfigGenerator() {
               <Button
                 fullWidth
                 variant="outlined"
+                disabled={exportBlocked}
                 startIcon={<BugReport />}
                 onClick={downloadRedactedConfig}
                 sx={{ mb: 1 }}

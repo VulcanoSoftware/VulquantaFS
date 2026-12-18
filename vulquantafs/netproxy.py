@@ -444,6 +444,26 @@ async def probe(
                 pass
 
 
+async def _local_address(host: str, port: int) -> bytes:
+    """The SOCKS5 address field (type byte + address) for ``host``, resolved here."""
+    import ipaddress
+
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            infos = await asyncio.get_running_loop().getaddrinfo(
+                host, port, type=socket.SOCK_STREAM
+            )
+        except OSError as ex:
+            raise ProxyUnavailable(
+                f"{host} cannot be resolved locally (socks5 resolves names on "
+                f"this machine; use socks5h to resolve on the proxy)"
+            ) from ex
+        ip = ipaddress.ip_address(infos[0][4][0])
+    return (b"\x01" if ip.version == 4 else b"\x04") + ip.packed
+
+
 async def _socks5(
     r: asyncio.StreamReader,
     w: asyncio.StreamWriter,
@@ -464,8 +484,13 @@ async def _socks5(
         w.write(b"\x01" + bytes([len(user)]) + user + bytes([len(pw)]) + pw)
         if (await _read_exact(r, 2))[1] != 0:
             raise ProxyUnavailable("the SOCKS5 proxy rejected the credentials")
-    name = host.encode()
-    w.write(b"\x05\x01\x00\x03" + bytes([len(name)]) + name + struct.pack("!H", port))
+    if spec.rdns:
+        # socks5h: the proxy resolves the name.
+        target = b"\x03" + bytes([len(host.encode())]) + host.encode()
+    else:
+        # socks5: like the runtime client, resolve here and send the address.
+        target = await _local_address(host, port)
+    w.write(b"\x05\x01\x00" + target + struct.pack("!H", port))
     head = await _read_exact(r, 4)
     if head[1] != 0:
         raise ProxyUnavailable(

@@ -95,7 +95,12 @@ jobs:
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
           for attempt in 1 2 3 4 5; do
             rm -rf data
-            if git ls-remote --exit-code --heads origin "$PREVIEW_BRANCH" >/dev/null 2>&1; then
+            rc=0; git ls-remote --exit-code --heads origin "$PREVIEW_BRANCH" >/dev/null 2>&1 || rc=$?
+            # 2 = no such branch (first preview); anything else is an error
+            if [ "$rc" != 0 ] && [ "$rc" != 2 ]; then
+              echo "could not reach the repository (git ls-remote exit $rc)"; exit 1
+            fi
+            if [ "$rc" = 0 ]; then
               git clone --quiet --depth 1 --branch "$PREVIEW_BRANCH" \
                 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
             else
@@ -142,7 +147,7 @@ jobs:
           | Pull request | #${PR} |
           | Branch | \`${BRANCH}\` |
           | Commit | \`${SHA:0:7}\` |
-          | Status | Deployed (the site updates within a few minutes) |
+          | Status | Published to the preview branch; the Pages deployment is queued (see the [Pages runs](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/gh-pages.yml)); the URLs work once it succeeds |
           | Frontend | ${BASE}/ |
           | Documentation | ${BASE}/docs/ |
 
@@ -195,8 +200,11 @@ jobs:
           git config --global user.name "github-actions[bot]"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
           URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          if ! git ls-remote --exit-code --heads "$URL" "$PREVIEW_BRANCH" >/dev/null 2>&1; then
+          rc=0; git ls-remote --exit-code --heads "$URL" "$PREVIEW_BRANCH" >/dev/null 2>&1 || rc=$?
+          if [ "$rc" = 2 ]; then
             echo "no preview branch, nothing to clean up"; exit 0
+          elif [ "$rc" != 0 ]; then
+            echo "could not reach the repository (git ls-remote exit $rc)"; exit 1
           fi
           for attempt in 1 2 3 4 5; do
             rm -rf data
@@ -217,5 +225,5 @@ jobs:
           ID=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" --paginate \
             --jq "[.[] | select(.body | contains(\"${MARKER}\"))][0].id // empty")
           [ -z "$ID" ] && exit 0
-          printf '%s\n### Pages preview\n\nThe preview of #%s was removed because the pull request is closed.\n' "$MARKER" "$PR" > body.md
+          printf '%s\n### Pages preview\n\nThe preview of #%s was removed from the preview branch because the pull request is closed; the Pages redeployment is queued (see the [Pages runs](%s/%s/actions/workflows/gh-pages.yml)).\n' "$MARKER" "$PR" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" > body.md
           gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${ID}" -F body=@body.md >/dev/null

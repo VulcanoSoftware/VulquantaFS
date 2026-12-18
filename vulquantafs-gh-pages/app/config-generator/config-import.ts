@@ -469,7 +469,15 @@ const readTransfer = (
 const readMemory = (raw: unknown, notes: Notes): MemoryLimitConfig => {
   const data = asMapping(raw);
   notes.unknownKeys("vulquantafs.memory", data, ["max_mb", "defer_timeout_s"]);
-  if (data.max_mb === undefined) return { enabled: false, max_mb: 1024 };
+  // YAML null (read as a string by the failsafe schema) means "no budget".
+  const raw_mb = data.max_mb;
+  if (
+    raw_mb === undefined ||
+    raw_mb === null ||
+    (typeof raw_mb === "string" && ["", "null", "~", "Null", "NULL"].includes(raw_mb.trim()))
+  ) {
+    return { enabled: false, max_mb: 1024 };
+  }
   if (data.defer_timeout_s !== undefined) {
     notes.add("vulquantafs.memory.defer_timeout_s is not part of this form and was left out");
   }
@@ -500,7 +508,11 @@ const readNetwork = (raw: unknown, notes: Notes): NetworkConfig => {
     const entry: ProxyEntry = { ...newProxyEntry() };
     let protocol = asString(data.protocol).trim().toLowerCase();
     let host = asString(data.host).trim();
-    let port = asNumber(data.port, 1080);
+    // Same defaults as the server (vulquantafs/netproxy.py).
+    const DEFAULT_PORT: Record<string, number> = {
+      socks4: 1080, socks5: 1080, socks5h: 1080, http: 8080, https: 8080,
+    };
+    let port = asNumber(data.port, DEFAULT_PORT[protocol] ?? 1080);
     let username = asString(data.username);
     let password = asString(data.password);
     const url = asString(data.url).trim();
@@ -508,8 +520,16 @@ const readNetwork = (raw: unknown, notes: Notes): NetworkConfig => {
       try {
         const parsed = new URL(url);
         protocol = parsed.protocol.replace(":", "").toLowerCase();
-        host = parsed.hostname;
-        port = parsed.port !== "" ? Number(parsed.port) : port;
+        // IPv6 hosts come back as "[::1]"; the field holds the bare address.
+        host = parsed.hostname.replace(/^\[(.*)\]$/, "$1");
+        // URL.port is "" for the scheme's own default (http :80, https :443),
+        // so read an explicit port from the text itself.
+        const explicit = url.match(/^[a-z0-9+.-]+:\/\/[^/?#]*?:(\d+)(?:[/?#]|$)/i);
+        port = explicit
+          ? Number(explicit[1])
+          : parsed.port !== ""
+            ? Number(parsed.port)
+            : DEFAULT_PORT[protocol] ?? port;
         username = decodeURIComponent(parsed.username);
         password = decodeURIComponent(parsed.password);
       } catch {
@@ -523,7 +543,7 @@ const readNetwork = (raw: unknown, notes: Notes): NetworkConfig => {
       return;
     }
     entry.protocol = protocol as ProxyEntry["protocol"];
-    entry.host = host;
+    entry.host = host.replace(/^\[(.*)\]$/, "$1");
     entry.port = port;
     entry.username = username;
     entry.password = password;

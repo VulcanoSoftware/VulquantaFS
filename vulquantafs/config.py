@@ -975,9 +975,12 @@ class TGFSConfig:
         if (
             isinstance(shutdown_timeout, bool)
             or not isinstance(shutdown_timeout, (int, float))
+            or not math.isfinite(shutdown_timeout)
             or shutdown_timeout <= 0
         ):
-            raise ValueError("vulquantafs.shutdown_timeout_s must be a positive number")
+            raise ValueError(
+                "vulquantafs.shutdown_timeout_s must be a finite positive number"
+            )
         metadata_config: Dict[str, MetadataConfigDict] = data.get("metadata", {})
 
         return cls(

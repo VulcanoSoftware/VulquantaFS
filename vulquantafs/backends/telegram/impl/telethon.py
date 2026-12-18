@@ -124,9 +124,15 @@ class _RPCOnlyTelegramClient(TelegramClient):
 
 class TelethonAPI(ITDLibClient):
     async def close(self) -> None:
-        await asyncio.gather(
-            *(_disconnect_after_startup_failure(c) for c in self._transfer_clients)
+        # A normal disconnect, awaited to the end: the shutdown budget (not a
+        # best-effort timeout) bounds it, so "closed" really means closed.
+        results = await asyncio.gather(
+            *(c.disconnect() for c in self._transfer_clients),
+            return_exceptions=True,
         )
+        for result in results:
+            if isinstance(result, Exception):
+                logger.warning("Telegram disconnect failed (%s)", type(result).__name__)
 
     def __init__(
         self,

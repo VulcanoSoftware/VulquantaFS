@@ -186,3 +186,13 @@ class TestRealProcess:
             and "Shutdown completed successfully." in err
         )
         assert "Traceback" not in err
+
+
+async def test_remaining_budget_counts_from_the_first_signal():
+    import time
+
+    sd, _ = make(timeout=5.0)
+    assert 4.9 < sd.remaining() <= 5.0  # not requested yet: the full budget
+    sd.handle_signal("SIGINT")
+    sd.requested_at = time.monotonic() - 3.0
+    assert 1.5 < sd.remaining() < 2.1

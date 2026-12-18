@@ -167,6 +167,7 @@ class TestStore:
                 imported.add((node.module or "").split(".")[0])
         assert imported <= {
             "__future__",
+            "copy",
             "json",
             "logging",
             "os",
@@ -382,3 +383,34 @@ class TestFullAppIntegration:
             app_client.get("/api/outage").json()["active_incidents"][0]["status"]
             == "degraded"
         )
+
+
+class TestReviewFixes:
+    def test_out_of_range_eta_is_a_validation_error(self, tmp_path):
+        import pytest
+
+        from vulquantafs.outage import OutageError, OutageStore
+
+        store = OutageStore(str(tmp_path / "o.json"))
+        for eta in ("0001-01-01T00:00:00+01:00", "9999-12-31T23:00:00-01:00"):
+            with pytest.raises(OutageError):
+                store.set_status("telegram", "degraded", "a", eta=eta)
+
+    def test_failed_save_does_not_publish_the_change(self, tmp_path, monkeypatch):
+        import pytest
+
+        from vulquantafs.outage import OutageStore
+
+        store = OutageStore(str(tmp_path / "o.json"))
+        store.set_status("telegram", "degraded", "a", message="first")
+
+        def boom():
+            raise OSError("disk full")
+
+        monkeypatch.setattr(store, "_save", boom)
+        with pytest.raises(OSError):
+            store.set_status("telegram", "major_outage", "a", message="second")
+        view = [s for s in store.public()["services"] if s["service"] == "telegram"][0]
+        assert view["status"] == "degraded" and view["message"] == "first"
+        assert len(store.history()) == 1
+        assert len(store.history()[0]["updates"]) == 1
