@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import os
 import socket
 import ssl
 import struct
@@ -134,6 +135,10 @@ class ProxySpec:
             raise ValueError("proxy port is not a number between 1 and 65535")
         if password and not username:
             raise ValueError("a proxy password needs a username")
+        if len(host.strip().encode()) > 255:
+            raise ValueError("proxy host is longer than 255 bytes")
+        if len((username or "").encode()) > 255 or len((password or "").encode()) > 255:
+            raise ValueError("a proxy username or password is longer than 255 bytes")
         if scheme == "socks4" and password:
             raise ValueError("SOCKS4 has no password authentication")
         return cls(scheme, host.strip(), port, username or None, password or None)
@@ -192,7 +197,10 @@ class NetworkConfig:
         if not _strict_bool(data.get("enabled", True), "network.enabled"):
             return cls()
         proxies: Dict[str, ProxyConfig] = {}
-        for service, raw in (data.get("proxies") or {}).items():
+        raw_proxies = data.get("proxies") or {}
+        if not isinstance(raw_proxies, Mapping):
+            raise ValueError("network.proxies must be a mapping of service names")
+        for service, raw in raw_proxies.items():
             service = str(service)
             if service not in SERVICE_SCHEMES:
                 raise ValueError(
@@ -382,12 +390,22 @@ def install_github_proxy(spec: ProxySpec) -> None:
                 super().__init__(*a, **kw)
                 self.session.trust_env = False
                 self.session.proxies = dict(proxies)
+                # trust_env = False also skips the CA bundle variables; keep
+                # them for a GitHub Enterprise behind a private CA.
+                ca = os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get(
+                    "CURL_CA_BUNDLE"
+                )
+                if ca and getattr(self, "verify", None) is True:
+                    self.verify = ca
 
         return Proxied
 
     Requester.injectConnectionClasses(
         _wrap(HTTPRequestsConnectionClass), _wrap(HTTPSRequestsConnectionClass)
     )
+    # injectConnectionClasses also turns off connection reuse (meant for
+    # test doubles); keep reusing the proxied connection per Requester.
+    Requester._Requester__persist = True  # type: ignore[attr-defined]
 
 
 def reset_github_proxy() -> None:
@@ -431,7 +449,7 @@ async def probe(
                 await _http_connect(reader, writer, spec, host, port)
     except ProxyError:
         raise
-    except (TimeoutError, OSError, ssl.SSLError) as ex:
+    except (TimeoutError, OSError, ssl.SSLError, ValueError) as ex:
         raise ProxyUnavailable(
             f"{spec.scheme} proxy {spec.host}:{spec.port} is not reachable ({type(ex).__name__})"
         ) from None

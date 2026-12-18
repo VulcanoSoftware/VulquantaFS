@@ -99,9 +99,9 @@ class TestResilience:
         started = time.monotonic()
         assert await s.run() is False
         assert time.monotonic() - started < 2
-        # the budget was used up by the hanging step, the next one is skipped
+        # the hanging step is cut off and the next one still gets its share
         assert any("did not finish" in p for p in s.problems)
-        assert ran == [] and any("skipped" in p for p in s.problems)
+        assert ran == [1]
 
     async def test_a_failing_listener_callback_does_not_stop_the_shutdown(self):
         s, _ = make()
@@ -196,3 +196,26 @@ async def test_remaining_budget_counts_from_the_first_signal():
     sd.handle_signal("SIGINT")
     sd.requested_at = time.monotonic() - 3.0
     assert 1.5 < sd.remaining() < 2.1
+
+
+async def test_a_stuck_first_step_leaves_time_for_the_later_ones(monkeypatch):
+    import vulquantafs.shutdown as mod
+
+    monkeypatch.setattr(mod, "STEP_RESERVE_S", 0.3)
+    sd, _ = make(timeout=1.0)
+    ran = []
+
+    async def stuck():
+        await asyncio.sleep(10)
+
+    async def flush():
+        ran.append("flush")
+
+    async def close():
+        ran.append("close")
+
+    sd.add_step("Waiting", stuck)
+    sd.add_step("Flushing", flush)
+    sd.add_step("Closing", close)
+    await sd.run()
+    assert ran == ["flush", "close"]

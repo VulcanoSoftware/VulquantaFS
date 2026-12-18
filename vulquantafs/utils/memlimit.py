@@ -25,8 +25,10 @@ import logging
 import math
 import time
 from dataclasses import dataclass
+from http import HTTPStatus
 from typing import Any, Callable, Dict, Mapping, Optional
 
+from vulquantafs.errors.base import TechnicalError
 from vulquantafs.utils.memory_monitor import resident_mb
 
 logger = logging.getLogger(__name__)
@@ -37,6 +39,13 @@ POLL_INTERVAL_S = 0.25
 RESUME_FRACTION = 0.9
 RELEASE_MIN_INTERVAL_S = 5.0
 WARN_MIN_INTERVAL_S = 30.0
+
+
+class ShuttingDown(TechnicalError):
+    """A new upload arrived (or was waiting) after the shutdown began."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, http_error=HTTPStatus.SERVICE_UNAVAILABLE)
 
 
 @dataclass(frozen=True)
@@ -99,6 +108,8 @@ class MemoryBudget:
         self.deferred = 0
         self.timeouts = 0
         self.waiting = 0
+        self.closing = False
+        self._timeout_warned = False
 
     @property
     def enabled(self) -> bool:
@@ -121,6 +132,8 @@ class MemoryBudget:
         Returns ``True`` when admitted at once or after a deferral, ``False``
         when the deferral timed out and the operation proceeds regardless.
         """
+        if self.closing:
+            raise ShuttingDown("the server is shutting down")
         if not self.over_budget():
             return True
         self.deferred += 1
@@ -141,6 +154,8 @@ class MemoryBudget:
                     )
                     return False
                 await asyncio.sleep(POLL_INTERVAL_S)
+                if self.closing:
+                    raise ShuttingDown("the server is shutting down")
                 self._maybe_release()
             return True
         finally:
@@ -160,7 +175,12 @@ class MemoryBudget:
 
     def _warn(self, msg: str, *args: Any) -> None:
         now = time.monotonic()
-        if now - self._last_warning >= WARN_MIN_INTERVAL_S or self.timeouts == 1:
+        # The first timeout is always reported; after that the rate limit
+        # applies to everything.
+        first_timeout = self.timeouts > 0 and not self._timeout_warned
+        if first_timeout:
+            self._timeout_warned = True
+        if now - self._last_warning >= WARN_MIN_INTERVAL_S or first_timeout:
             self._last_warning = now
             logger.warning(msg, *args)
 
@@ -187,6 +207,11 @@ def install(budget: MemoryBudget) -> None:
 
 def current() -> MemoryBudget:
     return _current
+
+
+def close() -> None:
+    """Refuse new admissions: the server is shutting down."""
+    _current.closing = True
 
 
 async def admit(what: str = "operation") -> bool:

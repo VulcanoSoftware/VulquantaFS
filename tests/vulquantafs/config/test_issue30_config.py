@@ -21,7 +21,7 @@ def cfg(**changes):
 def test_existing_configs_load_unchanged():
     c = cfg()
     assert c.network.proxies == {} and c.vulquantafs.memory.max_mb is None
-    assert c.admin_users == [] and c.vulquantafs.shutdown_timeout_s == 20.0
+    assert c.admin_users == [] and c.vulquantafs.shutdown_timeout_s == 8.0
     assert all(u.admin is False for u in c.vulquantafs.users.values())
 
 

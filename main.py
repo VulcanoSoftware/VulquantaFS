@@ -353,7 +353,13 @@ async def main():
     async def close_connections() -> None:
         if sftp_acceptor:
             sftp_acceptor.close()
-            await sftp_acceptor.wait_closed()
+            # wait_closed() waits for every client to disconnect (Python
+            # 3.12+), which an idle SFTP client never does; the backends
+            # below must still be closed.
+            try:
+                await asyncio.wait_for(sftp_acceptor.wait_closed(), timeout=1.0)
+            except TimeoutError:
+                logger.info("SFTP clients still connected; closing anyway")
         for close in _backend_closers:
             try:
                 await close()
@@ -371,6 +377,9 @@ async def main():
             sftp_acceptor.close()
 
     shutdown.on_request(stop_accepting_sftp)
+    # Uploads still waiting for the memory budget must not start once the
+    # shutdown has begun (they are not yet transfers it would wait for).
+    shutdown.on_request(memlimit.close)
     shutdown.add_step("Waiting for active operations", wait_for_transfers)
     shutdown.add_step("Flushing pending operations", flush_pending)
     shutdown.add_step("Closing connections", close_connections)

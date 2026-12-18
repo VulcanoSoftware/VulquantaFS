@@ -510,3 +510,27 @@ class TestFailuresStayFailures:
                 assert proxy.requests and proxy.requests[0] == ("127.0.0.1", port)
         finally:
             await runner.cleanup()
+
+
+def test_proxies_as_a_list_is_a_clean_config_error():
+    with pytest.raises(ValueError, match="mapping"):
+        NetworkConfig.from_dict({"proxies": ["telegram"]})
+
+
+def test_overlong_credentials_are_a_config_error():
+    with pytest.raises(ValueError, match="255"):
+        NetworkConfig.from_dict(
+            {"proxies": {"github": {"url": "socks5://" + "u" * 300 + ":p@h:1080"}}}
+        )
+
+
+def test_the_github_proxy_keeps_connection_reuse():
+    from github.Requester import Requester
+
+    from vulquantafs.netproxy import ProxySpec, install_github_proxy, reset_github_proxy
+
+    try:
+        install_github_proxy(ProxySpec.parse("http://127.0.0.1:3128"))
+        assert Requester._Requester__persist is True
+    finally:
+        reset_github_proxy()

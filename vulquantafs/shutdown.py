@@ -23,6 +23,10 @@ logger = logging.getLogger(__name__)
 Step = Tuple[str, Callable[[], Awaitable[None]]]
 
 
+# Time each step after the current one keeps for itself (see Shutdown.run).
+STEP_RESERVE_S = 2.0
+
+
 class Shutdown:
     def __init__(
         self,
@@ -88,8 +92,12 @@ class Shutdown:
         draining HTTP connections counts against it.
         """
         deadline = time.monotonic() + self.remaining()
-        for label, step in self._steps:
+        for index, (label, step) in enumerate(self._steps):
             remaining = deadline - time.monotonic()
+            # Every later step keeps a share of the budget: one slow upload
+            # must not leave no time to flush and close.
+            later = len(self._steps) - index - 1
+            allowance = max(remaining - STEP_RESERVE_S * later, remaining / (later + 1))
             logger.info("%s...", label)
             if remaining <= 0:
                 self._problem(
@@ -97,7 +105,7 @@ class Shutdown:
                 )
                 continue
             try:
-                async with asyncio.timeout(remaining):
+                async with asyncio.timeout(allowance):
                     await step()
             except TimeoutError:
                 self._problem(f"{label}: did not finish in time")

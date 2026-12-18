@@ -162,3 +162,22 @@ class TestWiring:
             assert body["max_mb"] == 1000 and body["over_budget"] is True
         finally:
             memlimit.install(MemoryBudget(MemoryConfig()))
+
+
+async def test_after_close_new_and_waiting_uploads_are_refused():
+    import pytest
+
+    from vulquantafs.utils.memlimit import MemoryBudget, MemoryConfig, ShuttingDown
+
+    b = MemoryBudget(
+        MemoryConfig(max_mb=100, defer_timeout_s=5),
+        reader=lambda: 500.0,
+        release=lambda: None,
+    )
+    waiting = asyncio.ensure_future(b.admit("upload"))
+    await asyncio.sleep(0.05)
+    b.closing = True
+    with pytest.raises(ShuttingDown):
+        await waiting
+    with pytest.raises(ShuttingDown):
+        await b.admit("upload")

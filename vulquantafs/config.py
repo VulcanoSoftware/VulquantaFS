@@ -967,11 +967,13 @@ class TGFSConfig:
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     # Overall budget of the graceful shutdown; keep it below the
     # container's stop grace period (docker stop waits 10 s by default).
-    shutdown_timeout_s: float = 20.0
+    # Below Docker's default 10 s stop grace period, so a container stop
+    # does not SIGKILL the shutdown half way.
+    shutdown_timeout_s: float = 8.0
 
     @classmethod
     def from_dict(cls, data: Dict) -> Self:
-        shutdown_timeout = data.get("shutdown_timeout_s", 20.0)
+        shutdown_timeout = data.get("shutdown_timeout_s", 8.0)
         if (
             isinstance(shutdown_timeout, bool)
             or not isinstance(shutdown_timeout, (int, float))

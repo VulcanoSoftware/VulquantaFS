@@ -64,7 +64,15 @@ def create_manager_app(
             if request.headers.get("X-Requested-With") != "VulquantaFS":
                 raise HTTPException(403, "Missing CSRF protection header")
             origin = request.headers.get("Origin")
-            if origin and urlsplit(origin).netloc != request.headers.get("Host"):
+            # Behind a reverse proxy the Host header is often rewritten; the
+            # original host is in X-Forwarded-Host. Accepting it is safe here:
+            # these endpoints take a Bearer token only, which a cross-site page
+            # cannot make the browser send.
+            hosts = {request.headers.get("Host")}
+            forwarded = request.headers.get("X-Forwarded-Host")
+            if forwarded:
+                hosts.add(forwarded.split(",")[0].strip())
+            if origin and urlsplit(origin).netloc not in hosts:
                 raise HTTPException(403, "Cross-origin request refused")
         return str(getattr(user, "username"))
 

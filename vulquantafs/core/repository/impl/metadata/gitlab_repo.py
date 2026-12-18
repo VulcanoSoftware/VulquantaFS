@@ -34,6 +34,7 @@ from vulquantafs.crypto.metadata_blob import (
     is_encrypted_metadata_blob,
 )
 from vulquantafs.errors import MetadataNotInitialized, NoStoredMetadata, TechnicalError
+from vulquantafs.redact import mask_text
 
 logger = logging.getLogger(__name__)
 
@@ -146,7 +147,11 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
         except _request_errors() as ex:
             # A failing proxy is a failed request like any other: it never
             # turns into a direct connection.
-            raise TechnicalError(f"GitLab API request failed: {ex}") from ex
+            # aiohttp puts the proxy URL, password included, in the error
+            # text of an https proxy; mask it before it reaches a log.
+            raise TechnicalError(
+                f"GitLab API request failed: {mask_text(str(ex))}"
+            ) from None
         except json.JSONDecodeError as ex:
             raise TechnicalError(f"GitLab API returned invalid JSON: {ex}") from ex
         finally:

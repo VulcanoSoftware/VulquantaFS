@@ -31,9 +31,9 @@ One `Ctrl+C` (SIGINT) or `SIGTERM` starts an orderly shutdown with a message per
 3. Close the backend connections.
 4. Clean up resources.
 
-The whole sequence is bounded by `vulquantafs.shutdown_timeout_s` (default `20`). A second signal forces an immediate exit with status 130.
+The whole sequence is bounded by `vulquantafs.shutdown_timeout_s` (default `8`, under Docker's default 10 s stop grace period). Each step after the first keeps at least 2 s, so a long upload cannot leave no time to flush and close. A second signal forces an immediate exit with status 130.
 
-Under Docker, make the stop grace period longer than `shutdown_timeout_s`, or Docker will send SIGKILL first:
+The default fits Docker's default 10 s grace period. If you raise `shutdown_timeout_s`, make the stop grace period longer than it, or Docker will send SIGKILL first:
 
 ```yaml
 services:
