@@ -578,9 +578,17 @@ const readNetwork = (raw: unknown, notes: Notes): NetworkConfig => {
     // credential from an unquoted number or null, which the server reads as
     // a number ("12_34" -> 1234) or as no credential. Say so instead of
     // silently changing a working login.
-    const ambiguous = (v: string) =>
-      /^[+-]?\d[\d_]*$/.test(v) && v.includes("_") ||
-      ["null", "~", "true", "false"].includes(v.toLowerCase());
+    // Ambiguous when the server would read a different text: an integer it
+    // respells (0123 octal, 1_000, 0x1F, 1:30), a null or a boolean.
+    const ambiguous = (v: string) => {
+      const n = yamlInt(v);
+      return (
+        (n !== null && String(n) !== v.trim()) ||
+        ["null", "~", "true", "false", "yes", "no", "on", "off"].includes(
+          v.trim().toLowerCase()
+        )
+      );
+    };
     if (ambiguous(username) || ambiguous(password)) {
       notes.add(
         `${path}: the username or password looks like a number, null or boolean. ` +

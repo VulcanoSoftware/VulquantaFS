@@ -21,7 +21,7 @@ vulquantafs:
     bob:   {password: "...", readonly: true}
 ```
 
-`admin` together with `readonly: true` is rejected at startup. A token is only honoured as admin while the user is still an administrator in the running config: remove `admin: true` (or the user) and restart, and that user's tokens lose the role, even before they expire. The config generator has an Admin checkbox for each user. Tokens issued before the upgrade carry no admin claim and are never administrators; log in again.
+`admin` together with `readonly: true` is rejected at startup. A token is only honoured as admin while the user is still an administrator in the running config: remove `admin: true` (or the user) and restart, and that user's tokens lose the role, even before they expire. An admin token is also tied to the account's password: a new account that reuses the name with another password does not inherit old tokens. If the name and password are both reused, rotate the JWT secret. The config generator has an Admin checkbox for each user. Tokens issued before the upgrade carry no admin claim and are never administrators; log in again.
 
 ## Security
 

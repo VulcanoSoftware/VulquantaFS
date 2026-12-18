@@ -9,6 +9,13 @@ on:
   push:
     branches: [ "master" ]
   workflow_dispatch:
+    inputs:
+      skip_previews:
+        description: >-
+          Deploy production only, without the pull request previews (recovery
+          when the pr-previews branch cannot be read)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -89,6 +96,7 @@ jobs:
       # data branch and are served next to the production site. A missing
       # branch simply means there are none.
       - name: Add the pull request previews
+        if: ${{ !inputs.skip_previews }}
         run: |
           rc=0; git ls-remote --exit-code --heads origin pr-previews >/dev/null 2>&1 || rc=$?
           # 2 = there is no preview branch; any other failure must not

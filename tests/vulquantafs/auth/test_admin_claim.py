@@ -51,3 +51,11 @@ def test_demoting_or_removing_an_admin_revokes_an_unexpired_token(users):
     assert bearer.authenticate(token).admin is False
     del users["root"]  # removed
     assert bearer.authenticate(token).admin is False
+
+
+def test_a_new_account_reusing_the_name_does_not_revive_an_old_token(users):
+    token = bearer.login("root", "pw")
+    del users["root"]
+    users["root"] = UserConfig("other-pw", False, True)  # successor admin
+    assert bearer.authenticate(token).admin is False
+    assert bearer.authenticate(bearer.login("root", "other-pw")).admin is True
