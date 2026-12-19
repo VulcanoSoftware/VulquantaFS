@@ -92,6 +92,7 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
           DOCS_BASE_URL: /${{ github.event.repository.name }}/pr-preview/${{ github.event.pull_request.number }}/docs/
+          PREVIEW_PR: ${{ github.event.pull_request.number }}
 
       - name: Stage the preview
         run: |
