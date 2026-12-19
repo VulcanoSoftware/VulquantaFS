@@ -32,7 +32,7 @@ async def track(kind: str) -> AsyncIterator[None]:
 
 async def tracked_stream(
     kind: str, stream: AsyncIterator[bytes]
-) -> AsyncIterator[bytes]:
+) -> AsyncGenerator[bytes, None]:
     """``stream``, counted as running from the first read until it ends or
     is closed."""
     async with track(kind):
