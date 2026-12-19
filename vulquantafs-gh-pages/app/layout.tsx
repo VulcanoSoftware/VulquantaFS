@@ -33,6 +33,21 @@ export default function RootLayout({
       >
         <ThemeProvider>
           <AppearanceProvider>
+            {process.env.NEXT_PUBLIC_PREVIEW_PR && (
+              <div
+                role="alert"
+                style={{
+                  background: "#854d0e",
+                  color: "#fff",
+                  padding: "0.5rem 1rem",
+                  textAlign: "center",
+                  fontSize: "0.9rem",
+                }}
+              >
+                Preview of pull request #{process.env.NEXT_PUBLIC_PREVIEW_PR}: unreviewed
+                code. Do not enter real tokens, passwords or other secrets here.
+              </div>
+            )}
             {children}
           </AppearanceProvider>
         </ThemeProvider>

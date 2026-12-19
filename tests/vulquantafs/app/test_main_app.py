@@ -17,6 +17,7 @@ class TestCreateApp:
         config = mocker.Mock(spec=Config)
         config.telegram = mocker.Mock()
         config.telegram.private_file_channel = "123456"
+        config.outage_state_file = None  # in-memory outage store
         config.vulquantafs = mocker.Mock()
         config.vulquantafs.users = {
             "testuser": mocker.Mock(password="testpass", readonly=False)

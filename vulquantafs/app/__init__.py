@@ -1,5 +1,6 @@
 import base64
 import logging
+import secrets
 import uuid
 from contextvars import ContextVar
 from http import HTTPStatus
@@ -15,13 +16,17 @@ from vulquantafs.config import Config
 from vulquantafs.core.client import Clients
 from vulquantafs.core.local_cache import LocalCache
 from vulquantafs.core.replication import ReplicationQueue
+from vulquantafs.outage import OutageStore
 
 from .manager import create_manager_app
+from .outage_page import headers as outage_page_headers
+from .outage_page import render as outage_page_html
 from .webdav import METHODS, create_webdav_app
 
 logger = logging.getLogger(__name__)
 
 READONLY_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PROPFIND"})
+PUBLIC_GET_PATHS = frozenset({"/outage", "/api/outage"})
 
 
 def cors(app: FastAPI):
@@ -40,9 +45,11 @@ def create_app(
     config: Config,
     replication: Optional[ReplicationQueue] = None,
     cache: Optional[LocalCache] = None,
+    outage: Optional[OutageStore] = None,
 ) -> FastAPI:
     app = FastAPI()
     cors(app)
+    outage = outage if outage is not None else OutageStore(config.outage_state_file)
 
     uuid_context = ContextVar("uuid", default="")
 
@@ -71,6 +78,10 @@ def create_app(
     @app.middleware("http")
     async def auth_middleware(request: Request, call_next: Callable[[Any], Any]) -> Any:
         if request.method == "OPTIONS" or request.url.path == "/login":
+            return await call_next(request)
+        if request.method == "GET" and request.url.path in PUBLIC_GET_PATHS:
+            # The status page shell and the public status: no secrets.
+            # Every administrative route authenticates on its own.
             return await call_next(request)
 
         auth_header = request.headers.get("Authorization")
@@ -111,8 +122,19 @@ def create_app(
             logger.info("Authentication failed: %s", e)
             return UNAUTHORIZED("Authentication failed.")
 
+    @app.get("/outage", include_in_schema=False)
+    async def outage_page() -> Response:
+        nonce = secrets.token_urlsafe(16)
+        return Response(
+            content=outage_page_html(nonce),
+            media_type="text/html",
+            headers=outage_page_headers(nonce),
+        )
+
     manager_app = cors(
-        create_manager_app(clients, config, replication=replication, cache=cache)
+        create_manager_app(
+            clients, config, replication=replication, cache=cache, outage=outage
+        )
     )
     app.mount("/api", manager_app)
 

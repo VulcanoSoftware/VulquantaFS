@@ -12,7 +12,7 @@ VulquantaFS provides a RESTful **Manager API** served on port `1900` under `/api
 
 ## Authentication
 
-Every request on the HTTP server — including `/api` and `/webdav` — requires an `Authorization` header (only `OPTIONS` and `POST /login` are exempt). Two schemes are accepted:
+Every request on the HTTP server — including `/api` and `/webdav` — requires an `Authorization` header (only `OPTIONS`, `POST /login` and the public outage status, `GET /outage` and `GET /api/outage`, are exempt; the administrative outage endpoints still need an administrator's Bearer token). Two schemes are accepted:
 
 - **Basic**: `Authorization: Basic <base64(username:password)>`, checked against the users configured under `vulquantafs.users`.
 - **Bearer**: `Authorization: Bearer <jwt_token>`, a JWT signed with the `vulquantafs.jwt` secret:
@@ -27,7 +27,7 @@ Tokens are issued by the login endpoint on the same server:
 
 Body: `{"username": "...", "password": "..."}`. Returns `{"token": "<jwt_token>"}`. The token carries the user's `readonly` flag and expires after `vulquantafs.jwt.life` seconds. `/login` itself requires no `Authorization` header. When no users are configured at all, an anonymous read-only token is returned without credentials.
 
-Read-only users may call read-only endpoints; write operations (such as `POST /api/cache/evict`, `POST /api/import` or replication retries) answer `403 Forbidden` for them.
+Read-only users may call read-only endpoints; write operations (such as `POST /api/cache/evict` or replication retries) answer `403 Forbidden` for them.
 
 ---
 
@@ -140,11 +140,18 @@ Returns a single task; `404` when unknown.
 #### `DELETE /api/tasks/{task_id}`
 Deletes a task record; `404` when unknown.
 
-#### `GET /api/message/{channel_id}/{message_id}`
-Looks up a Telegram message (used by the Mini App import flow); returns id, file size, caption and MIME type.
+---
 
-#### `POST /api/import`
-Imports a pre-existing Telegram message document into the virtual file system. Body: `directory`, `name`, `channel_id`, `message_id`. The message must already be in the primary Telegram channel of the file system that owns `directory`; otherwise the call answers `400` (forward the message to that channel first).
+### 4. Memory & Outage Status
+
+#### `GET /api/memory`
+The soft memory budget and its use: `enabled`, `max_mb`, `resident_mb`, `over_budget`, `deferred_operations`, `defer_timeouts` and `waiting_now`. `max_mb` is `null` when no budget is configured.
+
+#### `GET /api/outage`
+The simulated service status that the [`/outage` page](./outage.md) manages: one entry per service (`telegram`, `discord`, `github`, `gitlab`) with `status`, `message`, `eta` and timestamps. It carries no administrative details. The statuses are announcements only and never change how the server connects.
+
+#### `GET /api/outage/session`, `GET /api/outage/history`, `PUT /api/outage/{service}`
+Administrator endpoints, see [Outage status page](./outage.md). They accept a Bearer token of an `admin: true` user only; `PUT` additionally needs the header `X-Requested-With: VulquantaFS`; an `Origin` header is optional, but when present it must match the request's host and port (or `X-Forwarded-Host` behind a reverse proxy); and `if_version` in the body: the `version` that `GET /api/outage` reported for that service when you decided on the change. Without it the answer is 428; with a stale one 409 (reload and decide again), so a delayed or repeated call never changes a newer incident.
 
 ---
 
@@ -160,4 +167,4 @@ When `vulquantafs.users` is empty, any Basic credentials are accepted (as the re
 
 ### Transport security and CORS
 
-The server speaks plain HTTP: there is no TLS option in `config.yaml`. Basic credentials and bearer tokens travel unencrypted unless you put a TLS-terminating reverse proxy in front. The HTTP server also answers CORS requests from any origin (with credentials allowed), which is what lets the hosted Mini App talk to your server.
+The server speaks plain HTTP: there is no TLS option in `config.yaml`. Basic credentials and bearer tokens travel unencrypted unless you put a TLS-terminating reverse proxy in front. The HTTP server also answers CORS requests from any origin (with credentials allowed), so browser-based clients (such as the outage dashboard) can talk to your server.

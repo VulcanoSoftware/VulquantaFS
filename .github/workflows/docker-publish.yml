@@ -114,3 +114,5 @@ jobs:
           build-args: |
             GITHUB_REPOSITORY=${{ github.repository }}
             DOCKERHUB_NAMESPACE=${{ env.DOCKERHUB_NAMESPACE }}
+            VULQUANTAFS_COMMIT=${{ github.sha }}
+            VULQUANTAFS_BUILD=${{ github.run_number }}

@@ -149,6 +149,60 @@ export interface UserConfig {
   username: string;
   password: string;
   readonly: boolean;
+  // May use the /outage admin page; the server refuses admin together with
+  // readonly.
+  admin: boolean;
+}
+
+export const PROXY_SERVICES = ["telegram", "discord", "github", "gitlab"] as const;
+export type ProxyService = (typeof PROXY_SERVICES)[number];
+export type ProxyProtocol = "socks4" | "socks5" | "socks5h" | "http" | "https";
+
+// Where the proxy runs, seen from VulquantaFS in its container. UI only:
+// "docker_host" writes host.docker.internal as the proxy host and adds the
+// host-gateway mapping to the generated docker command.
+export type ProxyLocation = "container" | "docker_host";
+
+export const DOCKER_HOST_NAME = "host.docker.internal";
+
+export interface ProxyEntry {
+  enabled: boolean;
+  location: ProxyLocation;
+  protocol: ProxyProtocol;
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+  // On: refuse to start when the proxy is unreachable. Off: that service
+  // goes direct (with a warning).
+  kill_switch: boolean;
+}
+
+export type NetworkConfig = Record<ProxyService, ProxyEntry>;
+
+// Telegram and Discord cannot use an https:// proxy.
+export const PROXY_PROTOCOLS: Record<ProxyService, ProxyProtocol[]> = {
+  telegram: ["socks4", "socks5", "socks5h", "http"],
+  discord: ["socks4", "socks5", "socks5h", "http"],
+  github: ["socks4", "socks5", "socks5h", "http", "https"],
+  gitlab: ["socks4", "socks5", "socks5h", "http", "https"],
+};
+
+export const newProxyEntry = (): ProxyEntry => ({
+  enabled: false,
+  location: "container",
+  protocol: "socks5h",
+  host: "",
+  port: 1080,
+  username: "",
+  password: "",
+  kill_switch: true,
+});
+
+export interface MemoryLimitConfig {
+  // UI only: off writes no memory block (no soft RAM budget).
+  enabled: boolean;
+  max_mb: number;
 }
 
 export interface SftpConfig {
@@ -257,7 +311,9 @@ export interface ConfigData {
     encryption: EncryptionConfig;
     cache: CacheConfig;
     listing: ListingConfig;
+    memory: MemoryLimitConfig;
   };
+  network: NetworkConfig;
 }
 
 export const newFilesystem = (
@@ -310,6 +366,7 @@ export const defaultConfig = (): ConfigData => ({
         username: "user",
         password: "password",
         readonly: false,
+        admin: false,
       },
     ],
     jwt: {
@@ -331,6 +388,7 @@ export const defaultConfig = (): ConfigData => ({
     },
     cache: { ...CACHE_DEFAULTS },
     listing: { ...LISTING_DEFAULTS },
+    memory: { enabled: false, max_mb: 1024 },
     transfer: {
       enabled: false,
       upload_workers_small: 3,
@@ -355,6 +413,12 @@ export const defaultConfig = (): ConfigData => ({
       master_salt_file: "master.salt",
       chunk_size: 65536,
     },
+  },
+  network: {
+    telegram: newProxyEntry(),
+    discord: newProxyEntry(),
+    github: newProxyEntry(),
+    gitlab: newProxyEntry(),
   },
 });
 

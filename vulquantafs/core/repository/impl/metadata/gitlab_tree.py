@@ -24,6 +24,7 @@ import base64
 import hashlib
 import json
 import logging
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -52,6 +53,7 @@ from gitlab.exceptions import (
     GitlabHttpError,
 )
 
+from vulquantafs import netproxy
 from vulquantafs.config import GithubRepoConfig, GitlabRepoConfig
 from vulquantafs.core.model import TGFSMetadata
 from vulquantafs.core.repository.impl.metadata.breaker import (
@@ -275,6 +277,18 @@ class _GitlabApi(gitlab.Gitlab):
     def __init__(self, *args: Any, **kwargs: Any):
         super().__init__(*args, **kwargs)
         self._last_headers: Optional[dict] = None
+        # The configured GitLab proxy; without one the session is untouched.
+        spec = netproxy.proxy_for("gitlab")
+        if spec is not None:
+            self.session.proxies.update(netproxy.requests_proxies(spec))
+            self.session.trust_env = False
+            # trust_env = False also skips the CA bundle variables; keep them
+            # for a self-hosted GitLab behind a private CA.
+            ca = os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get(
+                "CURL_CA_BUNDLE"
+            )
+            if ca and self.ssl_verify is True:
+                self.ssl_verify = ca
 
     def _check_redirects(self, result: requests.Response) -> None:  # type: ignore[override]
         self._last_headers = dict(result.headers)

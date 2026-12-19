@@ -33,6 +33,7 @@ from vulquantafs.errors import TechnicalError
 from vulquantafs.reqres import Replica, SentFileMessage
 from vulquantafs.tasks import task_store
 from vulquantafs.tasks.models import TaskStatus, TaskType
+from vulquantafs.utils import activity
 
 if TYPE_CHECKING:
     from vulquantafs.core.client import Client
@@ -274,12 +275,17 @@ async def backfill_file(
     # cannot keep the primary's copy out of the metadata.
     pending = [v for v in fd.get_versions() if v.pending]
     if pending:
-        distributed = False
-        for version in pending:
-            distributed |= await _distribute_pending(client, fr, fd, version, report)
-        if distributed:
-            resp = await fd_repo.save(fd, fr)
-            await _sync_ref(client, fr, resp)
+        # Counted until the descriptor is saved and its reference synced, so
+        # a shutdown waits for the whole distribution, not just the bytes.
+        async with activity.track("distribution"):
+            distributed = False
+            for version in pending:
+                distributed |= await _distribute_pending(
+                    client, fr, fd, version, report
+                )
+            if distributed:
+                resp = await fd_repo.save(fd, fr)
+                await _sync_ref(client, fr, resp)
         if mirror_group is None:
             cache = getattr(client, "cache", None)
             if cache is not None:

@@ -72,7 +72,7 @@ vulquantafs/
 │   ├── measure_transfer.py     # Download piece transfer benchmarking tool
 │   ├── sync_badges.py          # Regenerates the README badge block
 │   └── *-block                 # iptables outage simulators for telegram, discord, gh, gitlab, internet and dns
-├── vulquantafs-gh-pages/            # Next.js web frontend & Telegram Mini App
+├── vulquantafs-gh-pages/            # Next.js web frontend (config generator, guides)
 └── docusaurus/                 # Docusaurus documentation website
 ```
 

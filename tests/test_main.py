@@ -14,6 +14,9 @@ from main import (
 )
 from vulquantafs.config import Config
 from vulquantafs.core.replication import ReplicationQueue
+from vulquantafs.netproxy import NetworkConfig
+from vulquantafs.shutdown import Shutdown
+from vulquantafs.utils.memlimit import MemoryConfig
 
 CONFIG: Dict[str, Any] = {
     "backends": {
@@ -253,7 +256,21 @@ class TestMain:
         mock_config.vulquantafs.server.port = 9000
         mock_config.vulquantafs.cache.enabled = False
         mock_config.vulquantafs.listing.message_cache_size = 1024
+        mock_config.vulquantafs.memory = MemoryConfig()
+        mock_config.vulquantafs.shutdown_timeout_s = 5.0
+        mock_config.network = NetworkConfig()
+        mock_config.uses_backend = {"telegram": False, "discord": False}
+        mock_config.filesystems = {}
         mock_config.replication_queue_file = None
+        # The report, the signal handlers and the log flush have tests of
+        # their own; here only the wiring of main() is checked.
+        mocker.patch("main.print_banner")
+        # main() now yields to the loop while serving, which lets a real heal
+        # worker run against the Mock clients; it has its own tests.
+        heal_worker = mocker.Mock(stop=mocker.AsyncMock())
+        mocker.patch("main.start_metadata_heal_worker", return_value=heal_worker)
+        mocker.patch.object(Shutdown, "install")
+        mocker.patch("main.flush_logging")
 
         mock_clients = mocker.Mock()
         stats = mocker.Mock()

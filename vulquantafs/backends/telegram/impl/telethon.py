@@ -24,6 +24,7 @@ from telethon.helpers import TotalList
 from telethon.sessions import StringSession
 from telethon.tl.types import InputDocumentFileLocation, PeerChannel
 
+from vulquantafs import netproxy
 from vulquantafs.backends.telegram.interface import (
     ITDLibClient,
     TransportCancelledError,
@@ -99,6 +100,10 @@ class _RPCOnlyTelegramClient(TelegramClient):
     """The storage backend uses requests, not Telegram event handlers."""
 
     def __init__(self, *args, **kwargs):
+        # Every Telegram connection (bots, account, extra transfer
+        # connections) goes through the service's proxy when one is set.
+        if "proxy" not in kwargs and (spec := netproxy.proxy_for("telegram")):
+            kwargs["proxy"] = netproxy.telethon_proxy(spec)
         super().__init__(*args, **kwargs)
         # The sender queues every ``Updates`` result of a request (each sent
         # message returns one, carrying its channel and message), and only
@@ -118,6 +123,17 @@ class _RPCOnlyTelegramClient(TelegramClient):
 
 
 class TelethonAPI(ITDLibClient):
+    async def close(self) -> None:
+        # A normal disconnect, awaited to the end: the shutdown budget (not a
+        # best-effort timeout) bounds it, so "closed" really means closed.
+        results = await asyncio.gather(
+            *(c.disconnect() for c in self._transfer_clients),
+            return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, Exception):
+                logger.warning("Telegram disconnect failed (%s)", type(result).__name__)
+
     def __init__(
         self,
         client: TelegramClient,

@@ -1503,9 +1503,7 @@ class TestLoginAsBots:
             )
             client.disconnect = mocker.AsyncMock()
             client.get_me = mocker.AsyncMock(return_value=mocker.Mock(username="b"))
-            client.start = mocker.AsyncMock(
-                side_effect=RpcCallFailError(request=None)
-            )
+            client.start = mocker.AsyncMock(side_effect=RpcCallFailError(request=None))
             clients.append(client)
             return client
 
@@ -1939,7 +1937,6 @@ class TestRpcTimeout:
         api = TelethonAPI(client)
 
         assert (await api.send_text(SendTextReq(chat=5, text="hello"))).message_id == 7
-
 
 
 @pytest.mark.asyncio

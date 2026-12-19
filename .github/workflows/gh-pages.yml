@@ -9,6 +9,13 @@ on:
   push:
     branches: [ "master" ]
   workflow_dispatch:
+    inputs:
+      skip_previews:
+        description: >-
+          Deploy production only, without the pull request previews (recovery
+          when the pr-previews branch cannot be read)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,6 +32,15 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          # Production is always built from the default branch, also when
+          # pages-preview.yml dispatches this workflow from a PR branch (before
+          # the preview support is merged, the default branch's copy of this
+          # file does not yet add the previews).
+          # Runs on the default branch build the revision of the run (a rerun
+          # rebuilds what it built before). Dispatches from another ref (the
+          # pre-merge preview fallback) still build the default branch.
+          ref: ${{ github.ref_name == github.event.repository.default_branch && github.sha || github.event.repository.default_branch }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -78,6 +94,29 @@ jobs:
           mkdir -p site
           cp -r vulquantafs-gh-pages/out/. site/
           cp -r docusaurus/build/. site/docs/
+
+      # Previews of preview/* pull requests (see pages-preview.yml) live in a
+      # data branch and are served next to the production site. A missing
+      # branch simply means there are none.
+      - name: Add the pull request previews
+        # Only a person can choose a production-only deploy; a dispatch from
+        # the preview workflow (github-actions[bot]) always keeps previews.
+        if: ${{ !(inputs.skip_previews && github.triggering_actor != 'github-actions[bot]') }}
+        run: |
+          rc=0; git ls-remote --exit-code --heads origin pr-previews >/dev/null 2>&1 || rc=$?
+          # 2 = there is no preview branch; any other failure must not
+          # silently publish a site without the existing previews.
+          if [ "$rc" != 0 ] && [ "$rc" != 2 ]; then
+            echo "could not list the preview branch (exit $rc)"; exit 1
+          fi
+          if [ "$rc" = 0 ]; then
+            git fetch --depth 1 origin pr-previews
+            git worktree add --detach previews FETCH_HEAD
+            if [ -d previews/pr-preview ]; then
+              mkdir -p site/pr-preview
+              cp -r previews/pr-preview/. site/pr-preview/
+            fi
+          fi
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v4

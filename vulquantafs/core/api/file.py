@@ -33,6 +33,7 @@ from vulquantafs.reqres import (
     FileContent,
     FileMessage,
     FileMessageEmpty,
+    aclose_content,
 )
 
 from .file_desc import FileDescApi
@@ -665,14 +666,15 @@ class FileApi:
         fv = fd.get_latest_version()
 
         async def chunks():
+            inner = await self._file_desc_api.download_file_at_version(
+                fv, begin, end, as_name or fr.name
+            )
             try:
-                async for chunk in await self._file_desc_api.download_file_at_version(
-                    fv, begin, end, as_name or fr.name
-                ):
+                async for chunk in inner:
                     yield chunk
-
-            except Exception as ex:
-                raise ex
+            finally:
+                # Closing this stream (SFTP awaits it) closes the source too.
+                await aclose_content(inner)
 
         return chunks()
 
