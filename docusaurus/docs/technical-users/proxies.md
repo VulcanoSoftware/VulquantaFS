@@ -43,7 +43,7 @@ When a service has several destinations (several GitLab instances), the proxy co
 ## Limits
 
 - With `socks4` and `socks5` the DNS lookup happens on the VulquantaFS host; use `socks5h` (or `http`) to resolve on the proxy.
-- The startup check opens a connection to the proxy and performs its handshake; it does not prove that the proxy can reach the service.
+- The startup check opens a connection to the proxy and asks it for a tunnel to the service: for Telegram to its first data center (`149.154.167.51:443`, the address Telethon starts with), for the others to their API host. It does not prove that every address the service later uses is allowed.
 - The proxy settings apply to the Telethon and Pyrogram clients, the Discord client and its CDN downloads, and the GitHub and GitLab metadata repositories. Other outgoing traffic (for example your own `docker pull`) is not covered.
 - GitHub support sets the connection class of the PyGithub library, which is process-wide; one GitHub proxy applies to all GitHub repositories.
 

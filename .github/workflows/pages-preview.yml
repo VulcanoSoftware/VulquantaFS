@@ -203,7 +203,11 @@ jobs:
               REF="$BRANCH"
             fi
           else
-            echo "could not read the default branch's gh-pages.yml; using it as is"
+            # Without knowing which deployer the default branch has, any
+            # dispatch could replace the site without the other previews:
+            # stop here (the failure is reported on the pull request).
+            echo "::error::Could not read the default branch's gh-pages.yml; not redeploying"
+            exit 1
           fi
           echo "dispatching gh-pages.yml from $REF"
           gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$REF"
@@ -333,7 +337,9 @@ jobs:
               fi
             fi
           else
-            echo "could not read the default branch's gh-pages.yml; using it as is"
+            # Unknown deployer: a dispatch could drop the other previews.
+            echo "::warning::Could not read the default branch's gh-pages.yml; not redeploying"
+            REF=""
           fi
           if [ -n "$REF" ]; then
             gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$REF"

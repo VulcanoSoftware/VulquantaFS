@@ -62,7 +62,9 @@ DEFAULT_PORTS = {
 PROBE_TIMEOUT_S = 8.0
 # What the startup check tunnels to when the caller names no target.
 DEFAULT_TARGETS: Dict[str, tuple[str, int]] = {
-    "telegram": ("api.telegram.org", 443),
+    # Telethon's own first data center (MTProto), not the Bot API host: the
+    # check must use a destination the storage clients really connect to.
+    "telegram": ("149.154.167.51", 443),
     "discord": ("discord.com", 443),
     "github": ("api.github.com", 443),
     "gitlab": ("gitlab.com", 443),
