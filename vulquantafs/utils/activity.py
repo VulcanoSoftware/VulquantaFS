@@ -1,0 +1,40 @@
+"""Transfers running in this process right now, for the graceful shutdown.
+
+The task store keeps records for the UI (and keeps them after a transfer was
+cancelled); this counts the transfers themselves, from start to end, so the
+shutdown waits for what is really running and nothing else.
+"""
+
+from __future__ import annotations
+
+import contextlib
+from typing import AsyncIterator, Dict
+
+_running: Dict[str, int] = {}
+
+
+def running() -> int:
+    return sum(_running.values())
+
+
+def by_kind() -> Dict[str, int]:
+    return {k: v for k, v in _running.items() if v}
+
+
+@contextlib.asynccontextmanager
+async def track(kind: str) -> AsyncIterator[None]:
+    _running[kind] = _running.get(kind, 0) + 1
+    try:
+        yield
+    finally:
+        _running[kind] -= 1
+
+
+async def tracked_stream(
+    kind: str, stream: AsyncIterator[bytes]
+) -> AsyncIterator[bytes]:
+    """``stream``, counted as running from the first read until it ends or
+    is closed."""
+    async with track(kind):
+        async for chunk in stream:
+            yield chunk

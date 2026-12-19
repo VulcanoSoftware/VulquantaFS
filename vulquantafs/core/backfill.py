@@ -33,6 +33,7 @@ from vulquantafs.errors import TechnicalError
 from vulquantafs.reqres import Replica, SentFileMessage
 from vulquantafs.tasks import task_store
 from vulquantafs.tasks.models import TaskStatus, TaskType
+from vulquantafs.utils import activity
 
 if TYPE_CHECKING:
     from vulquantafs.core.client import Client
@@ -112,6 +113,18 @@ async def _verify_mirrors(client: "Client", fd: TGFSFileDesc) -> None:
 
 
 async def _distribute_pending(
+    client: "Client",
+    fr: TGFSFileRef,
+    fd: TGFSFileDesc,
+    version: TGFSFileVersion,
+    report: BackfillReport,
+) -> bool:
+    # Counted while it moves bytes, so a shutdown waits for it.
+    async with activity.track("distribution"):
+        return await _distribute_pending_now(client, fr, fd, version, report)
+
+
+async def _distribute_pending_now(
     client: "Client",
     fr: TGFSFileRef,
     fd: TGFSFileDesc,

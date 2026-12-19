@@ -311,6 +311,7 @@ jobs:
           done
 
       - name: Redeploy the Pages site
+        id: redeploy
         if: ${{ steps.cleanup.outputs.removed == 'true' }}
         env:
           BRANCH: ${{ github.event.pull_request.head.ref }}
@@ -320,13 +321,25 @@ jobs:
           # preview, so the PR branch's copy (if the branch still exists)
           # redeploys; without it the redeploy waits for the next one.
           DEFAULT="${{ github.event.repository.default_branch }}"
-          if CONTENT=$(gh api "repos/${GITHUB_REPOSITORY}/contents/.github/workflows/gh-pages.yml?ref=${DEFAULT}" --jq .content) \
-             && printf '%s' "$CONTENT" | base64 -d | grep -q pr-previews; then
-            gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$DEFAULT"
-          elif gh api "repos/${GITHUB_REPOSITORY}/branches/${BRANCH}" >/dev/null 2>&1; then
-            gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+          REF="$DEFAULT"
+          if CONTENT=$(gh api "repos/${GITHUB_REPOSITORY}/contents/.github/workflows/gh-pages.yml?ref=${DEFAULT}" --jq .content); then
+            if ! printf '%s' "$CONTENT" | base64 -d | grep -q pr-previews; then
+              # Confirmed: the default branch cannot keep the other previews.
+              if gh api "repos/${GITHUB_REPOSITORY}/branches/${BRANCH}" >/dev/null 2>&1; then
+                REF="$BRANCH"
+              else
+                REF=""
+              fi
+            fi
           else
-            echo "::warning::Preview removed from the branch; the site updates with the next Pages deployment"
+            echo "could not read the default branch's gh-pages.yml; using it as is"
+          fi
+          if [ -n "$REF" ]; then
+            gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$REF"
+            echo "dispatched=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Preview removed from the branch; the public site updates with the next Pages deployment"
+            echo "dispatched=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Update the pull request comment
@@ -335,5 +348,10 @@ jobs:
           ID=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" --paginate \
             --jq "[.[] | select(.body | contains(\"${MARKER}\"))][0].id // empty")
           [ -z "$ID" ] && exit 0
-          printf '%s\n### Pages preview\n\nThe preview of #%s was removed from the preview branch because the pull request is closed; the Pages redeployment is queued (see the [Pages runs](%s/%s/actions/workflows/gh-pages.yml)).\n' "$MARKER" "$PR" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" > body.md
+          if [ "${{ steps.redeploy.outputs.dispatched }}" = true ]; then
+            NEXT="the Pages redeployment is queued"
+          else
+            NEXT="it stays on the public site until the next Pages deployment"
+          fi
+          printf '%s\n### Pages preview\n\nThe preview of #%s was removed from the preview branch because the pull request is closed; %s (see the [Pages runs](%s/%s/actions/workflows/gh-pages.yml)).\n' "$MARKER" "$PR" "$NEXT" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" > body.md
           gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${ID}" -F body=@body.md >/dev/null

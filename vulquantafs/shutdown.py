@@ -136,24 +136,23 @@ class Shutdown:
 async def wait_for_transfers(poll_s: float = 0.2) -> None:
     """Return once no upload, download or cache distribution is running.
 
-    The caller bounds this with the shutdown budget; a transfer that is
-    still running then is interrupted by the steps that follow.
+    Counts the transfers themselves (vulquantafs.utils.activity), not task
+    records, so a cancelled upload is not waited for and every download
+    (WebDAV and SFTP alike) is. The caller bounds this with the shutdown
+    budget; a transfer still running then is interrupted by the steps that
+    follow.
     """
-    from vulquantafs.tasks import task_store
-    from vulquantafs.tasks.models import TaskStatus, TaskType
+    from vulquantafs.utils import activity
 
-    kinds = {TaskType.UPLOAD, TaskType.DOWNLOAD, TaskType.DISTRIBUTION}
-    active = {TaskStatus.PENDING, TaskStatus.IN_PROGRESS}
     announced = -1
     while True:
-        running = [
-            t
-            for t in await task_store.get_all_tasks()
-            if t.type in kinds and t.status in active
-        ]
+        running = activity.running()
         if not running:
             return
-        if len(running) != announced:
-            announced = len(running)
-            logger.info("Waiting for %d active transfer(s) to finish", announced)
+        if running != announced:
+            announced = running
+            kinds = ", ".join(f"{n} {k}" for k, n in activity.by_kind().items())
+            logger.info(
+                "Waiting for %d active transfer(s) to finish (%s)", running, kinds
+            )
         await asyncio.sleep(poll_s)

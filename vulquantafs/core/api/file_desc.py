@@ -15,6 +15,7 @@ from vulquantafs.reqres import (
     SentFileMessage,
     UploadableFileMessage,
 )
+from vulquantafs.utils import activity
 
 
 class FileDescApi:
@@ -85,12 +86,14 @@ class FileDescApi:
     async def download_file_at_version(
         self, fv: TGFSFileVersion, begin: int, end: int, as_name: str
     ) -> FileContent:
-        return await self.__fc_repo.get(
+        content = await self.__fc_repo.get(
             fv=fv,
             begin=begin,
             end=end,
             name=as_name,
         )
+        # Counted while it streams, so a shutdown waits for it.
+        return activity.tracked_stream("download", content)
 
     async def get_sent_file_message(
         self, file_msg: UploadableFileMessage

@@ -112,28 +112,52 @@ class TestResilience:
 
 class TestTransfers:
     async def test_waits_for_active_transfers_then_returns(self):
-        from vulquantafs.tasks import task_store
-        from vulquantafs.tasks.models import TaskStatus, TaskType
+        from vulquantafs.utils import activity
 
-        task_id = await task_store.add_task(TaskType.UPLOAD, "/x/f", "f", 10)
-        await task_store.update_task_progress(task_id, status=TaskStatus.IN_PROGRESS)
+        done = asyncio.Event()
+
+        async def upload():
+            async with activity.track("upload"):
+                await done.wait()
+
+        task = asyncio.create_task(upload())
+        await asyncio.sleep(0.05)
         waiter = asyncio.create_task(wait_for_transfers(poll_s=0.05))
         await asyncio.sleep(0.2)
         assert not waiter.done()
-        await task_store.update_task_progress(task_id, status=TaskStatus.COMPLETED)
+        done.set()
         await asyncio.wait_for(waiter, 2)
-        await task_store.remove_task(task_id)
+        await task
 
     async def test_an_unfinished_transfer_is_cut_by_the_budget(self):
-        from vulquantafs.tasks import task_store
-        from vulquantafs.tasks.models import TaskStatus, TaskType
+        from vulquantafs.utils import activity
 
-        task_id = await task_store.add_task(TaskType.DOWNLOAD, "/x/g", "g", 10)
-        await task_store.update_task_progress(task_id, status=TaskStatus.IN_PROGRESS)
+        async def chunks():
+            while True:
+                yield b"x"
+                await asyncio.sleep(0.01)
+
+        stream = activity.tracked_stream("download", chunks())
+        await stream.__anext__()  # the download is running
         s, _ = make(timeout=0.3)
         s.add_step("Waiting for active operations", lambda: wait_for_transfers(0.05))
         assert await s.run() is False
-        await task_store.remove_task(task_id)
+        await stream.aclose()
+        assert activity.running() == 0
+
+    async def test_a_cancelled_upload_is_not_waited_for(self):
+        from vulquantafs.utils import activity
+
+        async def upload():
+            async with activity.track("upload"):
+                await asyncio.sleep(60)
+
+        task = asyncio.create_task(upload())
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.wait_for(wait_for_transfers(poll_s=0.05), 1)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")

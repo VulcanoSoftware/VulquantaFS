@@ -1,7 +1,8 @@
+import asyncio
 import datetime
 import os.path
 from contextlib import AbstractAsyncContextManager, nullcontext
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 
 from vulquantafs.errors import FileOrDirectoryDoesNotExist, InvalidPath
 from vulquantafs.reqres import (
@@ -12,7 +13,7 @@ from vulquantafs.reqres import (
     UploadableFileMessage,
 )
 from vulquantafs.tasks import create_upload_task
-from vulquantafs.utils import memlimit
+from vulquantafs.utils import activity, memlimit
 
 from .client import Client
 from .model import TGFSDirectory, TGFSFileDesc, TGFSFileRef
@@ -221,6 +222,23 @@ class Ops:
         )
 
         file_msg.task_tracker = task_tracker
+        try:
+            async with activity.track("upload"):
+                return await self._upload_tracked(
+                    dirname, file_msg, journal_file_ref, task_tracker
+                )
+        except asyncio.CancelledError:
+            # A cancelled upload is over: never leave it "in progress".
+            await task_tracker.mark_failed("cancelled")
+            raise
+
+    async def _upload_tracked(
+        self,
+        dirname: str,
+        file_msg: UploadableFileMessage,
+        journal_file_ref: bool,
+        task_tracker: Any,
+    ) -> TGFSFileDesc:
         try:
             if journal_file_ref:
                 res = await self._client.file_api.upload(
