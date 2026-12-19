@@ -357,7 +357,8 @@ async def main():
             try:
                 await asyncio.wait_for(
                     client.file_api.stats.close(),
-                    timeout=max(0.2, shutdown.step_remaining() / 2),
+                    # No floor: with a tiny budget the close still keeps half.
+                    timeout=shutdown.step_remaining() / 2,
                 )
             except TimeoutError:
                 logger.warning("Listing stats were not written in time")
