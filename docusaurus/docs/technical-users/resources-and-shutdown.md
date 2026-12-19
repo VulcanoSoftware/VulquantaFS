@@ -17,6 +17,8 @@ vulquantafs:
 
 This is a **soft budget**, not a hard limit. While the process uses less than `max_mb`, everything runs as usual. At or above it, *new* uploads (WebDAV and SFTP) wait until usage falls below 90% of `max_mb`; transfers already running continue, and downloads are not delayed. After `defer_timeout_s` a waiting upload proceeds anyway, so a budget that is too small slows VulquantaFS down but never makes it hang or kills it. `GET /api/memory` shows `max_mb`, `resident_mb`, `over_budget`, `deferred_operations`, `defer_timeouts` and `waiting_now`.
 
+A known limitation: SFTP checks an exclusive create (or that a file exists) when the file is opened, but the upload itself starts at the first write. A WebDAV client can create or replace the same path in between. This race exists without the budget too; a deferred upload only widens the window. Avoid writing the same path through SFTP and WebDAV at the same time.
+
 What the budget cannot do: stop memory that is already in use, or bound the memory of a single very large operation. Use an operating-system limit as the hard ceiling, set higher than `max_mb`:
 
 - Docker: `docker run --memory 2g ...` or `mem_limit: 2g` in Compose.
