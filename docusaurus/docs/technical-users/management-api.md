@@ -151,7 +151,7 @@ The soft memory budget and its use: `enabled`, `max_mb`, `resident_mb`, `over_bu
 The simulated service status that the [`/outage` page](./outage.md) manages: one entry per service (`telegram`, `discord`, `github`, `gitlab`) with `status`, `message`, `eta` and timestamps. It carries no administrative details. The statuses are announcements only and never change how the server connects.
 
 #### `GET /api/outage/session`, `GET /api/outage/history`, `PUT /api/outage/{service}`
-Administrator endpoints, see [Outage status page](./outage.md). They accept a Bearer token of an `admin: true` user only; `PUT` additionally needs the header `X-Requested-With: VulquantaFS` and a same-origin `Origin`.
+Administrator endpoints, see [Outage status page](./outage.md). They accept a Bearer token of an `admin: true` user only; `PUT` additionally needs the header `X-Requested-With: VulquantaFS`, a same-origin `Origin`, and `if_version` in the body: the `version` that `GET /api/outage` reported for that service when you decided on the change. Without it the answer is 428; with a stale one 409 (reload and decide again), so a delayed or repeated call never changes a newer incident.
 
 ---
 

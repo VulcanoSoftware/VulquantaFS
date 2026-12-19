@@ -95,7 +95,9 @@ def create_manager_app(
         status: str
         message: Optional[str] = None
         eta: Optional[str] = None
-        # The "version" from GET /outage; a stale one is refused with 409.
+        # Required: the "version" from GET /outage the change was decided
+        # on; a stale one is refused with 409, so a delayed or repeated call
+        # never acts on a newer incident.
         if_version: Optional[str] = None
 
     @app.get("/outage/session")
@@ -112,6 +114,10 @@ def create_manager_app(
     @app.put("/outage/{service}")
     async def put_outage(service: str, body: OutageChange, request: Request):
         actor = require_admin(request)
+        if body.if_version is None:
+            raise HTTPException(
+                428, "if_version is required: send the version from GET /outage"
+            )
         try:
             return outage.set_status(
                 service,

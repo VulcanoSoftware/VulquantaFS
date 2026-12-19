@@ -76,19 +76,22 @@ function logout(msg){token=null;
 $("logout").onclick=()=>logout("");
 $("loginform").onsubmit=async ev=>{
   ev.preventDefault();$("loginerr").textContent="";
+  // A login that a logout (or a newer login) overtook changes nothing.
+  const gen=++sessionGen;const mine=()=>gen===sessionGen;
   try{
     const r=await fetch("/login",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({username:$("u").value,password:$("p").value}),credentials:"omit"});
     if(!r.ok)throw new Error("Login failed.");
-    token=(await r.json()).token;
+    const t=(await r.json()).token;if(!mine())return;token=t;
     let me;
     try{me=await api("/api/outage/session")}
-    catch(e){if(e.message!=="expired"){logout("This account is not an administrator.")}return}
+    catch(e){if(mine()&&e.message!=="expired"){logout("This account is not an administrator.")}return}
+    if(!mine())return;
     $("who").textContent="Signed in as "+me.user;
     $("login").classList.add("hidden");$("dash").classList.remove("hidden");$("p").value="";
     try{await refresh()}
-    catch(e){if(e.message!=="expired")logout("Could not load the status: "+e.message)}
-  }catch(e){token=null;$("loginerr").textContent=e.message==="Login failed."?e.message:"Could not reach the server."}
+    catch(e){if(mine()&&e.message!=="expired")logout("Could not load the status: "+e.message)}
+  }catch(e){if(!mine())return;token=null;$("loginerr").textContent=e.message==="Login failed."?e.message:"Could not reach the server."}
 };
 function localInput(iso){
   // ISO (UTC) -> the value a datetime-local input expects, in local time.

@@ -40,6 +40,8 @@ const nextConfig: NextConfig = {
     NEXT_PUBLIC_GHCR_IMAGE: `ghcr.io/${owner}/${repo}/vulquantafs`.toLowerCase(),
     NEXT_PUBLIC_PAGES_URL: `https://${owner.toLowerCase()}.github.io/${repo}`,
     NEXT_PUBLIC_BASE_PATH: basePath,
+    // Set by pages-preview.yml: the pull request this build previews.
+    NEXT_PUBLIC_PREVIEW_PR: process.env.PREVIEW_PR || "",
   },
 };
 

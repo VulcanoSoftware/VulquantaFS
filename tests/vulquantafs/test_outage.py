@@ -185,6 +185,12 @@ class TestStore:
         assert clients["fs"].mock_calls == []
 
 
+def ver(client, service, prefix=""):
+    """The version GET /outage reports for ``service`` (PUT requires it)."""
+    services = client.get(f"{prefix}/outage").json()["services"]
+    return [x for x in services if x["service"] == service][0]["version"]
+
+
 class TestApi:
     def test_public_status_needs_no_login_and_exposes_nothing_administrative(
         self, client, store
@@ -255,6 +261,7 @@ class TestApi:
             "/outage/github",
             json={
                 "status": "major_outage",
+                "if_version": ver(client, "github"),
                 "message": "m",
                 "eta": "2030-01-01T00:00:00Z",
             },
@@ -264,7 +271,11 @@ class TestApi:
         assert (
             client.get("/outage").json()["active_incidents"][0]["service"] == "github"
         )
-        client.put("/outage/github", json={"status": "operational"}, headers=h)
+        client.put(
+            "/outage/github",
+            json={"status": "operational", "if_version": ver(client, "github")},
+            headers=h,
+        )
         assert client.get("/outage").json()["active_incidents"] == []
         [incident] = client.get("/outage/history", headers=h).json()
         assert incident["started_by"] == "root"
@@ -272,12 +283,12 @@ class TestApi:
     def test_multiple_administrators_are_recorded_separately(self, client):
         client.put(
             "/outage/gitlab",
-            json={"status": "degraded"},
+            json={"status": "degraded", "if_version": ver(client, "gitlab")},
             headers=admin_headers("alice"),
         )
         client.put(
             "/outage/gitlab",
-            json={"status": "operational"},
+            json={"status": "operational", "if_version": ver(client, "gitlab")},
             headers=admin_headers("bob"),
         )
         [i] = client.get("/outage/history", headers=admin_headers("alice")).json()
@@ -287,12 +298,16 @@ class TestApi:
         h = admin_headers()
         assert (
             client.put(
-                "/outage/slack", json={"status": "degraded"}, headers=h
+                "/outage/slack",
+                json={"status": "degraded", "if_version": ""},
+                headers=h,
             ).status_code
             == 400
         )
         assert (
-            client.put("/outage/github", json={"status": "bad"}, headers=h).status_code
+            client.put(
+                "/outage/github", json={"status": "bad", "if_version": ""}, headers=h
+            ).status_code
             == 400
         )
 
@@ -311,12 +326,8 @@ class TestApi:
         r = client.put("/outage/github", json={"status": "degraded"}, headers=h)
         assert r.status_code == 403
         same = admin_headers(Origin="http://testserver")
-        assert (
-            client.put(
-                "/outage/github", json={"status": "degraded"}, headers=same
-            ).status_code
-            == 200
-        )
+        body = {"status": "degraded", "if_version": ver(client, "github")}
+        assert client.put("/outage/github", json=body, headers=same).status_code == 200
 
     def test_simulated_outage_never_touches_real_clients(self, store, mocker):
         clients = {"fs": mocker.MagicMock()}
@@ -374,10 +385,9 @@ class TestFullAppIntegration:
 
     def test_admin_flow_through_the_middleware(self, app_client):
         h = admin_headers()
+        body = {"status": "degraded", "if_version": ver(app_client, "github", "/api")}
         assert (
-            app_client.put(
-                "/api/outage/github", json={"status": "degraded"}, headers=h
-            ).status_code
+            app_client.put("/api/outage/github", json=body, headers=h).status_code
             == 200
         )
         assert (
@@ -564,3 +574,11 @@ def test_incomplete_records_quarantine_the_state(tmp_path, state):
     store = OutageStore(str(path))
     assert os.path.exists(str(path) + ".corrupt")
     assert store.public()["services"][0]["status"] == "operational"
+
+
+def test_a_change_without_a_version_is_refused(client):
+    r = client.put(
+        "/outage/github", json={"status": "degraded"}, headers=admin_headers()
+    )
+    assert r.status_code == 428
+    assert client.get("/outage").json()["active_incidents"] == []
