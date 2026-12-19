@@ -61,6 +61,17 @@ DEFAULT_PORTS = {
 }
 PROBE_TIMEOUT_S = 8.0
 # What the startup check tunnels to when the caller names no target.
+# Telegram's five production data centers as Telethon knows them (MTProto,
+# port 443). A saved session stays on its own one, so the proxy check
+# accepts the proxy when it reaches any of them.
+TELEGRAM_DCS: list[tuple[str, int]] = [
+    ("149.154.175.53", 443),
+    ("149.154.167.51", 443),
+    ("149.154.175.100", 443),
+    ("149.154.167.91", 443),
+    ("91.108.56.130", 443),
+]
+
 DEFAULT_TARGETS: Dict[str, tuple[str, int]] = {
     # Telethon's own first data center (MTProto), not the Bot API host: the
     # check must use a destination the storage clients really connect to.
@@ -623,13 +634,18 @@ async def verify_proxies(
     for service, cfg in list(network.proxies.items()):
         if service not in targets:
             continue  # a proxy for a service this configuration never uses
-        failures: list[ProxyUnavailable] = []
         destinations = targets[service] or [DEFAULT_TARGETS[service]]
-        for host, port in destinations:
-            try:
-                await probe(cfg.spec, host, port)
-            except ProxyUnavailable as ex:
-                failures.append(ex)
+        # Side by side, so several destinations cost one probe's time.
+        outcomes = await asyncio.gather(
+            *(probe(cfg.spec, host, port) for host, port in destinations),
+            return_exceptions=True,
+        )
+        failures: list[ProxyUnavailable] = []
+        for outcome in outcomes:
+            if isinstance(outcome, ProxyUnavailable):
+                failures.append(outcome)
+            elif isinstance(outcome, BaseException):
+                raise outcome
         try:
             if len(failures) == len(destinations):
                 raise failures[0]

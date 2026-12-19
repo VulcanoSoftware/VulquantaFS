@@ -230,7 +230,7 @@ def proxy_targets(config: Config) -> Dict[str, List[tuple[str, int]]]:
     """For each service this configuration uses: where its traffic goes."""
     targets: Dict[str, List[tuple[str, int]]] = {}
     if config.uses_backend["telegram"]:
-        targets["telegram"] = [netproxy.DEFAULT_TARGETS["telegram"]]
+        targets["telegram"] = list(netproxy.TELEGRAM_DCS)
     if config.uses_backend["discord"]:
         targets["discord"] = [netproxy.DEFAULT_TARGETS["discord"]]
     for fs in config.filesystems.values():
