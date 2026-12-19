@@ -105,16 +105,31 @@ def _valid_current(entry: Any) -> bool:
 
 
 def _fsync_dir(directory: str) -> None:
+    """Make a rename or a new entry in ``directory`` durable, best effort.
+
+    The change itself already happened, so a failure is reported, never
+    rolled back: memory and disk agree, only crash safety is uncertain.
+    """
+    if os.name == "nt":
+        return  # directories cannot be synced on Windows
     try:
         fd = os.open(directory, os.O_RDONLY)
-    except OSError:
-        return  # e.g. Windows: directories cannot be opened this way
+    except OSError as ex:
+        logger.warning("Could not open %s to sync it (%s)", directory, ex)
+        return
     try:
         os.fsync(fd)
-    except OSError:
-        pass
+    except OSError as ex:
+        logger.warning(
+            "Could not sync %s (%s); the last outage change may not survive " "a crash",
+            directory,
+            ex,
+        )
     finally:
-        os.close(fd)
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 class OutageStore:
@@ -187,7 +202,10 @@ class OutageStore:
         if not self._path:
             return
         directory = os.path.dirname(self._path) or "."
-        os.makedirs(directory, exist_ok=True)
+        if not os.path.isdir(directory):
+            os.makedirs(directory, exist_ok=True)
+            # The new directory's own entry must be durable too.
+            _fsync_dir(os.path.dirname(os.path.abspath(directory)))
         fd, tmp = tempfile.mkstemp(dir=directory, prefix=".outage-", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
