@@ -10,6 +10,8 @@ from __future__ import annotations
 import contextlib
 from typing import AsyncGenerator, AsyncIterator, Dict
 
+from vulquantafs.reqres import aclose_content
+
 _running: Dict[str, int] = {}
 
 
@@ -36,5 +38,10 @@ async def tracked_stream(
     """``stream``, counted as running from the first read until it ends or
     is closed."""
     async with track(kind):
-        async for chunk in stream:
-            yield chunk
+        try:
+            async for chunk in stream:
+                yield chunk
+        finally:
+            # Close the source before the transfer stops counting, so its
+            # cleanup is part of what a shutdown waits for.
+            await aclose_content(stream)

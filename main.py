@@ -2,7 +2,7 @@ import asyncio
 import contextlib
 import logging
 import os
-from typing import Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 from urllib.parse import urlsplit
 
 from vulquantafs.utils.logger import flush_logging, setup_logging
@@ -342,22 +342,28 @@ async def main():
         for worker in workers:
             await worker.stop()
         await heal_worker.stop()
+
         # Size and dates read by listings since the last write
         # (``listing.stat_in_metadata``), and the metadata stores' own
         # resources (the GitLab HTTP session).
-        for client in clients.values():
-            # The listing-stat write may use at most half of what is left of
-            # this step's own share: the metadata close after it (the final
-            # push of pending metadata) matters more and must get its turn.
-            try:
-                await asyncio.wait_for(
-                    client.file_api.stats.close(),
-                    timeout=max(0.2, shutdown.step_remaining() / 2),
-                )
-            except TimeoutError:
-                logger.warning("Listing stats were not written in time")
+        # Each file system writes its listing stats and then closes its
+        # metadata store (the final push of pending metadata) -- in that
+        # order, since both take the same metadata write lock. The file
+        # systems run side by side, so a slow one cannot keep the others
+        # from closing within the step's share of the budget.
+        async def close_filesystem(client: Any) -> None:
+            await client.file_api.stats.close()
             if client.metadata_api is not None:
                 await client.metadata_api.close()
+
+        results = await asyncio.gather(
+            *(close_filesystem(c) for c in clients.values()), return_exceptions=True
+        )
+        for result in results:
+            if isinstance(result, Exception):
+                logger.warning(
+                    "Flushing a file system failed: %s", type(result).__name__
+                )
 
     async def close_connections() -> None:
         if sftp_acceptor:

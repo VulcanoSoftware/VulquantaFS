@@ -243,3 +243,22 @@ async def test_a_stuck_first_step_leaves_time_for_the_later_ones(monkeypatch):
     sd.add_step("Closing", close)
     await sd.run()
     assert ran == ["flush", "close"]
+
+
+async def test_closing_a_tracked_download_closes_its_source_first():
+    from vulquantafs.utils import activity
+
+    closed_while_counted = []
+
+    async def source():
+        try:
+            while True:
+                yield b"x"
+        finally:
+            closed_while_counted.append(activity.running())
+
+    stream = activity.tracked_stream("download", source())
+    await stream.__anext__()
+    await stream.aclose()
+    assert closed_while_counted == [1]  # source closed before the count dropped
+    assert activity.running() == 0

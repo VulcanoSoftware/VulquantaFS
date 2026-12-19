@@ -26,7 +26,7 @@ vulquantafs:
 ## Security
 
 - The page loads for anyone (it contains no data); everything administrative is checked on the server. The login on the page uses `POST /login`, and the admin endpoints accept the resulting Bearer token only, not Basic credentials, so a browser cannot be tricked into sending them automatically.
-- Changing a status needs the header `X-Requested-With: VulquantaFS` and an `Origin` equal to the server's host (CSRF protection).
+- Changing a status needs the header `X-Requested-With: VulquantaFS` (CSRF protection) and the `version` the change was decided on. An `Origin` header is optional; when present it must match the server's host and port (or `X-Forwarded-Host` behind a reverse proxy).
 - The page is served with a strict Content-Security-Policy (script nonce, no outside resources).
 - The public `GET /api/outage` shows only the status, message, ETA and times.
 

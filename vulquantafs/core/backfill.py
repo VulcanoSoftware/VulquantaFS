@@ -119,18 +119,6 @@ async def _distribute_pending(
     version: TGFSFileVersion,
     report: BackfillReport,
 ) -> bool:
-    # Counted while it moves bytes, so a shutdown waits for it.
-    async with activity.track("distribution"):
-        return await _distribute_pending_now(client, fr, fd, version, report)
-
-
-async def _distribute_pending_now(
-    client: "Client",
-    fr: TGFSFileRef,
-    fd: TGFSFileDesc,
-    version: TGFSFileVersion,
-    report: BackfillReport,
-) -> bool:
     """Move a write-back upload from the local cache into the stores.
 
     The primary and every mirror that gets a replica are filled at the
@@ -287,12 +275,17 @@ async def backfill_file(
     # cannot keep the primary's copy out of the metadata.
     pending = [v for v in fd.get_versions() if v.pending]
     if pending:
-        distributed = False
-        for version in pending:
-            distributed |= await _distribute_pending(client, fr, fd, version, report)
-        if distributed:
-            resp = await fd_repo.save(fd, fr)
-            await _sync_ref(client, fr, resp)
+        # Counted until the descriptor is saved and its reference synced, so
+        # a shutdown waits for the whole distribution, not just the bytes.
+        async with activity.track("distribution"):
+            distributed = False
+            for version in pending:
+                distributed |= await _distribute_pending(
+                    client, fr, fd, version, report
+                )
+            if distributed:
+                resp = await fd_repo.save(fd, fr)
+                await _sync_ref(client, fr, resp)
         if mirror_group is None:
             cache = getattr(client, "cache", None)
             if cache is not None:
