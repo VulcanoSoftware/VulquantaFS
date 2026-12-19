@@ -347,12 +347,20 @@ async def main():
         # (``listing.stat_in_metadata``), and the metadata stores' own
         # resources (the GitLab HTTP session).
         # Each file system writes its listing stats and then closes its
-        # metadata store (the final push of pending metadata) -- in that
-        # order, since both take the same metadata write lock. The file
-        # systems run side by side, so a slow one cannot keep the others
-        # from closing within the step's share of the budget.
+        # metadata store (the final push of pending metadata). The stats
+        # write is best effort and may take half of the step's share, so the
+        # close always gets its turn; both take the same metadata write lock,
+        # so a stats write still running then delays the close by as long as
+        # it holds the lock. The file systems run side by side, so a slow one
+        # cannot keep the others from closing.
         async def close_filesystem(client: Any) -> None:
-            await client.file_api.stats.close()
+            try:
+                await asyncio.wait_for(
+                    client.file_api.stats.close(),
+                    timeout=max(0.2, shutdown.step_remaining() / 2),
+                )
+            except TimeoutError:
+                logger.warning("Listing stats were not written in time")
             if client.metadata_api is not None:
                 await client.metadata_api.close()
 

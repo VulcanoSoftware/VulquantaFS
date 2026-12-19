@@ -31,7 +31,7 @@ One `Ctrl+C` (SIGINT) or `SIGTERM` starts an orderly shutdown with a message per
 3. Close the backend connections.
 4. Clean up resources.
 
-The whole sequence is bounded by `vulquantafs.shutdown_timeout_s` (default `8`, under Docker's default 10 s stop grace period). While there is time for it, every later step keeps 2 s of the budget, so a long upload cannot leave no time to flush and close; when less is left, the remaining steps share what there is. A step cut off by its share (for example a slow final write of listing stats) is reported, not waited for: raise `shutdown_timeout_s` (and Docker's stop grace period) if your stores need longer. A second signal forces an immediate exit with status 130.
+The whole sequence is bounded by `vulquantafs.shutdown_timeout_s` (default `8`, under Docker's default 10 s stop grace period). While there is time for it, every later step keeps 2 s of the budget, so a long upload cannot leave no time to flush and close; when less is left, the remaining steps share what there is. The final write of listing stats may take at most half of the flush step's share, so each file system's metadata close (the final push of pending metadata) always starts; file systems flush side by side. A step cut off by its share is reported, not waited for: raise `shutdown_timeout_s` (and Docker's stop grace period) if your stores need longer. A second signal forces an immediate exit with status 130.
 
 The default fits Docker's default 10 s grace period. If you raise `shutdown_timeout_s`, make the stop grace period longer than it, or Docker will send SIGKILL first:
 
