@@ -8,7 +8,7 @@ shutdown waits for what is really running and nothing else.
 from __future__ import annotations
 
 import contextlib
-from typing import AsyncIterator, Dict
+from typing import AsyncGenerator, AsyncIterator, Dict
 
 _running: Dict[str, int] = {}
 
