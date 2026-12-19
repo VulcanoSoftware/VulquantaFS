@@ -334,9 +334,10 @@ class TestApi:
         app = create_manager_app(
             clients, mocker.Mock(), outage=store, authenticate_bearer=authenticate
         )
-        TestClient(app).put(
-            "/outage/telegram", json={"status": "major_outage"}, headers=admin_headers()
-        )
+        http = TestClient(app)
+        body = {"status": "major_outage", "if_version": ver(http, "telegram")}
+        r = http.put("/outage/telegram", json=body, headers=admin_headers())
+        assert r.status_code == 200
         assert clients["fs"].mock_calls == []
 
 

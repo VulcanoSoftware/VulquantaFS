@@ -12,7 +12,7 @@ VulquantaFS provides a RESTful **Manager API** served on port `1900` under `/api
 
 ## Authentication
 
-Every request on the HTTP server — including `/api` and `/webdav` — requires an `Authorization` header (only `OPTIONS` and `POST /login` are exempt). Two schemes are accepted:
+Every request on the HTTP server — including `/api` and `/webdav` — requires an `Authorization` header (only `OPTIONS`, `POST /login` and the public outage status, `GET /outage` and `GET /api/outage`, are exempt; the administrative outage endpoints still need an administrator's Bearer token). Two schemes are accepted:
 
 - **Basic**: `Authorization: Basic <base64(username:password)>`, checked against the users configured under `vulquantafs.users`.
 - **Bearer**: `Authorization: Bearer <jwt_token>`, a JWT signed with the `vulquantafs.jwt` secret:

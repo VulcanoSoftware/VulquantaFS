@@ -40,6 +40,7 @@ class Shutdown:
         self.requested = asyncio.Event()
         self.signals = 0
         self.requested_at: Optional[float] = None
+        self._step_deadline: Optional[float] = None
         self.problems: List[str] = []
 
     def add_step(self, label: str, step: Callable[[], Awaitable[None]]) -> None:
@@ -85,6 +86,12 @@ class Shutdown:
         start = self.requested_at if self.requested_at is not None else time.monotonic()
         return max(0.0, start + self.timeout_s - time.monotonic())
 
+    def step_remaining(self) -> float:
+        """Seconds left for the step that is running now (its own share)."""
+        if self._step_deadline is None:
+            return self.remaining()
+        return max(0.0, self._step_deadline - time.monotonic())
+
     async def run(self) -> bool:
         """Run every step; ``True`` when all of them finished cleanly in time.
 
@@ -105,6 +112,7 @@ class Shutdown:
                 )
                 continue
             try:
+                self._step_deadline = time.monotonic() + allowance
                 async with asyncio.timeout(allowance):
                     await step()
             except TimeoutError:

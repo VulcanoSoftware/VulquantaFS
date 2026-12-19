@@ -192,11 +192,17 @@ jobs:
           # The default branch's gh-pages.yml adds the previews once this
           # support is merged; until then the PR branch's copy does the job.
           # Either way production is built from the default branch.
+          # Fall back to the PR branch only when the default branch's copy
+          # was read and is confirmed to lack the preview step; a failed
+          # lookup never hands the deployment to the PR's workflow file.
           DEFAULT="${{ github.event.repository.default_branch }}"
           REF="$DEFAULT"
-          if ! gh api "repos/${GITHUB_REPOSITORY}/contents/.github/workflows/gh-pages.yml?ref=${DEFAULT}" \
-               --jq .content | base64 -d | grep -q pr-previews; then
-            REF="$BRANCH"
+          if CONTENT=$(gh api "repos/${GITHUB_REPOSITORY}/contents/.github/workflows/gh-pages.yml?ref=${DEFAULT}" --jq .content); then
+            if ! printf '%s' "$CONTENT" | base64 -d | grep -q pr-previews; then
+              REF="$BRANCH"
+            fi
+          else
+            echo "could not read the default branch's gh-pages.yml; using it as is"
           fi
           echo "dispatching gh-pages.yml from $REF"
           gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$REF"
@@ -306,8 +312,22 @@ jobs:
 
       - name: Redeploy the Pages site
         if: ${{ steps.cleanup.outputs.removed == 'true' }}
-        run: gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "${{ github.event.repository.default_branch }}"
-        # After the merge the default branch's gh-pages.yml adds the previews.
+        env:
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          # Same choice as when publishing: before the default branch's
+          # gh-pages.yml knows about previews, its deploy would drop every
+          # preview, so the PR branch's copy (if the branch still exists)
+          # redeploys; without it the redeploy waits for the next one.
+          DEFAULT="${{ github.event.repository.default_branch }}"
+          if CONTENT=$(gh api "repos/${GITHUB_REPOSITORY}/contents/.github/workflows/gh-pages.yml?ref=${DEFAULT}" --jq .content) \
+             && printf '%s' "$CONTENT" | base64 -d | grep -q pr-previews; then
+            gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$DEFAULT"
+          elif gh api "repos/${GITHUB_REPOSITORY}/branches/${BRANCH}" >/dev/null 2>&1; then
+            gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+          else
+            echo "::warning::Preview removed from the branch; the site updates with the next Pages deployment"
+          fi
 
       - name: Update the pull request comment
         if: ${{ steps.cleanup.outputs.removed == 'true' }}

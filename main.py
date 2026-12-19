@@ -346,13 +346,13 @@ async def main():
         # (``listing.stat_in_metadata``), and the metadata stores' own
         # resources (the GitLab HTTP session).
         for client in clients.values():
-            # The listing-stat write may use at most half of what is left:
-            # the metadata close after it (the final push of pending
-            # metadata) matters more and must still get its turn.
+            # The listing-stat write may use at most half of what is left of
+            # this step's own share: the metadata close after it (the final
+            # push of pending metadata) matters more and must get its turn.
             try:
                 await asyncio.wait_for(
                     client.file_api.stats.close(),
-                    timeout=max(0.5, shutdown.remaining() / 2),
+                    timeout=max(0.2, shutdown.step_remaining() / 2),
                 )
             except TimeoutError:
                 logger.warning("Listing stats were not written in time")

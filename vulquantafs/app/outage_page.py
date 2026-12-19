@@ -56,13 +56,13 @@ let token=null;
 const $=id=>document.getElementById(id);
 function el(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e}
 async function api(path,opts={}){
-  const sessionAtStart=token;
+  const sessionAtStart=token;const genAtStart=sessionGen;
   const headers={"Authorization":"Bearer "+token,"X-Requested-With":"VulquantaFS"};
   if(opts.body)headers["Content-Type"]="application/json";
   const r=await fetch(path,{...opts,headers,credentials:"omit",cache:"no-store"});
   if(r.status===401){
     // An old request failing must not end a newer session.
-    if(token===sessionAtStart)logout("Your session expired; please log in again.");
+    if(token===sessionAtStart&&genAtStart===sessionGen)logout("Your session expired; please log in again.");
     throw new Error("expired")}
   if(!r.ok){let d="";try{d=(await r.json()).detail}catch(e){}throw new Error(d||("Request failed ("+r.status+")"))}
   return r.json();
