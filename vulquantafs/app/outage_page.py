@@ -18,6 +18,7 @@ PAGE = """<!doctype html>
 body{margin:0;background:#0f172a;color:#e2e8f0}
 main{max-width:56rem;margin:0 auto;padding:1.5rem}
 h1{font-size:1.4rem}h2{font-size:1.1rem;margin:0 0 .5rem}
+.warn{color:#fbbf24;font-size:.9rem;margin-top:.4rem}
 .card{background:#1e293b;border:1px solid #334155;border-radius:.6rem;padding:1rem;margin:.8rem 0}
 label{display:block;font-size:.85rem;margin:.5rem 0 .2rem;color:#94a3b8}
 input,select,textarea,button{font:inherit;padding:.4rem .6rem;border-radius:.4rem;border:1px solid #475569;background:#0f172a;color:inherit;max-width:100%}
@@ -66,7 +67,9 @@ async function api(path,opts={}){
   if(!r.ok){let d="";try{d=(await r.json()).detail}catch(e){}throw new Error(d||("Request failed ("+r.status+")"))}
   return r.json();
 }
-function logout(msg){token=null;$("dash").classList.add("hidden");$("login").classList.remove("hidden");
+function logout(msg){token=null;
+  // A new session must not wait for (or be released by) an old action.
+  sessionGen++;busy=false;$("dash").classList.add("hidden");$("login").classList.remove("hidden");
   $("p").value="";$("loginerr").textContent=msg||""}
 $("logout").onclick=()=>logout("");
 $("loginform").onsubmit=async ev=>{
@@ -104,13 +107,19 @@ function card(s){
   eta.value=s.eta?localInput(s.eta):"";const etaShown=eta.value;
   sel.id="status-"+s.service;msg.id="message-"+s.service;eta.id="eta-"+s.service;
   // What the card showed when drawn: only fields changed since are drafts.
-  [sel,msg,eta].forEach(e=>{e.dataset.initial=e.value});
+  [sel,msg,eta].forEach(e=>{e.dataset.initial=e.value;e.dataset.version=s.version||""});
   const lab=(text,ctl)=>{const l=el("label",text);l.htmlFor=ctl.id;return l};
   c.appendChild(lab("Status",sel));c.appendChild(sel);
   c.appendChild(lab("Incident message (optional)",msg));c.appendChild(msg);
   c.appendChild(lab("Estimated resolution (optional, local time)",eta));c.appendChild(eta);
+  const warn=el("div",undefined,"warn");c.appendChild(warn);
   const row=el("p");const apply=el("button","Apply");const restore=el("button","Restore operational","secondary");
-  const send=async(status)=>{if(busy)return;busy=true;setButtons(false);$("err").textContent="";
+  const send=async(status)=>{if(busy)return;
+  // A draft carried over from before someone else's change: send it only
+  // after the administrator has looked at the new state (second click).
+  if(c.dataset.stale==="1"){c.dataset.stale="0";
+    warn.textContent="Click again to send these changes over the current status.";return}
+  const gen=sessionGen;busy=true;setButtons(false);$("err").textContent="";
   // What this card sends: after success these values are no longer drafts,
   // but edits typed while the request ran (other values) still are.
   const sent={[sel.id]:sel.value,[msg.id]:msg.value,[eta.id]:eta.value};try{
@@ -121,14 +130,16 @@ function card(s){
     await refresh(true,sent)}catch(e){if(e.message!=="expired"){$("err").textContent=e.message;
       // Show the current state (after a 409: someone else's change) while
       // keeping what was typed on every card; nothing is sent again.
-      refresh(true).catch(()=>{})}}
-    // One action and its refresh at a time: no competing refreshes.
-    finally{busy=false;setButtons(true)}};
+      try{await refresh(true)}catch(_){}}}
+    // One action and its refresh at a time: no competing refreshes. Only the
+    // session that started it releases the lock.
+    finally{if(gen===sessionGen){busy=false;setButtons(true)}}};
   apply.onclick=()=>send(sel.value);restore.onclick=()=>send("operational");
   row.appendChild(apply);row.appendChild(restore);c.appendChild(row);return c;
 }
 let refreshSeq=0;
 let busy=false;
+let sessionGen=0;
 function setButtons(on){document.querySelectorAll("#services button").forEach(b=>{b.disabled=!on})}
 async function refresh(keepDrafts,sent){
   // Only the newest refresh may draw: an older, slower one must not undo it.
@@ -145,9 +156,13 @@ async function refresh(keepDrafts,sent){
       // A field this action sent is a draft only if it changed since it was
       // sent; any other field if it differs from what its card first showed.
       const changed=sent&&e.id in sent?e.value!==sent[e.id]:e.value!==e.dataset.initial;
-      if(changed)drafts[e.id]=e.value});
+      if(changed)drafts[e.id]={value:e.value,version:e.dataset.version}});
   const box=$("services");box.replaceChildren(...st.services.map(card));
-  Object.entries(drafts).forEach(([id,v])=>{const e=document.getElementById(id);if(e)e.value=v});
+  Object.entries(drafts).forEach(([id,d])=>{const e=document.getElementById(id);if(!e)return;
+    e.value=d.value;
+    // The draft was typed against another version: say so on the card.
+    if(e.dataset.version!==d.version){const c=e.closest(".card");c.dataset.stale="1";
+      c.querySelector(".warn").textContent="Unsent changes from before another update: review them against the current status above."}});
   const body=$("history");
   body.replaceChildren(...hist.map(i=>{const tr=el("tr");
     const last=i.updates[i.updates.length-1];

@@ -482,15 +482,18 @@ def test_the_version_survives_history_trimming(tmp_path, monkeypatch):
 
     monkeypatch.setattr(mod, "MAX_HISTORY", 1)
     store = mod.OutageStore(str(tmp_path / "o.json"))
+    first = [s for s in store.public()["services"] if s["service"] == "telegram"][0][
+        "version"
+    ]
     store.set_status("telegram", "degraded", "a")
     store.set_status("telegram", "operational", "a")
     store.set_status("github", "degraded", "a")  # evicts telegram's incident
     store.set_status("github", "operational", "a")
     with pytest.raises(mod.OutageConflict):
-        store.set_status("telegram", "degraded", "b", if_version="")
+        store.set_status("telegram", "degraded", "b", if_version=first)
     reloaded = mod.OutageStore(str(tmp_path / "o.json"))
     with pytest.raises(mod.OutageConflict):
-        reloaded.set_status("telegram", "degraded", "b", if_version="")
+        reloaded.set_status("telegram", "degraded", "b", if_version=first)
 
 
 def test_an_incident_without_resolved_at_quarantines_the_state(tmp_path):
@@ -505,7 +508,7 @@ def test_an_incident_without_resolved_at_quarantines_the_state(tmp_path):
         "started_at": "t",
         "started_by": "a",
         "resolved_by": None,
-        "updates": [],
+        "updates": [{"at": "t", "by": "a", "status": "degraded"}],
     }
     path = tmp_path / "o.json"
     path.write_text(json.dumps({"current": {}, "incidents": [incident]}))
