@@ -113,7 +113,9 @@ class ProxySpec:
                 "proxy URL must only hold protocol, credentials, host and port"
             )
         try:
-            port = parts.port or DEFAULT_PORTS[scheme]
+            # An explicit :0 is an error, as in the structured form; only a
+            # URL without a port gets the scheme's default.
+            port = DEFAULT_PORTS[scheme] if parts.port is None else parts.port
         except ValueError as ex:
             raise ValueError("proxy port is not a number between 1 and 65535") from ex
         return cls.build(

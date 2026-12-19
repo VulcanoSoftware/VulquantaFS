@@ -610,6 +610,11 @@ const readNetwork = (raw: unknown, notes: Notes, typed: unknown): NetworkConfig 
           : parsed.port !== ""
             ? Number(parsed.port)
             : 0;
+        if (explicit && urlPort === 0) {
+          // The server refuses an explicit :0, as in the structured form.
+          notes.add(`${path}.url has port 0, which the server refuses; the proxy was left out`);
+          return;
+        }
         port = urlPort !== 0 ? urlPort : DEFAULT_PORT[protocol] ?? port;
         username = pyUnquote(parsed.username);
         password = pyUnquote(parsed.password);

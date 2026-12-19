@@ -554,3 +554,13 @@ class TestContainerHint:
         assert mod.container_hint("proxy.lan") == ""
         assert mod.container_hint("localhost") != ""
         assert mod.container_hint("::1") != ""
+
+
+def test_an_explicit_port_zero_in_a_url_is_refused_like_the_structured_form():
+    with pytest.raises(ValueError, match="port"):
+        ProxySpec.parse("socks5://127.0.0.1:0")
+    with pytest.raises(ValueError, match="port"):
+        NetworkConfig.from_dict(
+            {"proxies": {"github": {"protocol": "socks5", "host": "h", "port": 0}}}
+        )
+    assert ProxySpec.parse("http://proxy.lan").port == 8080

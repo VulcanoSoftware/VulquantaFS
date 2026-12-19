@@ -104,6 +104,19 @@ def _valid_current(entry: Any) -> bool:
     )
 
 
+def _fsync_dir(directory: str) -> None:
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return  # e.g. Windows: directories cannot be opened this way
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 class OutageStore:
     def __init__(
         self,
@@ -190,6 +203,8 @@ class OutageStore:
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp, self._path)
+            # Make the rename itself durable before the change is reported.
+            _fsync_dir(directory)
         except BaseException:
             try:
                 os.unlink(tmp)
