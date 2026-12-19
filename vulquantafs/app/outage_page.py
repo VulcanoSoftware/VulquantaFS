@@ -69,7 +69,9 @@ async function api(path,opts={}){
 }
 function logout(msg){token=null;
   // A new session must not wait for (or be released by) an old action.
-  sessionGen++;busy=false;$("dash").classList.add("hidden");$("login").classList.remove("hidden");
+  sessionGen++;busy=false;
+  // Nothing of the old session stays on the page for the next login.
+  $("services").replaceChildren();$("history").replaceChildren();$("dash").classList.add("hidden");$("login").classList.remove("hidden");
   $("p").value="";$("loginerr").textContent=msg||""}
 $("logout").onclick=()=>logout("");
 $("loginform").onsubmit=async ev=>{
@@ -127,7 +129,10 @@ function card(s){
       message:status==="operational"?null:(msg.value||null),
       eta:status==="operational"||!eta.value?null:
         (s.eta&&eta.value===etaShown?s.eta:new Date(eta.value).toISOString())})});
-    await refresh(true,sent)}catch(e){if(e.message!=="expired"){$("err").textContent=e.message;
+    // After a logout the old session's action touches the page no more.
+    if(gen!==sessionGen)return;
+    await refresh(true,sent)}catch(e){if(gen!==sessionGen)return;
+      if(e.message!=="expired"){$("err").textContent=e.message;
       // Show the current state (after a 409: someone else's change) while
       // keeping what was typed on every card; nothing is sent again.
       try{await refresh(true)}catch(_){}}}
@@ -143,10 +148,11 @@ let sessionGen=0;
 function setButtons(on){document.querySelectorAll("#services button").forEach(b=>{b.disabled=!on})}
 async function refresh(keepDrafts,sent){
   // Only the newest refresh may draw: an older, slower one must not undo it.
-  const seq=++refreshSeq;
+  const seq=++refreshSeq;const gen=sessionGen;
   const st=await (await fetch("/api/outage",{cache:"no-store"})).json();
   const hist=await api("/api/outage/history");
-  if(seq!==refreshSeq)return;
+  // A newer refresh, or a logout since this one began: do not draw.
+  if(seq!==refreshSeq||gen!==sessionGen)return;
   // Snapshot just before redrawing, so edits made during the requests
   // count too. Only edited fields are kept: an untouched field (an ETA in
   // particular) shows the server's current value, not a stale copy.
@@ -156,12 +162,14 @@ async function refresh(keepDrafts,sent){
       // A field this action sent is a draft only if it changed since it was
       // sent; any other field if it differs from what its card first showed.
       const changed=sent&&e.id in sent?e.value!==sent[e.id]:e.value!==e.dataset.initial;
-      if(changed)drafts[e.id]={value:e.value,version:e.dataset.version}});
+      if(changed)drafts[e.id]={value:e.value,version:e.dataset.version,
+        stale:e.closest(".card").dataset.stale==="1"}});
   const box=$("services");box.replaceChildren(...st.services.map(card));
   Object.entries(drafts).forEach(([id,d])=>{const e=document.getElementById(id);if(!e)return;
     e.value=d.value;
     // The draft was typed against another version: say so on the card.
-    if(e.dataset.version!==d.version){const c=e.closest(".card");c.dataset.stale="1";
+    // A warning not yet acknowledged survives the redraw as well.
+    if(e.dataset.version!==d.version||d.stale){const c=e.closest(".card");c.dataset.stale="1";
       c.querySelector(".warn").textContent="Unsent changes from before another update: review them against the current status above."}});
   const body=$("history");
   body.replaceChildren(...hist.map(i=>{const tr=el("tr");
