@@ -371,6 +371,12 @@ class OutageStore:
             "version": self._version(service),
         }
 
+    def status_of(self, service: str) -> str:
+        """The simulated status of one service (cheap; read on every call)."""
+        with self._lock:
+            cur = self._current.get(service)
+            return cur["status"] if cur else OPERATIONAL
+
     def public(self) -> Dict[str, Any]:
         """What visitors see: no actors, no ids, nothing administrative."""
         with self._lock:

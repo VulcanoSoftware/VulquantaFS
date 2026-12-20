@@ -23,7 +23,7 @@ from urllib.parse import quote
 
 import aiohttp
 
-from vulquantafs import netproxy
+from vulquantafs import faults, netproxy
 from vulquantafs.config import GitlabRepoConfig
 from vulquantafs.core.model import TGFSMetadata
 from vulquantafs.core.repository.impl.metadata.gitlab_throttle import gate_for
@@ -125,6 +125,11 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
         ticket = await self._gate.acquire_async()
         answered = False
         try:
+            # A simulated GitLab outage: the request fails like an
+            # unreachable server (and is handled as such below).
+            await faults.gate(
+                "gitlab", f"{method} request", aiohttp.ClientConnectionError
+            )
             async with session.request(
                 method,
                 url,

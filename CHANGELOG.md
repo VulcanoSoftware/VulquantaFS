@@ -38,7 +38,9 @@ the fact on the commits that shipped them.
   time bound (`vulquantafs.shutdown_timeout_s`) and a forced exit on a second
   signal.
 - A startup report with the effective configuration, centrally redacted.
-- The `/outage` administrator page and API for simulated service statuses with
+- The `/outage` administrator page and API for simulated service outages (which
+  really delay or fail the server's own calls to that service, unless
+  `vulquantafs.outage_impact: false`) with
   history (users need `admin: true`, which requires `readonly: false`), and a
   public status viewer on the web frontend.
 - Pages previews for pull requests from `preview/*` branches, with an upserted

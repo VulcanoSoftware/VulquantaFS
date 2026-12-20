@@ -202,6 +202,7 @@ Main application parameters:
 - **`memory`** *(optional)*: A soft RAM budget, see [Resource limits and shutdown](./resources-and-shutdown.md).
   - `max_mb` *(int, at least `64`)*: When the process uses `max_mb` or more, new uploads wait until it falls below 90% of it. Without the key there is no budget.
   - `defer_timeout_s` *(number, default `30`)*: How long an upload waits before it proceeds anyway. The process is never killed by this budget.
+- **`outage_impact`** *(bool, default `true`)*: Whether a status set on the [`/outage` page](./outage.md) really affects this server's calls to that service. `false`: announcements only.
 - **`shutdown_timeout_s`** *(number, default `8`)*: Total time the graceful shutdown may take, see [Resource limits and shutdown](./resources-and-shutdown.md).
 - **`encryption`**: Client-side AES-256-GCM settings (see [Security & At-Rest Encryption](./encryption.md)).
 - **`cache`** (off unless `enabled: true`): Local disk cache configuration (see [Local Cache & Performance Tuning](./cache-and-performance.md)).

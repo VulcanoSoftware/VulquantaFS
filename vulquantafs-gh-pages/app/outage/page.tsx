@@ -63,8 +63,9 @@ export default function OutagePage() {
       </Typography>
       <Typography color="text.secondary" sx={{ mb: 2 }}>
         Shows the status that a VulquantaFS server publishes for Telegram,
-        Discord, GitHub and GitLab. These statuses are announcements; they do
-        not change how the server connects.
+        Discord, GitHub and GitLab. An administrator sets these statuses for
+        testing; on that server they also delay or fail its own calls to the
+        service, as in a real outage.
       </Typography>
       <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", mb: 2 }}>
         <ConfigTextField

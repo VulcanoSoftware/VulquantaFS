@@ -389,20 +389,36 @@ def aiohttp_request_proxy(service: str) -> Optional[str]:
     return spec.url(with_password=True) if spec and spec.scheme == "https" else None
 
 
-def install_github_proxy(spec: ProxySpec) -> None:
-    """Route every PyGithub request through ``spec`` (the public hook)."""
+def install_github_proxy(spec: Optional[ProxySpec]) -> None:
+    """Hook every PyGithub request: through ``spec`` when a GitHub proxy is
+    configured, and always past a simulated GitHub outage (faults.py)."""
+    import requests
     from github.Requester import (
         HTTPRequestsConnectionClass,
         HTTPSRequestsConnectionClass,
         Requester,
     )
 
-    proxies = requests_proxies(spec)
+    from vulquantafs import faults
+
+    proxies = requests_proxies(spec) if spec is not None else None
 
     def _wrap(base: type) -> type:
         class Proxied(base):  # type: ignore[misc, valid-type]
+            def request(self, verb: str, *a: Any, **kw: Any) -> Any:
+                # A simulated GitHub outage: the request fails like a GitHub
+                # that cannot be reached.
+                faults.gate_sync(
+                    "github",
+                    f"{verb} request",
+                    requests.exceptions.ConnectionError,
+                )
+                return super().request(verb, *a, **kw)
+
             def __init__(self, *a: Any, **kw: Any) -> None:
                 super().__init__(*a, **kw)
+                if proxies is None:
+                    return
                 self.session.trust_env = False
                 self.session.proxies = dict(proxies)
                 # trust_env = False also skips the CA bundle variables; keep

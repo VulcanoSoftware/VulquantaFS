@@ -254,8 +254,9 @@ async def prepare_network(config: Config) -> None:
     """
     netproxy.install(config.network)
     await netproxy.verify_proxies(config.network, proxy_targets(config))
-    if github := netproxy.proxy_for("github"):
-        netproxy.install_github_proxy(github)
+    # Always hooked: a simulated GitHub outage must reach PyGithub too; the
+    # proxy part applies only when one is configured.
+    netproxy.install_github_proxy(netproxy.proxy_for("github"))
 
 
 async def _serve_until_shutdown(app, config: Config, shutdown: Shutdown) -> None:

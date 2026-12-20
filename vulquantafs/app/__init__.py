@@ -10,6 +10,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from vulquantafs import faults
 from vulquantafs.auth import auth_basic, auth_bearer
 from vulquantafs.auth import login as login_bearer
 from vulquantafs.config import Config
@@ -50,6 +51,10 @@ def create_app(
     app = FastAPI()
     cors(app)
     outage = outage if outage is not None else OutageStore(config.outage_state_file)
+    # Simulated statuses act on this process's own calls (vulquantafs/faults.py)
+    # unless the configuration asks for announcements only.
+    impact = getattr(getattr(config, "vulquantafs", None), "outage_impact", False)
+    faults.install(outage.status_of if impact is True else None)
 
     uuid_context = ContextVar("uuid", default="")
 

@@ -1,0 +1,134 @@
+import asyncio
+
+import aiohttp
+import pytest
+import requests
+
+from vulquantafs import faults
+from vulquantafs.errors.base import RpcTimeoutError
+from vulquantafs.outage import OutageStore
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = OutageStore(str(tmp_path / "o.json"))
+    faults.install(s.status_of)
+    return s
+
+
+def _set(store, service, status):
+    version = [x for x in store.public()["services"] if x["service"] == service][0][
+        "version"
+    ]
+    store.set_status(service, status, "admin", if_version=version)
+
+
+async def test_operational_does_nothing(store):
+    ran = []
+
+    async def call():
+        ran.append(1)
+        return "ok"
+
+    assert await faults.gated("telegram", "x", call()) == "ok"
+    assert ran == [1]
+
+
+@pytest.mark.parametrize("status", ["major_outage", "maintenance"])
+async def test_failing_statuses_refuse_every_call_without_starting_it(store, status):
+    _set(store, "telegram", status)
+    started = []
+
+    async def call():
+        started.append(1)
+
+    with pytest.raises(RpcTimeoutError, match="simulated outage"):
+        await faults.gated("telegram", "send", call(), RpcTimeoutError)
+    assert started == []
+    # Other services are untouched.
+    await faults.gate("discord", "x", aiohttp.ClientConnectionError)
+
+
+async def test_degraded_delays(store, monkeypatch):
+    monkeypatch.setattr(faults, "DEGRADED_DELAY_S", 0.2)
+    _set(store, "gitlab", "degraded")
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    await faults.gate("gitlab", "x")
+    assert loop.time() - start >= 0.18
+
+
+async def test_partial_outage_fails_some_calls(store, monkeypatch):
+    monkeypatch.setattr(faults, "DEGRADED_DELAY_S", 0)
+    _set(store, "discord", "partial_outage")
+    failures = 0
+    for _ in range(200):
+        try:
+            await faults.gate("discord", "x", aiohttp.ClientConnectionError)
+        except aiohttp.ClientConnectionError:
+            failures += 1
+    assert 40 < failures < 160
+
+
+async def test_restoring_operational_ends_it_at_once(store):
+    _set(store, "github", "major_outage")
+    with pytest.raises(requests.exceptions.ConnectionError):
+        faults.gate_sync("github", "x", requests.exceptions.ConnectionError)
+    _set(store, "github", "operational")
+    faults.gate_sync("github", "x", requests.exceptions.ConnectionError)
+
+
+async def test_off_means_announcements_only(store):
+    _set(store, "telegram", "major_outage")
+    faults.install(None)
+    await faults.gate("telegram", "x", RpcTimeoutError)
+
+
+async def test_telegram_client_calls_fail_during_a_simulated_outage(store):
+    from vulquantafs.backends.telegram.interface import ITDLibClient
+
+    class Client(ITDLibClient):
+        pass
+
+    for name in list(getattr(ITDLibClient, "__abstractmethods__", [])):
+        setattr(Client, name, lambda self, *a, **k: None)
+    Client.__abstractmethods__ = frozenset()
+    client = Client()  # type: ignore[abstract]
+    _set(store, "telegram", "major_outage")
+
+    async def rpc():
+        return 1
+
+    with pytest.raises(RpcTimeoutError):
+        await client._bounded("get_messages", rpc())
+
+
+async def test_github_requests_fail_during_a_simulated_outage(store):
+    from github.Requester import Requester
+
+    from vulquantafs import netproxy
+
+    try:
+        netproxy.install_github_proxy(None)
+        https_class = Requester._Requester__httpsConnectionClass  # type: ignore[attr-defined]
+        conn = https_class("api.github.com", 443)
+        _set(store, "github", "major_outage")
+        with pytest.raises(requests.exceptions.ConnectionError, match="simulated"):
+            conn.request("GET", "/user", None, {})
+    finally:
+        netproxy.reset_github_proxy()
+
+
+def test_the_store_keeps_its_isolation_from_backend_code():
+    import ast
+    import inspect
+
+    import vulquantafs.outage as mod
+
+    names: set = set()
+    for n in ast.walk(ast.parse(inspect.getsource(mod))):
+        if isinstance(n, ast.ImportFrom):
+            names.add(n.module)
+        elif isinstance(n, ast.Import):
+            names.update(a.name for a in n.names)
+    assert not any(str(x).startswith("vulquantafs.backends") for x in names)

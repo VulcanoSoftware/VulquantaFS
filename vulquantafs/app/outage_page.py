@@ -34,8 +34,12 @@ td,th{text-align:left;padding:.3rem;border-bottom:1px solid #334155}
 .hidden{display:none}
 </style></head><body><main>
 <h1>VulquantaFS outage simulation</h1>
-<p class="note">Simulated statuses only: they change what the status information
-shows and never touch the real connections to Telegram, Discord, GitHub or GitLab.</p>
+<p class="note">These statuses have real effect on this server: while a service is
+not operational, VulquantaFS's own calls to it are delayed or fail as in a real
+outage (degraded: slower; partial outage: about half fail; major outage and
+maintenance: all fail). Transfers, retries and failover react for real. The
+services themselves and the network are untouched. Set a service back to
+operational to end it.</p>
 <section id="login" class="card">
 <h2>Administrator login</h2>
 <form id="loginform"><label for="u">Username</label><input id="u" autocomplete="username" required>

@@ -28,7 +28,7 @@ import aiohttp
 import discord
 from discord.utils import snowflake_time
 
-from vulquantafs import netproxy
+from vulquantafs import faults, netproxy
 from vulquantafs.errors import MessageNotFound, TechnicalError
 from vulquantafs.reqres import Document, MessageResp
 
@@ -111,6 +111,7 @@ class DiscordBotAPI:
     # -- plumbing ----------------------------------------------------------
 
     async def _session(self) -> aiohttp.ClientSession:
+        await faults.gate("discord", "CDN request", aiohttp.ClientConnectionError)
         if self._http is None or self._http.closed:
             self._http = aiohttp.ClientSession(
                 **netproxy.aiohttp_session_kwargs("discord")
@@ -118,6 +119,9 @@ class DiscordBotAPI:
         return self._http
 
     async def _channel(self, channel_id: int) -> Any:
+        # Every API call goes through here: a simulated Discord outage acts
+        # as a Discord that cannot be reached.
+        await faults.gate("discord", "API request", aiohttp.ClientConnectionError)
         channel = self._bot.get_channel(channel_id)
         if channel is None:
             try:
@@ -311,6 +315,10 @@ class DiscordBotAPI:
                     async for chunk in response.content.iter_chunked(
                         DOWNLOAD_CHUNK_SIZE
                     ):
+                        # An outage set mid-download interrupts it.
+                        await faults.gate(
+                            "discord", "download", aiohttp.ClientConnectionError
+                        )
                         yield chunk
                     return
                 # The CDN sent the whole attachment: skip to the range.
@@ -326,6 +334,9 @@ class DiscordBotAPI:
                     take = min(len(chunk), size - delivered)
                     if take <= 0:
                         break
+                    await faults.gate(
+                        "discord", "download", aiohttp.ClientConnectionError
+                    )
                     yield chunk[:take]
                     delivered += take
                     if delivered >= size:

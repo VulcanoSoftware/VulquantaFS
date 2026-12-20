@@ -970,9 +970,15 @@ class TGFSConfig:
     # Below Docker's default 10 s stop grace period, so a container stop
     # does not SIGKILL the shutdown half way.
     shutdown_timeout_s: float = 8.0
+    # A status set on the /outage page really affects this process's calls
+    # to that service (see vulquantafs/faults.py). Off: announcements only.
+    outage_impact: bool = True
 
     @classmethod
     def from_dict(cls, data: Dict) -> Self:
+        outage_impact = data.get("outage_impact", True)
+        if not isinstance(outage_impact, bool):
+            raise ValueError("vulquantafs.outage_impact must be true or false")
         shutdown_timeout = data.get("shutdown_timeout_s", 8.0)
         if (
             isinstance(shutdown_timeout, bool)
@@ -1006,6 +1012,7 @@ class TGFSConfig:
             listing=ListingConfig.from_dict(data.get("listing")),
             memory=MemoryConfig.from_dict(data.get("memory")),
             shutdown_timeout_s=float(shutdown_timeout),
+            outage_impact=outage_impact,
         )
 
 

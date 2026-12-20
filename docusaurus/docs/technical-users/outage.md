@@ -8,7 +8,17 @@ description: An administrator page to announce simulated service outages for Tel
 
 `/outage` on your server is a page where administrators set a status for each of the four services: `operational`, `degraded`, `partial_outage`, `major_outage` or `maintenance`, optionally with a message and an ETA. Changes are kept with their history (who, when, what) in `outage_state.json` in the data directory.
 
-**The statuses are announcements.** They are simulated: they never change how VulquantaFS connects, and a real outage is not detected or written into them.
+**The statuses have real effect on this server.** While a service is not operational, every call VulquantaFS makes to it behaves as in a real outage, so you can watch how transfers, retries, mirrors and failover react without waiting for one:
+
+| Status | Effect on VulquantaFS's calls to the service |
+|---|---|
+| `degraded` | every call is delayed by 1.5 s |
+| `partial_outage` | about half of the calls fail, the rest are delayed |
+| `major_outage`, `maintenance` | every call fails |
+
+A failing call raises the same error the real client raises when the service cannot be reached (for Telegram: a store that does not answer), including mid-transfer: a download or upload that is running when you set the status fails at its next request. The log says once per service and status that a simulated outage is in effect. Only this VulquantaFS process is affected: the services, other programs and the network are untouched, and setting the service back to `operational` ends it at once. A real outage is not detected or written into these statuses.
+
+Use it on a test server or at a quiet moment: on a production server a simulated major outage of your only backend makes uploads and downloads fail for real. To keep the page for announcements only, set `vulquantafs.outage_impact: false`.
 
 ## Who can use it
 

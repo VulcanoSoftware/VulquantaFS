@@ -53,7 +53,7 @@ from gitlab.exceptions import (
     GitlabHttpError,
 )
 
-from vulquantafs import netproxy
+from vulquantafs import faults, netproxy
 from vulquantafs.config import GithubRepoConfig, GitlabRepoConfig
 from vulquantafs.core.model import TGFSMetadata
 from vulquantafs.core.repository.impl.metadata.breaker import (
@@ -289,6 +289,14 @@ class _GitlabApi(gitlab.Gitlab):
             )
             if ca and self.ssl_verify is True:
                 self.ssl_verify = ca
+
+    def http_request(self, verb: str, path: str, *args: Any, **kwargs: Any) -> Any:  # type: ignore[override]
+        # A simulated GitLab outage: every API call fails like a server that
+        # cannot be reached.
+        faults.gate_sync(
+            "gitlab", f"{verb.upper()} request", requests.exceptions.ConnectionError
+        )
+        return super().http_request(verb, path, *args, **kwargs)
 
     def _check_redirects(self, result: requests.Response) -> None:  # type: ignore[override]
         self._last_headers = dict(result.headers)
