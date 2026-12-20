@@ -196,18 +196,21 @@ class TelethonAPI(ITDLibClient):
         async def run() -> T:
             nonlocal started
             # A simulated outage acts inside the RPC deadline, like in
-            # ``_bounded``. Until it lets the call through, nothing was sent,
-            # so neither its refusal nor a deadline that runs out during its
-            # delay drops the healthy sender below.
+            # ``_bounded``. Until this request touches the sender itself
+            # (a connect or the call), nothing was sent: neither a refusal
+            # nor a deadline that runs out during the simulated delay or
+            # while waiting for another caller's reconnect drops the
+            # sender below.
             await faults.gate("telegram", what, RpcTimeoutError)
-            started = True
             # Telethon stops auto-reconnecting after its retry budget.
             # A later queue attempt must be able to use the same session
             # after the network returns, without restarting the server.
             if not client.is_connected():
                 async with self._reconnect_locks[id(client)]:
                     if not client.is_connected():
+                        started = True
                         await client.connect()
+            started = True
             return await action()
 
         try:
@@ -446,11 +449,13 @@ class TelethonAPI(ITDLibClient):
         return SendMessageResp(message_id=message.id)
 
     async def forward_messages(self, req: ForwardMessagesReq) -> list[SendMessageResp]:
-        await faults.gate("telegram", "forward_messages", RpcTimeoutError)
-        forwarded = await self._client.forward_messages(
-            entity=PeerChannel(channel_id=req.to_chat),
-            messages=list(req.message_ids),
-            from_peer=PeerChannel(channel_id=req.from_chat),
+        forwarded = await self._bounded(
+            "forward_messages",
+            self._client.forward_messages(
+                entity=PeerChannel(channel_id=req.to_chat),
+                messages=list(req.message_ids),
+                from_peer=PeerChannel(channel_id=req.from_chat),
+            ),
         )
         if isinstance(forwarded, tlt.Message):
             forwarded = [forwarded]
@@ -595,10 +600,12 @@ class TelethonAPI(ITDLibClient):
         for mid in req.message_ids:
             cache[mid] = None
             chunk_cache().invalidate(req.chat, mid)
-        await faults.gate("telegram", "delete_messages", RpcTimeoutError)
-        await self._client.delete_messages(
-            entity=PeerChannel(channel_id=req.chat),
-            message_ids=list(req.message_ids),
+        await self._bounded(
+            "delete_messages",
+            self._client.delete_messages(
+                entity=PeerChannel(channel_id=req.chat),
+                message_ids=list(req.message_ids),
+            ),
         )
 
     async def resolve_channel_id(self, channel_id: str) -> int:

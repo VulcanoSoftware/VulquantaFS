@@ -203,3 +203,36 @@ async def test_a_simulated_delay_counts_against_the_telethon_deadline(
     with pytest.raises(RpcTimeoutError):
         await client._connected_rpc("get_messages", object(), action)  # type: ignore[arg-type]
     assert dropped == []
+
+
+async def test_a_deadline_while_waiting_for_a_reconnect_keeps_the_sender(
+    store, monkeypatch
+):
+    import collections
+
+    from vulquantafs.backends.telegram.impl import telethon as impl
+    from vulquantafs.config import get_config
+
+    monkeypatch.setattr(get_config().vulquantafs.transfer, "rpc_timeout_s", 0.1)
+    client = object.__new__(impl.TelethonAPI)
+    dropped: list = []
+    client._drop_silent_sender = dropped.append  # type: ignore[method-assign,assignment]
+    client._reconnect_locks = collections.defaultdict(asyncio.Lock)  # type: ignore[assignment]
+
+    class Sender:
+        def is_connected(self):
+            return False
+
+    sender = Sender()
+    lock = client._reconnect_locks[id(sender)]
+    await lock.acquire()  # another caller is reconnecting
+    try:
+
+        async def action():
+            return 1
+
+        with pytest.raises(RpcTimeoutError):
+            await client._connected_rpc("get_messages", sender, action)  # type: ignore[arg-type]
+    finally:
+        lock.release()
+    assert dropped == []
