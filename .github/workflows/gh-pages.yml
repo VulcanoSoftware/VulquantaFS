@@ -1,4 +1,6 @@
 name: Deploy site to GitHub Pages
+# The preview workflow passes a dispatch_id to recognise the run it started.
+run-name: Deploy site to GitHub Pages ${{ inputs.dispatch_id }}
 
 # One Pages site per repository: the Next.js web frontend at the site root and
 # the Docusaurus documentation under /docs/, both served beneath the
@@ -16,6 +18,10 @@ on:
           when the pr-previews branch cannot be read)
         type: boolean
         default: false
+      dispatch_id:
+        description: Set by pages-preview.yml to find this run again
+        type: string
+        default: ""
 
 permissions:
   contents: read

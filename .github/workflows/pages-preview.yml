@@ -245,10 +245,14 @@ jobs:
           echo "dispatching gh-pages.yml from $REF"
           # Runs that already exist, so the check below only looks at the
           # run this dispatch creates.
-          BEFORE=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/gh-pages.yml/runs?event=workflow_dispatch&per_page=50" \
-            --jq '[.workflow_runs[].id]')
-          gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$REF"
-          [ "$REF" = "$DEFAULT_BRANCH" ] && exit 0
+          # A unique id in the run name identifies the run this dispatch
+          # creates, even if other dispatches happen at the same time.
+          export DISPATCH_ID="pr${PR}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if [ "$REF" = "$DEFAULT_BRANCH" ]; then
+            gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$REF"
+            exit 0
+          fi
+          gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$REF" -f dispatch_id="$DISPATCH_ID"
           # Before the merge the deployer comes from the PR branch, which can
           # move: make sure the dispatched run uses the commit checked above,
           # and cancel it otherwise.
@@ -256,7 +260,7 @@ jobs:
           for i in $(seq 1 20); do
             sleep 3
             RUN=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/gh-pages.yml/runs?event=workflow_dispatch&per_page=20" \
-              --jq "($BEFORE) as \$before | [.workflow_runs[] | select(.head_branch == env.REF and ((.id) as \$id | \$before | any(. == \$id) | not))][0] // empty | [.id, .head_sha] | @tsv")
+              --jq '[.workflow_runs[] | select(.display_title | endswith(" " + env.DISPATCH_ID))][0] // empty | [.id, .head_sha] | @tsv')
             [ -n "$RUN" ] && break
           done
           if [ -z "$RUN" ]; then
@@ -392,8 +396,18 @@ jobs:
           # when it cannot be read) the redeploy waits for the next one.
           DEFAULT="$DEFAULT_BRANCH"
           REF=""
-          if CONTENT=$(gh api "repos/${GITHUB_REPOSITORY}/contents/.github/workflows/gh-pages.yml?ref=${DEFAULT}" --jq .content) \
-             && printf '%s' "$CONTENT" | base64 -d | grep -q pr-previews; then
+          CONTENT=""
+          for i in 1 2 3; do
+            CONTENT=$(gh api "repos/${GITHUB_REPOSITORY}/contents/.github/workflows/gh-pages.yml?ref=${DEFAULT}" --jq .content) && break
+            CONTENT=""; sleep $((i * 5))
+          done
+          if [ -z "$CONTENT" ]; then
+            # A failed read is not "no preview support": fail visibly so the
+            # cleanup can be rerun.
+            echo "::error::Could not read the default branch's gh-pages.yml"
+            exit 1
+          fi
+          if printf '%s' "$CONTENT" | base64 -d | grep -q pr-previews; then
             REF="$DEFAULT"
           fi
           if [ -n "$REF" ]; then
