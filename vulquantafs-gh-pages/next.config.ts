@@ -46,6 +46,9 @@ const nextConfig: NextConfig = {
     // A pull request preview: the docker-preview.yml image of the same
     // commit (preview-<12 hex>), so the commands run the code being shown.
     NEXT_PUBLIC_IMAGE_TAG: process.env.IMAGE_TAG || "latest",
+    // Whether docker-preview.yml also pushes preview images to Docker Hub
+    // (it needs credentials there; GHCR always gets them).
+    NEXT_PUBLIC_PREVIEW_DOCKERHUB: process.env.PREVIEW_DOCKERHUB || "",
   },
 };
 

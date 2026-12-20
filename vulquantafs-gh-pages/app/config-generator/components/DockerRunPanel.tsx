@@ -1,5 +1,6 @@
 import { ContentCopy, Download } from "@mui/icons-material";
 import {
+  Alert,
   Box,
   Button,
   Checkbox,
@@ -10,7 +11,7 @@ import {
 } from "@mui/material";
 import { useEffect, useState } from "react";
 import { ConfigTextField } from "./ConfigTextField";
-import { IMAGE_TAG } from "../../lib/coordinates";
+import { DOCKERHUB_HAS_TAG, IMAGE_TAG, IS_PREVIEW_IMAGE } from "../../lib/coordinates";
 
 type PathStyle = "unix" | "windows";
 type Variant = "run" | "compose";
@@ -73,7 +74,9 @@ export function DockerRunPanel({
   hostGateway = false,
 }: DockerRunPanelProps) {
   const [variant, setVariant] = useState<Variant>("run");
-  const [registry, setRegistry] = useState<Registry>("dockerhub");
+  const [registry, setRegistry] = useState<Registry>(
+    DOCKERHUB_HAS_TAG ? "dockerhub" : "ghcr"
+  );
   const [engine, setEngine] = useState<Engine>("docker");
   const [pathStyle, setPathStyle] = useState<PathStyle>("unix");
   const [hostPath, setHostPath] = useState(defaultHostPath("unix", hostDirName));
@@ -181,6 +184,16 @@ export function DockerRunPanel({
       <Typography variant="h6" gutterBottom>
         Docker / Podman
       </Typography>
+      {IS_PREVIEW_IMAGE && (
+        <Alert severity="warning" sx={{ mb: 2 }}>
+          These commands run the image <code>{IMAGE_TAG}</code>, built from unreviewed pull
+          request code. It gets full access to the mounted directory and to any passphrase you
+          pass in. Point it at a copy or a test directory, not your production data. The image is
+          built separately from this page; if the pull fails, wait a few minutes (see the pull
+          request comment for its status).
+          {!DOCKERHUB_HAS_TAG && " Preview images of this repository are only on GHCR."}
+        </Alert>
+      )}
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
         Put the downloaded config.yaml into the directory below; the
         sessions, the salt and the cache are written next to it.
@@ -220,7 +233,9 @@ export function DockerRunPanel({
           onChange={(_, value: Registry | null) => value && setRegistry(value)}
           size="small"
         >
-          <ToggleButton value="dockerhub">Docker Hub</ToggleButton>
+          <ToggleButton value="dockerhub" disabled={!DOCKERHUB_HAS_TAG}>
+            Docker Hub
+          </ToggleButton>
           <ToggleButton value="ghcr">GHCR</ToggleButton>
         </ToggleButtonGroup>
       </Box>

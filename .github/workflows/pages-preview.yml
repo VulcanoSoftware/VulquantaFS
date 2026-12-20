@@ -76,6 +76,7 @@ jobs:
           # The generated docker commands use the image docker-preview.yml
           # builds from this same commit.
           export IMAGE_TAG="preview-${SHA::12}"
+          export PREVIEW_DOCKERHUB="${{ secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME != '' }}"
           npm ci
           npm run build
         working-directory: ./vulquantafs-gh-pages
@@ -118,6 +119,7 @@ jobs:
       contents: write
       pull-requests: write
       actions: write
+      packages: read
     env:
       GH_TOKEN: ${{ github.token }}
       PR: ${{ github.event.pull_request.number }}
@@ -138,6 +140,24 @@ jobs:
             echo "open=false" >> "$GITHUB_OUTPUT"
             echo "PR #$PR is $STATE at ${HEAD:0:7}, this run built ${SHA:0:7}; not publishing"
           fi
+
+      - name: Wait for the preview Docker image
+        id: image
+        if: ${{ steps.state.outputs.open == 'true' && needs.build.result == 'success' }}
+        # The generated commands use preview-<sha>, which docker-preview.yml
+        # builds from the same commit independently. Wait for it (up to
+        # 30 minutes) so the PR comment can say whether it can be pulled.
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}/vulquantafs:preview-${SHA::12}"
+          echo "${GH_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin >/dev/null
+          for i in $(seq 1 60); do
+            if docker buildx imagetools inspect "$IMAGE" >/dev/null 2>&1; then
+              echo "ready=true" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            sleep 30
+          done
+          echo "::warning::$IMAGE is not available yet"
+          echo "ready=false" >> "$GITHUB_OUTPUT"
 
       - name: Stop when the build failed
         if: ${{ steps.state.outputs.open == 'true' && needs.build.result != 'success' }}
@@ -220,6 +240,11 @@ jobs:
         run: |
           OWNER_LC=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
           BASE="https://${OWNER_LC}.github.io/${{ github.event.repository.name }}/pr-preview/${PR}"
+          if [ "${{ steps.image.outputs.ready }}" = true ]; then
+            IMAGE_STATE="ready to pull"
+          else
+            IMAGE_STATE="not available yet; see the docker-preview workflow"
+          fi
           cat > body.md <<BODY
           ${MARKER}
           ### Pages preview
@@ -232,6 +257,7 @@ jobs:
           | Status | Published to the preview branch; the Pages deployment is queued (see the [Pages runs](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/gh-pages.yml)); the URLs work once it succeeds |
           | Frontend | ${BASE}/ |
           | Documentation | ${BASE}/docs/ |
+          | Docker image | \`preview-${SHA:0:12}\` (${IMAGE_STATE}) |
 
           The preview is removed when this pull request is closed.
           BODY
