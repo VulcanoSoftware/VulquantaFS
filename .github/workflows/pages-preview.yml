@@ -54,6 +54,8 @@ jobs:
       PR: ${{ github.event.pull_request.number }}
       SHA: ${{ github.event.pull_request.head.sha }}
       BRANCH: ${{ github.event.pull_request.head.ref }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      REPO_NAME: ${{ github.event.repository.name }}
     steps:
       - name: Checkout the pull request
         uses: actions/checkout@v5
@@ -125,6 +127,8 @@ jobs:
       PR: ${{ github.event.pull_request.number }}
       SHA: ${{ github.event.pull_request.head.sha }}
       BRANCH: ${{ github.event.pull_request.head.ref }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      REPO_NAME: ${{ github.event.repository.name }}
     steps:
       - name: Check that the pull request is still open
         id: state
@@ -179,7 +183,7 @@ jobs:
         # default branch; the PR branch's copy of gh-pages.yml is used only
         # when the default branch's copy was read and lacks preview support.
         run: |
-          DEFAULT="${{ github.event.repository.default_branch }}"
+          DEFAULT="$DEFAULT_BRANCH"
           REF="$DEFAULT"
           if CONTENT=$(gh api "repos/${GITHUB_REPOSITORY}/contents/.github/workflows/gh-pages.yml?ref=${DEFAULT}" --jq .content); then
             if ! printf '%s' "$CONTENT" | base64 -d | grep -q pr-previews; then
@@ -233,15 +237,39 @@ jobs:
 
       - name: Redeploy the Pages site
         if: ${{ steps.state.outputs.open == 'true' && steps.publish.outputs.stale != 'true' }}
+        env:
+          # Through the environment, never pasted into the script: a branch
+          # name is data, not shell code.
+          REF: ${{ steps.deployer.outputs.ref }}
         run: |
-          echo "dispatching gh-pages.yml from ${{ steps.deployer.outputs.ref }}"
-          gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "${{ steps.deployer.outputs.ref }}"
+          echo "dispatching gh-pages.yml from $REF"
+          SINCE=$(date -u -d '-60 seconds' +%Y-%m-%dT%H:%M:%SZ)
+          gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$REF"
+          [ "$REF" = "$DEFAULT_BRANCH" ] && exit 0
+          # Before the merge the deployer comes from the PR branch, which can
+          # move: make sure the dispatched run uses the commit checked above,
+          # and cancel it otherwise.
+          for i in $(seq 1 20); do
+            sleep 3
+            RUN=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/gh-pages.yml/runs?event=workflow_dispatch&per_page=10" \
+              --jq "[.workflow_runs[] | select(.head_branch == env.REF and .created_at >= \"$SINCE\")][0] | [.id, .head_sha] | @tsv")
+            [ -n "$RUN" ] && break
+          done
+          if [ -z "$RUN" ]; then
+            echo "::error::The dispatched Pages run did not appear"; exit 1
+          fi
+          read -r RUN_ID RUN_SHA <<< "$RUN"
+          if [ "$RUN_SHA" != "$SHA" ]; then
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/cancel" >/dev/null || true
+            echo "::error::$REF moved to ${RUN_SHA:0:7} (expected ${SHA:0:7}); cancelled that deployment"
+            exit 1
+          fi
 
       - name: Comment on the pull request
         if: ${{ success() && steps.state.outputs.open == 'true' && steps.publish.outputs.stale != 'true' }}
         run: |
           OWNER_LC=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
-          BASE="https://${OWNER_LC}.github.io/${{ github.event.repository.name }}/pr-preview/${PR}"
+          BASE="https://${OWNER_LC}.github.io/${REPO_NAME}/pr-preview/${PR}"
           if [ "${{ steps.image.outputs.ready }}" = true ]; then
             IMAGE_STATE="ready to pull"
           else
@@ -351,12 +379,14 @@ jobs:
         if: ${{ steps.cleanup.outputs.removed == 'true' }}
         env:
           BRANCH: ${{ github.event.pull_request.head.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REPO_NAME: ${{ github.event.repository.name }}
         run: |
           # Same choice as when publishing: before the default branch's
           # gh-pages.yml knows about previews, its deploy would drop every
           # preview, so the PR branch's copy (if the branch still exists)
           # redeploys; without it the redeploy waits for the next one.
-          DEFAULT="${{ github.event.repository.default_branch }}"
+          DEFAULT="$DEFAULT_BRANCH"
           REF="$DEFAULT"
           if CONTENT=$(gh api "repos/${GITHUB_REPOSITORY}/contents/.github/workflows/gh-pages.yml?ref=${DEFAULT}" --jq .content); then
             if ! printf '%s' "$CONTENT" | base64 -d | grep -q pr-previews; then
