@@ -119,9 +119,6 @@ class DiscordBotAPI:
         return self._http
 
     async def _channel(self, channel_id: int) -> Any:
-        # Every API call goes through here: a simulated Discord outage acts
-        # as a Discord that cannot be reached.
-        await faults.gate("discord", "API request", aiohttp.ClientConnectionError)
         channel = self._bot.get_channel(channel_id)
         if channel is None:
             try:
@@ -402,6 +399,26 @@ async def login_as_bot(
     ) from last
 
 
+def _gate_requests(bot: discord.Client) -> None:
+    """Apply a simulated Discord outage to every REST request of ``bot``.
+
+    All of discord.py's API calls (sends, fetches, edits, pins, each
+    deletion batch) pass through ``HTTPClient.request``, so each one meets
+    the outage as a Discord that cannot be reached.
+    """
+    send = bot.http.request
+
+    async def request(route: Any, **kwargs: Any) -> Any:
+        await faults.gate(
+            "discord",
+            f"{getattr(route, 'method', '')} {getattr(route, 'path', '')}".strip(),
+            aiohttp.ClientConnectionError,
+        )
+        return await send(route, **kwargs)
+
+    bot.http.request = request  # type: ignore[method-assign]
+
+
 def _new_bot() -> discord.Client:
     intents = discord.Intents.default()
     intents.message_content = True
@@ -410,6 +427,7 @@ def _new_bot() -> discord.Client:
     # REST, the gateway and (below) CDN downloads share the service proxy;
     # without one this is the plain, unchanged client.
     bot = discord.Client(intents=intents, **netproxy.connector_kwargs("discord"))
+    _gate_requests(bot)
 
     @bot.event
     async def on_ready():

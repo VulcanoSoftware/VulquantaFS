@@ -43,8 +43,8 @@ def bounded_part(what: str, action: Awaitable):
     retry. ``0`` leaves the part to the wide ``rpc_timeout_s`` bound of
     ``_bounded``.
     """
-    # A simulated Telegram outage reaches part uploads too.
-    action = faults.gated("telegram", what, action, RpcTimeoutError)
+    # The client call inside ``action`` goes through ``_bounded``, which
+    # applies a simulated Telegram outage (once per RPC).
     timeout = get_config().vulquantafs.transfer.upload_part_timeout_s
     if timeout <= 0:
         return action
@@ -92,7 +92,12 @@ class ITDLibClient(metaclass=ABCMeta):
         """
         # A simulated Telegram outage acts here, on every call, as a store
         # that does not answer (RpcTimeoutError) -- without the wait.
-        action = faults.gated("telegram", what, action, RpcTimeoutError)
+        return await self._timed(
+            what, faults.gated("telegram", what, action, RpcTimeoutError)
+        )
+
+    async def _timed(self, what: str, action: Awaitable):
+        """``_bounded`` without the simulated outage (the caller applied it)."""
         timeout = get_config().vulquantafs.transfer.rpc_timeout_s
         if timeout <= 0:
             return await action

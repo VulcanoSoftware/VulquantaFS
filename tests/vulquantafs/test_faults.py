@@ -132,3 +132,53 @@ def test_the_store_keeps_its_isolation_from_backend_code():
         elif isinstance(n, ast.Import):
             names.update(a.name for a in n.names)
     assert not any(str(x).startswith("vulquantafs.backends") for x in names)
+
+
+async def test_a_simulated_refusal_keeps_the_telethon_sender(store):
+    from vulquantafs.backends.telegram.impl import telethon as impl
+
+    client = object.__new__(impl.TelethonAPI)
+    dropped: list = []
+    client._drop_silent_sender = dropped.append  # type: ignore[method-assign,assignment]
+    _set(store, "telegram", "major_outage")
+
+    async def action():
+        raise AssertionError("must not start")
+
+    with pytest.raises(RpcTimeoutError):
+        await client._connected_rpc("get_messages", object(), action)  # type: ignore[arg-type]
+    assert dropped == []
+
+
+async def test_bounded_part_leaves_the_outage_to_the_client_call(store, monkeypatch):
+    from vulquantafs.backends.telegram import interface
+
+    decisions = []
+    monkeypatch.setattr(interface.faults, "gate", lambda *a, **k: decisions.append(a))
+    _set(store, "telegram", "major_outage")
+
+    async def rpc():
+        return 1
+
+    assert await interface.bounded_part("part 1", rpc()) == 1
+    assert decisions == []
+
+
+async def test_every_discord_rest_request_meets_the_outage(store):
+    import discord
+
+    from vulquantafs.backends.discord import client as mod
+
+    bot = discord.Client(intents=discord.Intents.default())
+    sent = []
+
+    async def request(route, **kwargs):
+        sent.append(route)
+
+    bot.http.request = request  # type: ignore[method-assign]
+    mod._gate_requests(bot)
+    await bot.http.request("first")
+    _set(store, "discord", "major_outage")
+    with pytest.raises(aiohttp.ClientConnectionError, match="simulated"):
+        await bot.http.request("second")
+    assert sent == ["first"]

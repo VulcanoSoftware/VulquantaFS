@@ -24,7 +24,7 @@ from telethon.helpers import TotalList
 from telethon.sessions import StringSession
 from telethon.tl.types import InputDocumentFileLocation, PeerChannel
 
-from vulquantafs import netproxy
+from vulquantafs import faults, netproxy
 from vulquantafs.backends.telegram.interface import (
     ITDLibClient,
     TransportCancelledError,
@@ -201,8 +201,11 @@ class TelethonAPI(ITDLibClient):
                         await client.connect()
             return await action()
 
+        # A simulated outage refuses the call before it starts: the sender
+        # is healthy, so it must not be dropped like a silent one below.
+        await faults.gate("telegram", what, RpcTimeoutError)
         try:
-            return await self._bounded(what, run())
+            return await self._timed(what, run())
         except asyncio.CancelledError as ex:
             # The request died mid-flight -- to a caller's bound or at
             # shutdown. Whatever the state the sender is in now, a call
@@ -433,6 +436,7 @@ class TelethonAPI(ITDLibClient):
         return SendMessageResp(message_id=message.id)
 
     async def forward_messages(self, req: ForwardMessagesReq) -> list[SendMessageResp]:
+        await faults.gate("telegram", "forward_messages", RpcTimeoutError)
         forwarded = await self._client.forward_messages(
             entity=PeerChannel(channel_id=req.to_chat),
             messages=list(req.message_ids),
@@ -581,6 +585,7 @@ class TelethonAPI(ITDLibClient):
         for mid in req.message_ids:
             cache[mid] = None
             chunk_cache().invalidate(req.chat, mid)
+        await faults.gate("telegram", "delete_messages", RpcTimeoutError)
         await self._client.delete_messages(
             entity=PeerChannel(channel_id=req.chat),
             message_ids=list(req.message_ids),
