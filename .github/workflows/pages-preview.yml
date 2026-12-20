@@ -386,25 +386,15 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           REPO_NAME: ${{ github.event.repository.name }}
         run: |
-          # Same choice as when publishing: before the default branch's
-          # gh-pages.yml knows about previews, its deploy would drop every
-          # preview, so the PR branch's copy (if the branch still exists)
-          # redeploys; without it the redeploy waits for the next one.
+          # Only the default branch's gh-pages.yml redeploys after a close:
+          # a closed PR's branch is no longer reviewed, so its workflow file
+          # is never used. Before the default branch supports previews (or
+          # when it cannot be read) the redeploy waits for the next one.
           DEFAULT="$DEFAULT_BRANCH"
-          REF="$DEFAULT"
-          if CONTENT=$(gh api "repos/${GITHUB_REPOSITORY}/contents/.github/workflows/gh-pages.yml?ref=${DEFAULT}" --jq .content); then
-            if ! printf '%s' "$CONTENT" | base64 -d | grep -q pr-previews; then
-              # Confirmed: the default branch cannot keep the other previews.
-              if gh api "repos/${GITHUB_REPOSITORY}/branches/${BRANCH}" >/dev/null 2>&1; then
-                REF="$BRANCH"
-              else
-                REF=""
-              fi
-            fi
-          else
-            # Unknown deployer: a dispatch could drop the other previews.
-            echo "::warning::Could not read the default branch's gh-pages.yml; not redeploying"
-            REF=""
+          REF=""
+          if CONTENT=$(gh api "repos/${GITHUB_REPOSITORY}/contents/.github/workflows/gh-pages.yml?ref=${DEFAULT}" --jq .content) \
+             && printf '%s' "$CONTENT" | base64 -d | grep -q pr-previews; then
+            REF="$DEFAULT"
           fi
           if [ -n "$REF" ]; then
             gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$REF"
