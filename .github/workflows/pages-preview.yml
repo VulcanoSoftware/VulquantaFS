@@ -170,6 +170,27 @@ jobs:
           name: pages-preview-${{ github.event.pull_request.number }}
           path: staged
 
+      - name: Choose the deployer
+        id: deployer
+        if: ${{ steps.state.outputs.open == 'true' && needs.build.result == 'success' }}
+        # Decided before anything is pushed: if this lookup fails, the
+        # preview branch stays untouched, so no stored preview waits for a
+        # deployment that never comes. Production is always built from the
+        # default branch; the PR branch's copy of gh-pages.yml is used only
+        # when the default branch's copy was read and lacks preview support.
+        run: |
+          DEFAULT="${{ github.event.repository.default_branch }}"
+          REF="$DEFAULT"
+          if CONTENT=$(gh api "repos/${GITHUB_REPOSITORY}/contents/.github/workflows/gh-pages.yml?ref=${DEFAULT}" --jq .content); then
+            if ! printf '%s' "$CONTENT" | base64 -d | grep -q pr-previews; then
+              REF="$BRANCH"
+            fi
+          else
+            echo "::error::Could not read the default branch's gh-pages.yml; not publishing"
+            exit 1
+          fi
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+
       - name: Publish to the preview branch
         id: publish
         if: ${{ steps.state.outputs.open == 'true' }}
@@ -213,27 +234,8 @@ jobs:
       - name: Redeploy the Pages site
         if: ${{ steps.state.outputs.open == 'true' && steps.publish.outputs.stale != 'true' }}
         run: |
-          # The default branch's gh-pages.yml adds the previews once this
-          # support is merged; until then the PR branch's copy does the job.
-          # Either way production is built from the default branch.
-          # Fall back to the PR branch only when the default branch's copy
-          # was read and is confirmed to lack the preview step; a failed
-          # lookup never hands the deployment to the PR's workflow file.
-          DEFAULT="${{ github.event.repository.default_branch }}"
-          REF="$DEFAULT"
-          if CONTENT=$(gh api "repos/${GITHUB_REPOSITORY}/contents/.github/workflows/gh-pages.yml?ref=${DEFAULT}" --jq .content); then
-            if ! printf '%s' "$CONTENT" | base64 -d | grep -q pr-previews; then
-              REF="$BRANCH"
-            fi
-          else
-            # Without knowing which deployer the default branch has, any
-            # dispatch could replace the site without the other previews:
-            # stop here (the failure is reported on the pull request).
-            echo "::error::Could not read the default branch's gh-pages.yml; not redeploying"
-            exit 1
-          fi
-          echo "dispatching gh-pages.yml from $REF"
-          gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$REF"
+          echo "dispatching gh-pages.yml from ${{ steps.deployer.outputs.ref }}"
+          gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "${{ steps.deployer.outputs.ref }}"
 
       - name: Comment on the pull request
         if: ${{ success() && steps.state.outputs.open == 'true' && steps.publish.outputs.stale != 'true' }}
