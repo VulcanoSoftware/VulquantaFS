@@ -73,6 +73,9 @@ jobs:
       - name: Build the frontend
         id: frontend
         run: |
+          # The generated docker commands use the image docker-preview.yml
+          # builds from this same commit.
+          export IMAGE_TAG="preview-${SHA::12}"
           npm ci
           npm run build
         working-directory: ./vulquantafs-gh-pages

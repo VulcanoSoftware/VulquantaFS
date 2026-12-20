@@ -10,6 +10,7 @@ import {
 } from "@mui/material";
 import { useEffect, useState } from "react";
 import { ConfigTextField } from "./ConfigTextField";
+import { IMAGE_TAG } from "../../lib/coordinates";
 
 type PathStyle = "unix" | "windows";
 type Variant = "run" | "compose";
@@ -128,7 +129,7 @@ export function DockerRunPanel({
     ...(hostGateway ? ["--add-host=host.docker.internal:host-gateway"] : []),
     ...envVars.map((name) => `-e ${name}`),
     `-v "${hostPath}:${dataDir}"`,
-    `${selectedImage}:latest`,
+    `${selectedImage}:${IMAGE_TAG}`,
     ...(logToFile && !detached ? ["2>&1 | tee vulquantafslog.txt"] : []),
   ].join(" ");
 
@@ -137,7 +138,7 @@ export function DockerRunPanel({
   const composeFile = [
     "services:",
     `  ${containerName}:`,
-    `    image: ${selectedImage}:latest`,
+    `    image: ${selectedImage}:${IMAGE_TAG}`,
     `    container_name: ${containerName}`,
     ...(asRoot ? ["    user: root"] : []),
     "    pull_policy: always",

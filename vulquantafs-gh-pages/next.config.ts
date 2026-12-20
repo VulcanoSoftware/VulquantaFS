@@ -42,6 +42,10 @@ const nextConfig: NextConfig = {
     NEXT_PUBLIC_BASE_PATH: basePath,
     // Set by pages-preview.yml: the pull request this build previews.
     NEXT_PUBLIC_PREVIEW_PR: process.env.PREVIEW_PR || "",
+    // The image tag the generated docker commands use. Production: latest.
+    // A pull request preview: the docker-preview.yml image of the same
+    // commit (preview-<12 hex>), so the commands run the code being shown.
+    NEXT_PUBLIC_IMAGE_TAG: process.env.IMAGE_TAG || "latest",
   },
 };
 

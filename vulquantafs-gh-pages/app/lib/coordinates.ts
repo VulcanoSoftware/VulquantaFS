@@ -21,6 +21,10 @@ export const DOCKERHUB_IMAGE =
 export const GHCR_IMAGE =
   process.env.NEXT_PUBLIC_GHCR_IMAGE || "ghcr.io/vulcanosoftware/vulquantafs/vulquantafs";
 
+// Tag of the images in generated commands: "latest", or on a pull request
+// preview the preview image of that exact commit.
+export const IMAGE_TAG = process.env.NEXT_PUBLIC_IMAGE_TAG || "latest";
+
 // Root of this repository's GitHub Pages site, without a trailing slash.
 export const PAGES_URL =
   process.env.NEXT_PUBLIC_PAGES_URL || "https://vulcanosoftware.github.io/VulquantaFS";
