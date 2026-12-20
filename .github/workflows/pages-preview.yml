@@ -243,16 +243,20 @@ jobs:
           REF: ${{ steps.deployer.outputs.ref }}
         run: |
           echo "dispatching gh-pages.yml from $REF"
-          SINCE=$(date -u -d '-60 seconds' +%Y-%m-%dT%H:%M:%SZ)
+          # Runs that already exist, so the check below only looks at the
+          # run this dispatch creates.
+          BEFORE=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/gh-pages.yml/runs?event=workflow_dispatch&per_page=50" \
+            --jq '[.workflow_runs[].id]')
           gh workflow run gh-pages.yml --repo "$GITHUB_REPOSITORY" --ref "$REF"
           [ "$REF" = "$DEFAULT_BRANCH" ] && exit 0
           # Before the merge the deployer comes from the PR branch, which can
           # move: make sure the dispatched run uses the commit checked above,
           # and cancel it otherwise.
+          RUN=""
           for i in $(seq 1 20); do
             sleep 3
-            RUN=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/gh-pages.yml/runs?event=workflow_dispatch&per_page=10" \
-              --jq "[.workflow_runs[] | select(.head_branch == env.REF and .created_at >= \"$SINCE\")][0] | [.id, .head_sha] | @tsv")
+            RUN=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/gh-pages.yml/runs?event=workflow_dispatch&per_page=20" \
+              --jq "($BEFORE) as \$before | [.workflow_runs[] | select(.head_branch == env.REF and ((.id) as \$id | \$before | any(. == \$id) | not))][0] // empty | [.id, .head_sha] | @tsv")
             [ -n "$RUN" ] && break
           done
           if [ -z "$RUN" ]; then
