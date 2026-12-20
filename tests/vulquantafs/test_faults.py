@@ -182,3 +182,24 @@ async def test_every_discord_rest_request_meets_the_outage(store):
     with pytest.raises(aiohttp.ClientConnectionError, match="simulated"):
         await bot.http.request("second")
     assert sent == ["first"]
+
+
+async def test_a_simulated_delay_counts_against_the_telethon_deadline(
+    store, monkeypatch
+):
+    from vulquantafs.backends.telegram.impl import telethon as impl
+    from vulquantafs.config import get_config
+
+    monkeypatch.setattr(faults, "DEGRADED_DELAY_S", 0.5)
+    monkeypatch.setattr(get_config().vulquantafs.transfer, "rpc_timeout_s", 0.1)
+    client = object.__new__(impl.TelethonAPI)
+    dropped: list = []
+    client._drop_silent_sender = dropped.append  # type: ignore[method-assign,assignment]
+    _set(store, "telegram", "degraded")
+
+    async def action():
+        return 1
+
+    with pytest.raises(RpcTimeoutError):
+        await client._connected_rpc("get_messages", object(), action)  # type: ignore[arg-type]
+    assert dropped == []

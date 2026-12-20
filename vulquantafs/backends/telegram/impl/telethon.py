@@ -191,7 +191,16 @@ class TelethonAPI(ITDLibClient):
     async def _connected_rpc(
         self, what: str, client: TelegramClient, action: Callable[[], Awaitable[T]]
     ) -> T:
+        started = False
+
         async def run() -> T:
+            nonlocal started
+            # A simulated outage acts inside the RPC deadline, like in
+            # ``_bounded``. Until it lets the call through, nothing was sent,
+            # so neither its refusal nor a deadline that runs out during its
+            # delay drops the healthy sender below.
+            await faults.gate("telegram", what, RpcTimeoutError)
+            started = True
             # Telethon stops auto-reconnecting after its retry budget.
             # A later queue attempt must be able to use the same session
             # after the network returns, without restarting the server.
@@ -201,9 +210,6 @@ class TelethonAPI(ITDLibClient):
                         await client.connect()
             return await action()
 
-        # A simulated outage refuses the call before it starts: the sender
-        # is healthy, so it must not be dropped like a silent one below.
-        await faults.gate("telegram", what, RpcTimeoutError)
         try:
             return await self._timed(what, run())
         except asyncio.CancelledError as ex:
@@ -212,6 +218,8 @@ class TelethonAPI(ITDLibClient):
             # that comes later must start from a connection that is
             # verifiably fresh, not from the half-open one this request
             # was hanging on.
+            if not started:
+                raise  # cancelled in a simulated delay: nothing was sent
             self._drop_silent_sender(client)
             task = asyncio.current_task()
             if task is None or task.cancelling():
@@ -223,6 +231,8 @@ class TelethonAPI(ITDLibClient):
                 f"Telegram transport cancelled the request during {what}"
             ) from ex
         except RpcTimeoutError:
+            if not started:
+                raise
             # The bound of ``_bounded`` fired before any caller's: same
             # silence, same wedged sender, same way out.
             self._drop_silent_sender(client)
