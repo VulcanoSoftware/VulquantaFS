@@ -14,7 +14,7 @@ setup_logging()
 from uvicorn.config import Config as UvicornConfig
 from uvicorn.server import Server
 
-from vulquantafs import netproxy
+from vulquantafs import faults, netproxy
 from vulquantafs.app import create_app
 from vulquantafs.app.sftp import start_sftp_server
 from vulquantafs.backends.base import IStore
@@ -375,6 +375,8 @@ async def main():
             if client.metadata_api is not None:
                 await client.metadata_api.close()
 
+        # Deletions a simulated outage refused, before the backends close.
+        await faults.run_deferred(shutdown.step_remaining() / 4)
         results = await asyncio.gather(
             *(close_filesystem(c) for c in clients.values()), return_exceptions=True
         )

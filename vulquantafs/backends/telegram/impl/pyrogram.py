@@ -385,12 +385,23 @@ class PyrogramAPI(ITDLibClient):
         for mid in req.message_ids:
             cache[mid] = None
             chunk_cache().invalidate(req.chat, mid)
-        # Neither simulated nor given a deadline: VulquantaFS deletes only
-        # data it no longer references and does not retry a failed delete,
-        # so an abandoned one would leave that data in Telegram for good.
-        await self._client.delete_messages(
-            chat_id=req.chat, message_ids=list(req.message_ids)
+
+        async def delete() -> None:
+            # No deadline: VulquantaFS does not retry a failed delete, so an
+            # abandoned one would leave that data in Telegram for good.
+            await self._client.delete_messages(
+                chat_id=req.chat, message_ids=list(req.message_ids)
+            )
+
+        # Simulated like every call; a refused deletion is kept and carried
+        # out once Telegram is operational again.
+        await faults.gate_deletion(
+            "telegram",
+            f"delete_messages of {len(req.message_ids)} message(s)",
+            delete,
+            RpcTimeoutError,
         )
+        await delete()
 
     async def resolve_channel_id(self, channel_id: str) -> int:
         try:

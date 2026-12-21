@@ -236,14 +236,26 @@ class DiscordBotAPI:
 
         Bulk deletion is refused for messages older than 14 days; their
         age is known from the snowflake, so they are deleted one by one
-        without a failing request first. A simulated outage does not
-        apply (see ``_gate_requests``), the channel lookup included.
+        without a failing request first. A simulated outage applies to the
+        deletion as a whole; a refused one is kept and carried out once
+        Discord is operational again.
         """
-        token = _DELETING.set(True)
-        try:
-            await self._delete(channel_id, message_ids)
-        finally:
-            _DELETING.reset(token)
+        ids = list(message_ids)
+
+        async def delete() -> None:
+            token = _DELETING.set(True)
+            try:
+                await self._delete(channel_id, ids)
+            finally:
+                _DELETING.reset(token)
+
+        await faults.gate_deletion(
+            "discord",
+            f"deletion of {len(ids)} message(s)",
+            delete,
+            aiohttp.ClientConnectionError,
+        )
+        await delete()
 
     async def _delete(self, channel_id: int, message_ids: Sequence[int]) -> None:
         channel = await self._channel(channel_id)
@@ -408,8 +420,8 @@ async def login_as_bot(
     ) from last
 
 
-# Set while deleting messages: every request of a deletion, the channel
-# lookup before it included, bypasses a simulated outage.
+# Set while a deletion runs: the simulated outage was applied to the
+# deletion as a whole (``gate_deletion``), not again to each of its requests.
 _DELETING: ContextVar[bool] = ContextVar("vulquantafs_discord_deleting", default=False)
 
 
@@ -425,14 +437,7 @@ def _gate_requests(bot: discord.Client) -> None:
     async def request(route: Any, **kwargs: Any) -> Any:
         method = str(getattr(route, "method", ""))
         path = str(getattr(route, "path", ""))
-        # Deletions are not simulated: VulquantaFS deletes only data it no
-        # longer references and does not retry a failed delete, so a
-        # simulated refusal would leave that data in Discord for good.
-        if (
-            not _DELETING.get()
-            and method != "DELETE"
-            and not path.endswith("/bulk-delete")
-        ):
+        if not _DELETING.get():
             await faults.gate(
                 "discord", f"{method} {path}".strip(), aiohttp.ClientConnectionError
             )

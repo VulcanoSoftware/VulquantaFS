@@ -238,7 +238,42 @@ async def test_a_deadline_while_waiting_for_a_reconnect_keeps_the_sender(
     assert dropped == []
 
 
-async def test_discord_deletions_are_not_simulated(store):
+async def test_a_refused_deletion_fails_and_runs_once_operational(store, monkeypatch):
+    monkeypatch.setattr(faults, "REPLAY_INTERVAL_S", 0.01)
+    _set(store, "telegram", "major_outage")
+    deleted = []
+
+    async def delete():
+        deleted.append(1)
+
+    with pytest.raises(RpcTimeoutError, match="simulated"):
+        await faults.gate_deletion("telegram", "delete", delete, RpcTimeoutError)
+    await asyncio.sleep(0.05)
+    assert deleted == [] and faults.deferred_count() == 1
+    _set(store, "telegram", "operational")
+    for _ in range(100):
+        if deleted:
+            break
+        await asyncio.sleep(0.01)
+    assert deleted == [1] and faults.deferred_count() == 0
+
+
+async def test_kept_deletions_run_at_shutdown_despite_the_outage(store):
+    _set(store, "discord", "maintenance")
+    deleted = []
+
+    async def delete():
+        deleted.append(1)
+
+    with pytest.raises(aiohttp.ClientConnectionError):
+        await faults.gate_deletion(
+            "discord", "delete", delete, aiohttp.ClientConnectionError
+        )
+    await faults.run_deferred(1.0)
+    assert deleted == [1] and faults.deferred_count() == 0
+
+
+async def test_a_discord_deletion_meets_the_outage_once(store):
     import discord
 
     from vulquantafs.backends.discord import client as mod
@@ -251,16 +286,26 @@ async def test_discord_deletions_are_not_simulated(store):
     sent = []
 
     async def request(route, **kwargs):
-        sent.append(route.method)
+        sent.append(route.path)
 
     bot.http.request = request  # type: ignore[method-assign]
     mod._gate_requests(bot)
+    api = mod.DiscordBotAPI(bot)
+
+    async def delete(channel_id, message_ids):
+        # The lookup and the deletion requests inside are not gated again.
+        await bot.http.request(Route("GET", f"/channels/{channel_id}"))  # type: ignore[arg-type]
+        await bot.http.request(Route("DELETE", f"/channels/{channel_id}/messages/2"))  # type: ignore[arg-type]
+
+    api._delete = delete  # type: ignore[method-assign]
+    await api.delete_messages(1, [2])
+    assert len(sent) == 2
     _set(store, "discord", "major_outage")
-    await bot.http.request(Route("DELETE", "/channels/1/messages/2"))
-    await bot.http.request(Route("POST", "/channels/1/messages/bulk-delete"))
+    with pytest.raises(aiohttp.ClientConnectionError, match="simulated"):
+        await api.delete_messages(1, [2])
+    assert len(sent) == 2 and faults.deferred_count() == 1
     with pytest.raises(aiohttp.ClientConnectionError):
-        await bot.http.request(Route("POST", "/channels/1/messages"))
-    assert sent == ["DELETE", "POST"]
+        await bot.http.request(Route("DELETE", "/channels/1/messages/3"))  # type: ignore[arg-type]
 
 
 async def test_a_drop_for_a_replaced_connection_leaves_the_new_one(store):
@@ -288,33 +333,3 @@ async def test_a_drop_for_a_replaced_connection_leaves_the_new_one(store):
     client._drop_silent_sender(sender, 2)  # type: ignore[arg-type]
     await asyncio.sleep(0.05)
     assert sender.disconnected
-
-
-async def test_the_channel_lookup_of_a_discord_deletion_is_not_simulated(store):
-    import discord
-
-    from vulquantafs.backends.discord import client as mod
-
-    class Route:
-        def __init__(self, method, path):
-            self.method, self.path = method, path
-
-    bot = discord.Client(intents=discord.Intents.default())
-    sent = []
-
-    async def request(route, **kwargs):
-        sent.append(route.path)
-
-    bot.http.request = request  # type: ignore[method-assign]
-    mod._gate_requests(bot)
-    api = mod.DiscordBotAPI(bot)
-    _set(store, "discord", "major_outage")
-
-    async def delete(channel_id, message_ids):
-        await bot.http.request(Route("GET", f"/channels/{channel_id}"))  # type: ignore[arg-type]
-
-    api._delete = delete  # type: ignore[method-assign]
-    await api.delete_messages(1, [2])
-    assert sent == ["/channels/1"]
-    with pytest.raises(aiohttp.ClientConnectionError):
-        await bot.http.request(Route("GET", "/channels/1"))

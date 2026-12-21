@@ -15,6 +15,12 @@ A failing call raises the error the real client raises when the service
 cannot be reached, so the code above it takes its normal outage path. Only
 this process is affected: the services themselves, other programs and the
 network are untouched. Setting the service back to operational ends it.
+
+Deletions are simulated like every other call, with one addition: a deletion
+the simulation refuses is kept and carried out once the service is
+operational again (or at the latest at a graceful shutdown). VulquantaFS does
+not retry a failed delete itself, so without this a test would leave data in
+the backend for good.
 """
 
 from __future__ import annotations
@@ -23,7 +29,7 @@ import asyncio
 import logging
 import random
 import time
-from typing import Any, Awaitable, Callable, Dict, Optional, Type
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Type
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +40,11 @@ FAILING = {"major_outage", "maintenance"}
 
 _status_of: Optional[Callable[[str], str]] = None
 _last_logged: Dict[str, tuple[str, float]] = {}
+
+# Deletions refused by a simulated outage, per service, to run once it ends.
+_deferred: Dict[str, List[Tuple[str, Callable[[], Awaitable[Any]]]]] = {}
+_replayer: Optional["asyncio.Task[None]"] = None
+REPLAY_INTERVAL_S = 2.0
 
 
 def install(status_of: Optional[Callable[[str], str]]) -> None:
@@ -108,6 +119,106 @@ def gate_sync(
         raise _error(service, what, error)
     if delay:
         time.sleep(delay)
+
+
+async def gate_deletion(
+    service: str,
+    what: str,
+    delete: Callable[[], Awaitable[Any]],
+    error: Type[BaseException] = ConnectionError,
+) -> None:
+    """Apply the simulated status to a deletion, like :func:`gate`.
+
+    A refused deletion fails like any other call, and is also kept:
+    ``delete()`` runs once ``service`` is operational again, or at the latest
+    in :func:`run_deferred` at shutdown, so the data does not stay behind.
+    """
+    delay, fail = _decide(service, what)
+    if fail:
+        _deferred.setdefault(service, []).append((what, delete))
+        logger.warning(
+            "Simulated outage of %s refused %s; it is kept and carried out "
+            "once %s is operational again",
+            service,
+            what,
+            service,
+        )
+        _ensure_replayer()
+        raise _error(service, what, error)
+    if delay:
+        await asyncio.sleep(delay)
+
+
+def deferred_count() -> int:
+    return sum(len(v) for v in _deferred.values())
+
+
+def _ensure_replayer() -> None:
+    global _replayer
+    if _replayer is None or _replayer.done():
+        _replayer = asyncio.get_running_loop().create_task(_replay_loop())
+
+
+async def _replay_loop() -> None:
+    while _deferred:
+        await asyncio.sleep(REPLAY_INTERVAL_S)
+        for service in list(_deferred):
+            if status(service) == "operational":
+                await _replay(service)
+
+
+async def _replay(service: str) -> None:
+    pending = _deferred.pop(service, [])
+    if pending:
+        logger.info(
+            "Carrying out %d deletion(s) on %s that a simulated outage refused",
+            len(pending),
+            service,
+        )
+    for what, delete in pending:
+        try:
+            await delete()
+        except Exception as ex:  # noqa: BLE001 - as a real failed delete
+            logger.warning(
+                "Deferred %s on %s failed: %s: %s",
+                what,
+                service,
+                type(ex).__name__,
+                ex,
+            )
+
+
+async def run_deferred(timeout_s: float) -> None:
+    """Carry out every kept deletion now, whatever the simulated status
+    (graceful shutdown: kept deletions would otherwise be lost)."""
+    global _replayer
+    if _replayer is not None:
+        _replayer.cancel()
+        _replayer = None
+    if not _deferred:
+        return
+
+    async def run_all() -> None:
+        for service in list(_deferred):
+            await _replay(service)
+
+    try:
+        await asyncio.wait_for(run_all(), timeout=max(timeout_s, 0.1))
+    except TimeoutError:
+        logger.warning(
+            "Not every deletion a simulated outage refused was carried out "
+            "before shutdown; that data stays in the backend"
+        )
+
+
+def reset() -> None:
+    """Forget everything (tests)."""
+    global _replayer
+    install(None)
+    if _replayer is not None and not _replayer.get_loop().is_closed():
+        _replayer.cancel()
+    _replayer = None
+    _deferred.clear()
 
 
 async def gated(
