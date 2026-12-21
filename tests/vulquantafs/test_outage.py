@@ -131,7 +131,19 @@ class TestStore:
         a.set_status("discord", "maintenance", "root")
         a.set_status("discord", "operational", "root")
         b = OutageStore(path)
-        assert b.public() == a.public()
+
+        def without_versions(view):
+            def strip(items):
+                return [{k: v for k, v in s.items() if k != "version"} for s in items]
+
+            return {
+                **view,
+                "services": strip(view["services"]),
+                "active_incidents": strip(view["active_incidents"]),
+            }
+
+        # Everything but the versions, which change with every restart.
+        assert without_versions(b.public()) == without_versions(a.public())
         assert b.history() == a.history() and len(b.history()) == 2
 
     def test_a_corrupt_file_does_not_stop_the_server(self, tmp_path):
@@ -583,3 +595,22 @@ def test_a_change_without_a_version_is_refused(client):
     )
     assert r.status_code == 428
     assert client.get("/outage").json()["active_incidents"] == []
+
+
+def test_a_version_from_before_a_restart_is_always_stale(tmp_path):
+    """Crash recovery may restore an older file whose revisions a later
+    change would issue again: a new process never reuses a version."""
+    from vulquantafs.outage import OutageConflict
+
+    path = str(tmp_path / "outage.json")
+    first = OutageStore(path)
+    old = [s for s in first.public()["services"] if s["service"] == "telegram"][0][
+        "version"
+    ]
+    second = OutageStore(path)
+    new = [s for s in second.public()["services"] if s["service"] == "telegram"][0][
+        "version"
+    ]
+    assert old != new
+    with pytest.raises(OutageConflict):
+        second.set_status("telegram", "major_outage", "admin", if_version=old)
