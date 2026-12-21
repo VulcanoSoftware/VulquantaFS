@@ -380,7 +380,14 @@ class DiscordBotAPI:
         timeout = aiohttp.ClientTimeout(
             sock_connect=DOWNLOAD_CONNECT_TIMEOUT, sock_read=DOWNLOAD_READ_TIMEOUT
         )
-        response = await session.get(attachment.url, headers=headers, timeout=timeout)
+        # An https proxy is given per request (the session carries only the
+        # connector-based kinds), so attachment downloads use it too.
+        response = await session.get(
+            attachment.url,
+            headers=headers,
+            timeout=timeout,
+            proxy=netproxy.aiohttp_request_proxy("discord"),
+        )
         if response.status >= 400:
             response.close()
             raise TechnicalError(

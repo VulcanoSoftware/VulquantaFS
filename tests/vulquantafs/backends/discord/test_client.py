@@ -272,6 +272,21 @@ class TestDownload:
         assert await self.collect(chunks) == body
         assert "Range" not in session.get.call_args.kwargs["headers"]
 
+    async def test_an_https_proxy_covers_attachment_downloads(
+        self, api, channel, session, mocker
+    ):
+        from vulquantafs.backends.discord import client as mod
+
+        mocker.patch.object(
+            mod.netproxy, "aiohttp_request_proxy", return_value="https://proxy:8443"
+        )
+        channel.fetch_message.return_value = make_message(1, "", [make_attachment(3)])
+        session.get.return_value = FakeResponse(200, b"abc")
+
+        chunks, _ = await api.download(CHANNEL, 1, 0, -1)
+        await self.collect(chunks)
+        assert session.get.call_args.kwargs["proxy"] == "https://proxy:8443"
+
     async def test_range_honoured(self, api, channel, session):
         channel.fetch_message.return_value = make_message(1, "", [make_attachment(10)])
         session.get.return_value = FakeResponse(206, b"2345")

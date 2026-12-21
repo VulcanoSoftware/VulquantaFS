@@ -261,10 +261,13 @@ async def _drain_queue(
             return
         except Exception as ex:  # noqa: BLE001 - as a real failed delete
             if getattr(ex, "deletion_kept", False):
-                # Refused again by an outage declared meanwhile and kept anew.
+                # Refused again by an outage declared meanwhile and kept anew
+                # (at the tail): put it back in its place, first in line.
                 _failures.pop(id(delete), None)
                 if queue and queue[0] is entry:
                     queue.pop(0)
+                    if queue:
+                        queue.insert(0, queue.pop())
                 continue
             attempts = _failures.get(id(delete), 0) + 1
             if attempts < REPLAY_MAX_ATTEMPTS:

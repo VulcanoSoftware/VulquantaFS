@@ -604,3 +604,36 @@ async def test_a_replayed_deletion_that_fails_is_tried_again(store, monkeypatch)
             break
         await asyncio.sleep(0.01)
     assert len(calls) == 2 and faults.deferred_count() == 0
+
+
+async def test_a_deletion_refused_again_keeps_its_place_in_line(store, monkeypatch):
+    monkeypatch.setattr(faults, "REPLAY_INTERVAL_S", 0.01)
+    _set(store, "telegram", "major_outage")
+    order: list = []
+
+    async def first():
+        order.append("first")
+        # An outage declared while it runs: refused and kept anew.
+        _set(store, "telegram", "major_outage")
+        faults.keep("telegram", "first", first_again)
+        refused = RpcTimeoutError("simulated")
+        setattr(refused, "deletion_kept", True)
+        raise refused
+
+    async def first_again():
+        order.append("first again")
+
+    async def second():
+        order.append("second")
+
+    await _refuse("telegram", first)
+    await _refuse("telegram", second)
+    _set(store, "telegram", "operational")
+    for _ in range(100):
+        if order:
+            break
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)
+    assert order == ["first"]
+    await faults.run_deferred(1.0)
+    assert order == ["first", "first again", "second"]
