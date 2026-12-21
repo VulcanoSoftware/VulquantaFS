@@ -513,3 +513,30 @@ async def test_follow_ups_of_a_kept_deletion_run_at_shutdown_despite_the_outage(
         await api._delete_units(1, [[10, 11]])
     await faults.run_deferred(1.0)
     assert singles == [10, 11] and faults.deferred_count() == 0
+
+
+async def test_a_kept_split_keeps_its_progress_and_survives_a_failure(store):
+    import discord
+
+    from vulquantafs.backends.discord import client as mod
+
+    bot = discord.Client(intents=discord.Intents.default())
+    api = mod.DiscordBotAPI(bot)
+    singles: list = []
+
+    async def run_unit(channel_id, unit):
+        if len(unit) > 1:
+            return [[mid] for mid in unit]
+        if unit[0] == 11:
+            raise RuntimeError("a real provider error")
+        singles.append(unit[0])
+        return []
+
+    api._run_unit = run_unit  # type: ignore[method-assign]
+    _set(store, "discord", "major_outage")
+    with pytest.raises(aiohttp.ClientConnectionError):
+        await api._delete_units(1, [[10, 11, 12]])
+    assert faults.deferred_count() == 1
+    await faults.run_deferred(1.0)
+    # 11 failed for real (as a real failed delete); 12 was still carried out.
+    assert singles == [10, 12] and faults.deferred_count() == 0

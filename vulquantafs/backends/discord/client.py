@@ -32,6 +32,7 @@ from typing import (
     List,
     Optional,
     Sequence,
+    Tuple,
 )
 
 import aiohttp
@@ -277,14 +278,14 @@ class DiscordBotAPI:
 
     def _replay(
         self, channel_id: int, unit: List[int]
-    ) -> Callable[[], Awaitable[None]]:
+    ) -> Callable[[], Awaitable[List[Tuple[str, Callable[[], Awaitable[Any]]]]]]:
         """The kept form of one request: the request itself (the outage was
-        applied to it already), then its follow-up requests, gated again."""
+        applied to it already). Follow-up requests it turns into go back to
+        the replay queue as entries of their own, so their progress is kept."""
 
-        async def replay() -> None:
+        async def replay() -> List[Tuple[str, Callable[[], Awaitable[Any]]]]:
             follow = await self._run_unit(channel_id, unit)
-            if follow:
-                await self._delete_units(channel_id, follow)
+            return [(_what(u), self._replay(channel_id, u)) for u in follow]
 
         return replay
 

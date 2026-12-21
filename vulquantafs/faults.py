@@ -142,6 +142,8 @@ async def gate_deletion(
     A refused deletion fails like any other call, and is also kept:
     ``delete()`` runs once ``service`` is operational again, or at the latest
     in :func:`run_deferred` at shutdown, so the data does not stay behind.
+    ``delete()`` may return a list of ``(what, delete)`` follow-up requests;
+    they are kept as entries of their own, next in line.
     """
     if _UNCONDITIONAL.get():
         return
@@ -222,8 +224,9 @@ async def _drain_queue(
                 service,
             )
         limit = REPLAY_ATTEMPT_TIMEOUT_S if attempt_timeout is None else attempt_timeout
+        follow_ups: Any = None
         try:
-            await asyncio.wait_for(delete(), timeout=max(limit, 0.1))
+            follow_ups = await asyncio.wait_for(delete(), timeout=max(limit, 0.1))
         except TimeoutError:
             logger.warning(
                 "Deferred %s on %s did not finish in time; it is kept and tried "
@@ -238,6 +241,11 @@ async def _drain_queue(
             )
         if queue and queue[0] is entry:
             queue.pop(0)
+        if isinstance(follow_ups, list):
+            # A kept deletion that turned into several requests: each becomes
+            # its own entry, next in line, so progress survives a timeout or
+            # an interruption and one failure does not drop the others.
+            queue[0:0] = follow_ups
     _deferred.pop(service, None)
 
 

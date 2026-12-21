@@ -409,7 +409,23 @@ async def main():
                 logger.warning(
                     "%d file system close(s) did not finish in time", len(unfinished)
                 )
-                await asyncio.wait(unfinished, timeout=CANCEL_JOIN_S)
+                # A metadata close can take its cancellation as the cue for its
+                # final push and go on with it: wait for that, bounded by what
+                # the shutdown has left (less the reserve of the steps after
+                # this one), before the backends it writes to are closed.
+                await asyncio.wait(
+                    unfinished,
+                    timeout=max(
+                        shutdown.remaining() - CLOSE_STEPS_RESERVE_S, CANCEL_JOIN_S
+                    ),
+                )
+                still = sum(1 for t in unfinished if not t.done())
+                if still:
+                    logger.warning(
+                        "%d file system close(s) still running while the backends "
+                        "close; their final metadata push may fail",
+                        still,
+                    )
         results = [
             t.exception() if t.done() and not t.cancelled() else None for t in closes
         ]
@@ -474,6 +490,8 @@ FINAL_FLUSH_FLOOR_S = 0.5
 FINAL_DRAIN_RESERVE_S = 1.5
 # Time kept at the end of the flush step to cancel and join what overran.
 CANCEL_JOIN_S = 0.2
+# Time kept for closing the backends and cleaning up after the flush step.
+CLOSE_STEPS_RESERVE_S = 1.0
 
 
 def run() -> None:
