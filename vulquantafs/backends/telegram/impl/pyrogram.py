@@ -384,7 +384,10 @@ class PyrogramAPI(ITDLibClient):
         for mid in req.message_ids:
             cache[mid] = None
             chunk_cache().invalidate(req.chat, mid)
-        await self._bounded(
+        # Not simulated: VulquantaFS deletes only data it no longer
+        # references and does not retry a failed delete, so a simulated
+        # refusal would leave that data in Telegram for good.
+        await self._timed(
             "delete_messages",
             self._client.delete_messages(
                 chat_id=req.chat, message_ids=list(req.message_ids)

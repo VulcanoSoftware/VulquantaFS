@@ -236,3 +236,55 @@ async def test_a_deadline_while_waiting_for_a_reconnect_keeps_the_sender(
     finally:
         lock.release()
     assert dropped == []
+
+
+async def test_discord_deletions_are_not_simulated(store):
+    import discord
+
+    from vulquantafs.backends.discord import client as mod
+
+    class Route:
+        def __init__(self, method, path):
+            self.method, self.path = method, path
+
+    bot = discord.Client(intents=discord.Intents.default())
+    sent = []
+
+    async def request(route, **kwargs):
+        sent.append(route.method)
+
+    bot.http.request = request  # type: ignore[method-assign]
+    mod._gate_requests(bot)
+    _set(store, "discord", "major_outage")
+    await bot.http.request(Route("DELETE", "/channels/1/messages/2"))
+    await bot.http.request(Route("POST", "/channels/1/messages/bulk-delete"))
+    with pytest.raises(aiohttp.ClientConnectionError):
+        await bot.http.request(Route("POST", "/channels/1/messages"))
+    assert sent == ["DELETE", "POST"]
+
+
+async def test_a_drop_for_a_replaced_connection_leaves_the_new_one(store):
+    from vulquantafs.backends.telegram.impl import telethon as impl
+
+    client = object.__new__(impl.TelethonAPI)
+    client._reconnect_locks = {}  # type: ignore[assignment]
+    client._generations = {}
+
+    class Sender:
+        disconnected = False
+
+        def is_connected(self):
+            return True
+
+        async def disconnect(self):
+            self.disconnected = True
+
+    sender = Sender()
+    client._reconnect_locks[id(sender)] = asyncio.Lock()
+    client._generations[id(sender)] = 2  # reconnected since generation 1
+    client._drop_silent_sender(sender, 1)  # type: ignore[arg-type]
+    await asyncio.sleep(0.05)
+    assert not sender.disconnected
+    client._drop_silent_sender(sender, 2)  # type: ignore[arg-type]
+    await asyncio.sleep(0.05)
+    assert sender.disconnected

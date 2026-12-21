@@ -409,11 +409,15 @@ def _gate_requests(bot: discord.Client) -> None:
     send = bot.http.request
 
     async def request(route: Any, **kwargs: Any) -> Any:
-        await faults.gate(
-            "discord",
-            f"{getattr(route, 'method', '')} {getattr(route, 'path', '')}".strip(),
-            aiohttp.ClientConnectionError,
-        )
+        method = str(getattr(route, "method", ""))
+        path = str(getattr(route, "path", ""))
+        # Deletions are not simulated: VulquantaFS deletes only data it no
+        # longer references and does not retry a failed delete, so a
+        # simulated refusal would leave that data in Discord for good.
+        if method != "DELETE" and not path.endswith("/bulk-delete"):
+            await faults.gate(
+                "discord", f"{method} {path}".strip(), aiohttp.ClientConnectionError
+            )
         return await send(route, **kwargs)
 
     bot.http.request = request  # type: ignore[method-assign]
