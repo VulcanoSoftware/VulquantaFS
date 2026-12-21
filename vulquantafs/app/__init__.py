@@ -52,7 +52,9 @@ def create_app(
     cors(app)
     outage = outage if outage is not None else OutageStore(config.outage_state_file)
     # Simulated statuses act on this process's own calls (vulquantafs/faults.py)
-    # unless the configuration asks for announcements only.
+    # unless the configuration asks for announcements only. Installed here,
+    # after the backends logged in: a saved outage must never stop startup
+    # and with it this page, the only way to clear it.
     impact = getattr(getattr(config, "vulquantafs", None), "outage_impact", False)
     faults.install(outage.status_of if impact is True else None)
 

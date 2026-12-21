@@ -14,7 +14,7 @@ setup_logging()
 from uvicorn.config import Config as UvicornConfig
 from uvicorn.server import Server
 
-from vulquantafs import faults, netproxy
+from vulquantafs import netproxy
 from vulquantafs.app import create_app
 from vulquantafs.app.sftp import start_sftp_server
 from vulquantafs.backends.base import IStore
@@ -32,7 +32,6 @@ from vulquantafs.core.replication import (
     queue_descriptor_gaps,
     restore_replication_backups,
 )
-from vulquantafs.outage import OutageStore
 from vulquantafs.shutdown import Shutdown, wait_for_transfers
 from vulquantafs.startup import print_banner
 from vulquantafs.utils import memlimit
@@ -308,13 +307,6 @@ async def main():
     _backend_closers.clear()
     memlimit.install(memlimit.MemoryBudget(config.vulquantafs.memory))
     await prepare_network(config)
-    # Load the simulated outage statuses before any backend is reached: a
-    # status that survives a restart applies to the logins and startup
-    # calls too, not only once the web app exists.
-    outage = OutageStore(config.outage_state_file)
-    faults.install(
-        outage.status_of if config.vulquantafs.outage_impact is True else None
-    )
     # Size and dates read by listings since the last write (see the
     # finally block): the watchdog reads the loop's pace off them while
     # a stall is ongoing, before any handler could log it.
@@ -331,9 +323,7 @@ async def main():
     workers = await start_replication_workers(clients, config, replication)
     heal_worker = start_metadata_heal_worker(clients)
 
-    app = create_app(
-        clients, config, replication=replication, cache=cache, outage=outage
-    )
+    app = create_app(clients, config, replication=replication, cache=cache)
     sweeper = start_cache_sweeper(cache, replication)
 
     try:
