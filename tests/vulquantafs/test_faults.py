@@ -9,6 +9,15 @@ from vulquantafs.errors.base import RpcTimeoutError
 from vulquantafs.outage import OutageStore
 
 
+@pytest.fixture(autouse=True)
+async def _stop_replays():
+    yield
+    tasks = list(faults._replayers.values())
+    faults.reset()
+    if tasks:
+        await asyncio.wait(tasks, timeout=1)
+
+
 @pytest.fixture
 def store(tmp_path):
     s = OutageStore(str(tmp_path / "o.json"))
@@ -333,3 +342,95 @@ async def test_a_drop_for_a_replaced_connection_leaves_the_new_one(store):
     client._drop_silent_sender(sender, 2)  # type: ignore[arg-type]
     await asyncio.sleep(0.05)
     assert sender.disconnected
+
+
+async def _refuse(service, delete, error=RpcTimeoutError):
+    with pytest.raises(error):
+        await faults.gate_deletion(service, "delete", delete, error)
+
+
+async def test_an_interrupted_replay_keeps_what_it_did_not_finish(store, monkeypatch):
+    monkeypatch.setattr(faults, "REPLAY_INTERVAL_S", 0.01)
+    _set(store, "telegram", "major_outage")
+    started, done = [], []
+    release = asyncio.Event()
+
+    async def slow():
+        started.append("slow")
+        await release.wait()
+        done.append("slow")
+
+    async def quick():
+        done.append("quick")
+
+    await _refuse("telegram", slow)
+    await _refuse("telegram", quick)
+    _set(store, "telegram", "operational")
+    for _ in range(100):
+        if started:
+            break
+        await asyncio.sleep(0.01)
+    assert started == ["slow"]
+    # Shutdown interrupts the replay mid-call: nothing is lost.
+    release.set()
+    await faults.run_deferred(1.0)
+    assert "quick" in done and faults.deferred_count() == 0
+
+
+async def test_a_stalled_deletion_does_not_hold_up_another_service(store, monkeypatch):
+    monkeypatch.setattr(faults, "REPLAY_INTERVAL_S", 0.01)
+    _set(store, "telegram", "major_outage")
+    _set(store, "discord", "major_outage")
+    done = []
+
+    async def stall():
+        await asyncio.Event().wait()
+
+    async def discord_delete():
+        done.append("discord")
+
+    await _refuse("telegram", stall)
+    await _refuse("discord", discord_delete, aiohttp.ClientConnectionError)
+    _set(store, "telegram", "operational")
+    _set(store, "discord", "operational")
+    for _ in range(100):
+        if done:
+            break
+        await asyncio.sleep(0.01)
+    assert done == ["discord"]
+    assert faults.deferred_count() == 1  # the stalled one is still kept
+
+
+async def test_an_outage_declared_mid_replay_stops_the_rest(store, monkeypatch):
+    monkeypatch.setattr(faults, "REPLAY_INTERVAL_S", 0.01)
+    _set(store, "telegram", "major_outage")
+    done = []
+
+    async def first():
+        done.append("first")
+        _set(store, "telegram", "major_outage")
+
+    async def second():
+        done.append("second")
+
+    await _refuse("telegram", first)
+    await _refuse("telegram", second)
+    _set(store, "telegram", "operational")
+    for _ in range(100):
+        if done:
+            break
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)
+    assert done == ["first"] and faults.deferred_count() == 1
+
+
+async def test_a_replay_attempt_that_times_out_is_kept(store, monkeypatch):
+    monkeypatch.setattr(faults, "REPLAY_ATTEMPT_TIMEOUT_S", 0.05)
+    _set(store, "telegram", "major_outage")
+
+    async def stall():
+        await asyncio.Event().wait()
+
+    await _refuse("telegram", stall)
+    await faults._drain("telegram", check_status=False, attempt_timeout=None)
+    assert faults.deferred_count() == 1

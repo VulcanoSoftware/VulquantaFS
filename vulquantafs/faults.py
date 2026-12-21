@@ -41,10 +41,14 @@ FAILING = {"major_outage", "maintenance"}
 _status_of: Optional[Callable[[str], str]] = None
 _last_logged: Dict[str, tuple[str, float]] = {}
 
-# Deletions refused by a simulated outage, per service, to run once it ends.
+# Deletions refused by a simulated outage, per service, in order. An entry
+# leaves its queue only once it has been carried out (or really failed), so
+# nothing is lost when a replay is interrupted.
 _deferred: Dict[str, List[Tuple[str, Callable[[], Awaitable[Any]]]]] = {}
-_replayer: Optional["asyncio.Task[None]"] = None
+_replayers: Dict[str, "asyncio.Task[None]"] = {}
 REPLAY_INTERVAL_S = 2.0
+# One replayed deletion that takes longer is abandoned for now and retried.
+REPLAY_ATTEMPT_TIMEOUT_S = 60.0
 
 
 def install(status_of: Optional[Callable[[str], str]]) -> None:
@@ -143,7 +147,7 @@ async def gate_deletion(
             what,
             service,
         )
-        _ensure_replayer()
+        _ensure_replayer(service)
         raise _error(service, what, error)
     if delay:
         await asyncio.sleep(delay)
@@ -153,71 +157,107 @@ def deferred_count() -> int:
     return sum(len(v) for v in _deferred.values())
 
 
-def _ensure_replayer() -> None:
-    global _replayer
-    if _replayer is None or _replayer.done():
-        _replayer = asyncio.get_running_loop().create_task(_replay_loop())
-
-
-async def _replay_loop() -> None:
-    while _deferred:
-        await asyncio.sleep(REPLAY_INTERVAL_S)
-        for service in list(_deferred):
-            if status(service) == "operational":
-                await _replay(service)
-
-
-async def _replay(service: str) -> None:
-    pending = _deferred.pop(service, [])
-    if pending:
-        logger.info(
-            "Carrying out %d deletion(s) on %s that a simulated outage refused",
-            len(pending),
-            service,
+def _ensure_replayer(service: str) -> None:
+    task = _replayers.get(service)
+    if task is None or task.done():
+        _replayers[service] = asyncio.get_running_loop().create_task(
+            _replay_loop(service)
         )
-    for what, delete in pending:
+
+
+async def _replay_loop(service: str) -> None:
+    # One loop per service: a stalled deletion never holds up another one.
+    while _deferred.get(service):
+        await asyncio.sleep(REPLAY_INTERVAL_S)
+        await _drain(service, check_status=True, attempt_timeout=None)
+
+
+async def _drain(
+    service: str, check_status: bool, attempt_timeout: Optional[float]
+) -> None:
+    """Carry out the kept deletions of ``service`` in order, one at a time.
+
+    With ``check_status`` it stops as soon as the service is no longer
+    operational (an outage declared meanwhile applies to the rest too).
+    """
+    queue = _deferred.get(service, [])
+    announced = False
+    while queue:
+        if check_status and status(service) != "operational":
+            return
+        entry = queue[0]
+        what, delete = entry
+        if not announced:
+            announced = True
+            logger.info(
+                "Carrying out %d deletion(s) on %s that a simulated outage refused",
+                len(queue),
+                service,
+            )
+        limit = REPLAY_ATTEMPT_TIMEOUT_S if attempt_timeout is None else attempt_timeout
         try:
-            await delete()
-        except Exception as ex:  # noqa: BLE001 - as a real failed delete
+            await asyncio.wait_for(delete(), timeout=max(limit, 0.1))
+        except TimeoutError:
             logger.warning(
-                "Deferred %s on %s failed: %s: %s",
+                "Deferred %s on %s did not finish in time; it is kept and tried "
+                "again",
                 what,
                 service,
-                type(ex).__name__,
-                ex,
             )
+            return
+        except Exception as ex:  # noqa: BLE001 - as a real failed delete
+            logger.warning(
+                "Deferred %s on %s failed: %s: %s", what, service, type(ex).__name__, ex
+            )
+        if queue and queue[0] is entry:
+            queue.pop(0)
+    _deferred.pop(service, None)
 
 
 async def run_deferred(timeout_s: float) -> None:
     """Carry out every kept deletion now, whatever the simulated status
     (graceful shutdown: kept deletions would otherwise be lost)."""
-    global _replayer
-    if _replayer is not None:
-        _replayer.cancel()
-        _replayer = None
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max(timeout_s, 0.1)
+    replayers = [t for t in _replayers.values() if not t.done()]
+    _replayers.clear()
+    for task in replayers:
+        task.cancel()
+    if replayers:
+        # A cancelled replay leaves its current entry in the queue; wait for
+        # it to let go so no deletion runs twice at the same time.
+        await asyncio.wait(replayers, timeout=max(deadline - loop.time(), 0.01))
     if not _deferred:
         return
-
-    async def run_all() -> None:
-        for service in list(_deferred):
-            await _replay(service)
-
-    try:
-        await asyncio.wait_for(run_all(), timeout=max(timeout_s, 0.1))
-    except TimeoutError:
+    drains = [
+        asyncio.ensure_future(
+            _drain(
+                service,
+                check_status=False,
+                attempt_timeout=max(deadline - loop.time(), 0.1),
+            )
+        )
+        for service in list(_deferred)
+    ]
+    _, late = await asyncio.wait(drains, timeout=max(deadline - loop.time(), 0.01))
+    for task in late:
+        task.cancel()
+    left = deferred_count()
+    if left:
         logger.warning(
-            "Not every deletion a simulated outage refused was carried out "
-            "before shutdown; that data stays in the backend"
+            "%d deletion(s) a simulated outage refused were not carried out "
+            "before shutdown; that data stays in the backend",
+            left,
         )
 
 
 def reset() -> None:
     """Forget everything (tests)."""
-    global _replayer
     install(None)
-    if _replayer is not None and not _replayer.get_loop().is_closed():
-        _replayer.cancel()
-    _replayer = None
+    for task in _replayers.values():
+        if not task.get_loop().is_closed():
+            task.cancel()
+    _replayers.clear()
     _deferred.clear()
 
 

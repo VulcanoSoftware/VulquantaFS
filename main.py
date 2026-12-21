@@ -375,11 +375,14 @@ async def main():
             if client.metadata_api is not None:
                 await client.metadata_api.close()
 
-        # Deletions a simulated outage refused, before the backends close.
+        # Deletions a simulated outage refused, before the backends close:
+        # most now, within a quarter of the share, and once more after the
+        # final metadata writes, which can refuse (and keep) new ones.
         await faults.run_deferred(shutdown.step_remaining() / 4)
         results = await asyncio.gather(
             *(close_filesystem(c) for c in clients.values()), return_exceptions=True
         )
+        await faults.run_deferred(shutdown.step_remaining())
         for result in results:
             if isinstance(result, Exception):
                 logger.warning(
