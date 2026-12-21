@@ -246,6 +246,7 @@ class TestMain:
         mock_get_config = mocker.patch("main.get_config")
         mock_create_clients = mocker.patch("main.create_clients")
         mock_create_app = mocker.patch("main.create_app")
+        mocker.patch("main.OutageStore")
         mock_run_server = mocker.patch("main.run_server")
         mocker.patch(
             "main.start_replication_workers",
