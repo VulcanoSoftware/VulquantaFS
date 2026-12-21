@@ -9,10 +9,10 @@ from pyrogram import types as t
 from pyrogram.raw import functions as rf
 from pyrogram.raw import types as rt
 
-from vulquantafs import netproxy
+from vulquantafs import faults, netproxy
 from vulquantafs.backends.telegram.interface import ITDLibClient
 from vulquantafs.config import Config
-from vulquantafs.errors import TechnicalError, UnDownloadableMessage
+from vulquantafs.errors import RpcTimeoutError, TechnicalError, UnDownloadableMessage
 from vulquantafs.reqres import (
     DeleteMessagesReq,
     Document,
@@ -295,13 +295,14 @@ class PyrogramAPI(ITDLibClient):
         return SendMessageResp(message_id=update.id)
 
     async def forward_messages(self, req: ForwardMessagesReq) -> list[SendMessageResp]:
-        forwarded = await self._bounded(
-            "forward_messages",
-            self._client.forward_messages(
-                chat_id=req.to_chat,
-                from_chat_id=req.from_chat,
-                message_ids=list(req.message_ids),
-            ),
+        # Awaited directly, without a deadline: a forward that Telegram
+        # carries out after a timeout would leave copies nobody knows of.
+        # A simulated outage refuses it before anything is sent.
+        await faults.gate("telegram", "forward_messages", RpcTimeoutError)
+        forwarded = await self._client.forward_messages(
+            chat_id=req.to_chat,
+            from_chat_id=req.from_chat,
+            message_ids=list(req.message_ids),
         )
         if isinstance(forwarded, t.Message):
             forwarded = [forwarded]
@@ -384,14 +385,11 @@ class PyrogramAPI(ITDLibClient):
         for mid in req.message_ids:
             cache[mid] = None
             chunk_cache().invalidate(req.chat, mid)
-        # Not simulated: VulquantaFS deletes only data it no longer
-        # references and does not retry a failed delete, so a simulated
-        # refusal would leave that data in Telegram for good.
-        await self._timed(
-            "delete_messages",
-            self._client.delete_messages(
-                chat_id=req.chat, message_ids=list(req.message_ids)
-            ),
+        # Neither simulated nor given a deadline: VulquantaFS deletes only
+        # data it no longer references and does not retry a failed delete,
+        # so an abandoned one would leave that data in Telegram for good.
+        await self._client.delete_messages(
+            chat_id=req.chat, message_ids=list(req.message_ids)
         )
 
     async def resolve_channel_id(self, channel_id: str) -> int:

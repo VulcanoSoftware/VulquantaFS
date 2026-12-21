@@ -288,3 +288,33 @@ async def test_a_drop_for_a_replaced_connection_leaves_the_new_one(store):
     client._drop_silent_sender(sender, 2)  # type: ignore[arg-type]
     await asyncio.sleep(0.05)
     assert sender.disconnected
+
+
+async def test_the_channel_lookup_of_a_discord_deletion_is_not_simulated(store):
+    import discord
+
+    from vulquantafs.backends.discord import client as mod
+
+    class Route:
+        def __init__(self, method, path):
+            self.method, self.path = method, path
+
+    bot = discord.Client(intents=discord.Intents.default())
+    sent = []
+
+    async def request(route, **kwargs):
+        sent.append(route.path)
+
+    bot.http.request = request  # type: ignore[method-assign]
+    mod._gate_requests(bot)
+    api = mod.DiscordBotAPI(bot)
+    _set(store, "discord", "major_outage")
+
+    async def delete(channel_id, message_ids):
+        await bot.http.request(Route("GET", f"/channels/{channel_id}"))  # type: ignore[arg-type]
+
+    api._delete = delete  # type: ignore[method-assign]
+    await api.delete_messages(1, [2])
+    assert sent == ["/channels/1"]
+    with pytest.raises(aiohttp.ClientConnectionError):
+        await bot.http.request(Route("GET", "/channels/1"))

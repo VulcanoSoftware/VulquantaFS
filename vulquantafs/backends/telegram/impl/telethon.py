@@ -473,14 +473,14 @@ class TelethonAPI(ITDLibClient):
         return SendMessageResp(message_id=message.id)
 
     async def forward_messages(self, req: ForwardMessagesReq) -> list[SendMessageResp]:
-        forwarded = await self._connected_rpc(
-            "forward_messages",
-            self._client,
-            lambda: self._client.forward_messages(
-                entity=PeerChannel(channel_id=req.to_chat),
-                messages=list(req.message_ids),
-                from_peer=PeerChannel(channel_id=req.from_chat),
-            ),
+        # Awaited directly, without a deadline: a forward that Telegram
+        # carries out after a timeout would leave copies nobody knows of.
+        # A simulated outage refuses it before anything is sent.
+        await faults.gate("telegram", "forward_messages", RpcTimeoutError)
+        forwarded = await self._client.forward_messages(
+            entity=PeerChannel(channel_id=req.to_chat),
+            messages=list(req.message_ids),
+            from_peer=PeerChannel(channel_id=req.from_chat),
         )
         if isinstance(forwarded, tlt.Message):
             forwarded = [forwarded]
@@ -625,17 +625,12 @@ class TelethonAPI(ITDLibClient):
         for mid in req.message_ids:
             cache[mid] = None
             chunk_cache().invalidate(req.chat, mid)
-        # Not simulated: VulquantaFS deletes only data it no longer
-        # references and does not retry a failed delete, so a simulated
-        # refusal would leave that data in Telegram for good.
-        await self._connected_rpc(
-            "delete_messages",
-            self._client,
-            lambda: self._client.delete_messages(
-                entity=PeerChannel(channel_id=req.chat),
-                message_ids=list(req.message_ids),
-            ),
-            simulate=False,
+        # Neither simulated nor given a deadline: VulquantaFS deletes only
+        # data it no longer references and does not retry a failed delete,
+        # so an abandoned one would leave that data in Telegram for good.
+        await self._client.delete_messages(
+            entity=PeerChannel(channel_id=req.chat),
+            message_ids=list(req.message_ids),
         )
 
     async def resolve_channel_id(self, channel_id: str) -> int:
@@ -713,15 +708,22 @@ def _is_transient_telegram_login_error(ex: BaseException) -> bool:
 def _is_reconnecting(client: TelegramClient) -> bool:
     """Whether Telethon is redialling this client by itself.
 
-    Its flag only covers the start of a reconnect: it is cleared before the
-    retry loop runs. The reconnect task is what lasts, and disconnecting
-    cancels it.
+    Its ``_reconnecting`` flag only covers the start of a reconnect: it is
+    cleared before the retry loop runs, and Telethon keeps no handle on
+    that loop. What lasts the whole loop is its state: the user is still
+    connected (``_user_connected``) while the old send loop has been
+    cancelled and no new one runs until a redial succeeds. Disconnecting
+    then would cancel the redial.
     """
     sender = getattr(client, "_sender", None)
     if getattr(sender, "_reconnecting", False) is True:
         return True
-    task = getattr(sender, "_reconnect_task", None)
-    return task is not None and not task.done()
+    handle = getattr(sender, "_send_loop_handle", None)
+    return (
+        getattr(sender, "_user_connected", False) is True
+        and isinstance(handle, asyncio.Future)
+        and handle.done()
+    )
 
 
 async def _disconnect_after_startup_failure(client: TelegramClient) -> None:

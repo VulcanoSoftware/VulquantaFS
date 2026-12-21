@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, Dict, List, Optional, Sequence
@@ -235,8 +236,16 @@ class DiscordBotAPI:
 
         Bulk deletion is refused for messages older than 14 days; their
         age is known from the snowflake, so they are deleted one by one
-        without a failing request first.
+        without a failing request first. A simulated outage does not
+        apply (see ``_gate_requests``), the channel lookup included.
         """
+        token = _DELETING.set(True)
+        try:
+            await self._delete(channel_id, message_ids)
+        finally:
+            _DELETING.reset(token)
+
+    async def _delete(self, channel_id: int, message_ids: Sequence[int]) -> None:
         channel = await self._channel(channel_id)
         cutoff = datetime.now(timezone.utc) - BULK_DELETE_MAX_AGE + timedelta(minutes=5)
         recent = [mid for mid in message_ids if snowflake_time(mid) > cutoff]
@@ -399,6 +408,11 @@ async def login_as_bot(
     ) from last
 
 
+# Set while deleting messages: every request of a deletion, the channel
+# lookup before it included, bypasses a simulated outage.
+_DELETING: ContextVar[bool] = ContextVar("vulquantafs_discord_deleting", default=False)
+
+
 def _gate_requests(bot: discord.Client) -> None:
     """Apply a simulated Discord outage to every REST request of ``bot``.
 
@@ -414,7 +428,11 @@ def _gate_requests(bot: discord.Client) -> None:
         # Deletions are not simulated: VulquantaFS deletes only data it no
         # longer references and does not retry a failed delete, so a
         # simulated refusal would leave that data in Discord for good.
-        if method != "DELETE" and not path.endswith("/bulk-delete"):
+        if (
+            not _DELETING.get()
+            and method != "DELETE"
+            and not path.endswith("/bulk-delete")
+        ):
             await faults.gate(
                 "discord", f"{method} {path}".strip(), aiohttp.ClientConnectionError
             )
