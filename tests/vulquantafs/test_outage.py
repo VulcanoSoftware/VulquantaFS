@@ -1,4 +1,5 @@
 import base64
+from datetime import datetime, timezone
 import json
 import os
 
@@ -614,3 +615,47 @@ def test_a_version_from_before_a_restart_is_always_stale(tmp_path):
     assert old != new
     with pytest.raises(OutageConflict):
         second.set_status("telegram", "major_outage", "admin", if_version=old)
+
+
+class TestAutomaticResolution:
+    def _store(self, tmp_path):
+        now = [datetime(2026, 12, 21, 16, 0, tzinfo=timezone.utc).timestamp()]
+        store = OutageStore(str(tmp_path / "o.json"), clock=lambda: now[0])
+        return store, now
+
+    def test_the_outage_ends_when_its_estimated_resolution_is_reached(self, tmp_path):
+        store, now = self._store(tmp_path)
+        store.set_status("telegram", "major_outage", "root", eta="2026-12-21T16:09:00Z")
+        assert store.status_of("telegram") == "major_outage"
+        now[0] += 8 * 60
+        assert store.status_of("telegram") == "major_outage"
+        now[0] += 60
+        assert store.status_of("telegram") == "operational"
+        incident = store.history()[0]
+        assert incident["resolved_by"] == OutageStore.AUTO_ACTOR
+        assert store.public()["active_incidents"] == []
+        # Saved: a restart does not bring it back.
+        assert OutageStore(str(tmp_path / "o.json")).status_of("telegram") == (
+            "operational"
+        )
+
+    def test_a_form_from_before_the_automatic_end_is_stale(self, tmp_path):
+        from vulquantafs.outage import OutageConflict
+
+        store, now = self._store(tmp_path)
+        store.set_status("discord", "degraded", "root", eta="2026-12-21T16:05:00Z")
+        version = [s for s in store.public()["services"] if s["service"] == "discord"][
+            0
+        ]["version"]
+        now[0] += 10 * 60
+        with pytest.raises(OutageConflict):
+            store.set_status("discord", "maintenance", "root", if_version=version)
+
+    def test_an_estimated_resolution_in_the_past_is_refused(self, tmp_path):
+        store, _ = self._store(tmp_path)
+        with pytest.raises(OutageError, match="future"):
+            store.set_status(
+                "github", "major_outage", "root", eta="2026-12-21T15:59:00Z"
+            )
+        # Restoring operational ignores the estimate.
+        store.set_status("github", "operational", "root", eta="2026-12-21T15:59:00Z")

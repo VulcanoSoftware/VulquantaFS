@@ -249,7 +249,13 @@ class OutageStore:
             )
         message, eta = _clean_message(message), _clean_eta(eta)
         now = _utc(self._clock())
+        if status != OPERATIONAL and eta is not None and eta <= now:
+            raise OutageError(
+                "the estimated resolution must be in the future: the service "
+                "returns to operational automatically at that time"
+            )
         with self._lock:
+            self._expire_due()
             if if_version is not None and if_version != self._version(service):
                 raise OutageConflict(
                     f"{service} was changed by someone else; reload and try again"
@@ -368,15 +374,46 @@ class OutageStore:
             "version": self._version(service),
         }
 
+    AUTO_ACTOR = "automatic (estimated resolution reached)"
+
+    def _expire_due(self) -> None:
+        """Set every service whose estimated resolution has passed back to
+        operational (under the lock). Cheap when nothing is due."""
+        if not self._current:
+            return
+        now = _utc(self._clock())
+        for service, cur in list(self._current.items()):
+            eta = cur.get("eta")
+            if not eta or eta > now:
+                continue
+            backup = (
+                copy.deepcopy(self._current),
+                copy.deepcopy(self._incidents),
+                dict(self._revisions),
+            )
+            try:
+                self._apply(service, OPERATIONAL, self.AUTO_ACTOR, None, None, now)
+            except Exception as ex:  # noqa: BLE001 - tried again on the next read
+                self._current, self._incidents, self._revisions = backup
+                logger.warning(
+                    "Could not end the simulated outage of %s at its estimated "
+                    "resolution (%s); trying again",
+                    service,
+                    ex,
+                )
+
     def status_of(self, service: str) -> str:
-        """The simulated status of one service (cheap; read on every call)."""
+        """The simulated status of one service (cheap; read on every call).
+        An estimated resolution that has passed ends the outage here."""
         with self._lock:
+            self._expire_due()
             cur = self._current.get(service)
             return cur["status"] if cur else OPERATIONAL
 
     def public(self) -> Dict[str, Any]:
         """What visitors see: no actors, no ids, nothing administrative."""
         with self._lock:
+            self._expire_due()
             services = [self._service_view(s) for s in self._services]
         return {
             "simulated": True,
@@ -386,4 +423,5 @@ class OutageStore:
 
     def history(self, limit: int = 100) -> List[Dict[str, Any]]:
         with self._lock:
+            self._expire_due()
             return json.loads(json.dumps(self._incidents[-limit:][::-1]))

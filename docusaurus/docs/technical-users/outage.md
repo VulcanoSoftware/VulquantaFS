@@ -6,7 +6,7 @@ description: An administrator page to announce simulated service outages for Tel
 
 # Outage status page
 
-`/outage` on your server is a page where administrators set a status for each of the four services: `operational`, `degraded`, `partial_outage`, `major_outage` or `maintenance`, optionally with a message and an ETA. Changes are kept with their history (who, when, what) in `outage_state.json` in the data directory.
+`/outage` on your server is a page where administrators set a status for each of the four services: `operational`, `degraded`, `partial_outage`, `major_outage` or `maintenance`, optionally with a message and an estimated resolution (ETA). When the ETA is reached, the service goes back to `operational` by itself (the history records it as resolved automatically), so a simulated outage can end at a set time; an ETA must lie in the future. The page shows times in your browser's local time zone, with the local time now next to the ETA field, and redraws when an ETA is reached. Changes are kept with their history (who, when, what) in `outage_state.json` in the data directory.
 
 **The statuses have real effect on this server.** While a service is not operational, every call VulquantaFS makes to it behaves as in a real outage, so you can watch how transfers, retries, mirrors and failover react without waiting for one:
 

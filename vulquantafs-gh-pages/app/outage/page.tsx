@@ -91,7 +91,7 @@ export default function OutagePage() {
             <Typography sx={{ width: 100, textTransform: "capitalize" }}>{s.service}</Typography>
             <Chip label={s.status.replace("_", " ")} color={COLORS[s.status] ?? "default"} />
             <Typography variant="body2" color="text.secondary">
-              {[s.message, s.eta ? `ETA ${s.eta}` : null].filter(Boolean).join(" · ")}
+              {[s.message, s.eta ? `back to operational at ${new Date(s.eta).toLocaleString()}` : null].filter(Boolean).join(" · ")}
             </Typography>
           </Box>
         ))}

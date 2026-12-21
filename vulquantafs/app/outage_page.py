@@ -19,6 +19,8 @@ body{margin:0;background:#0f172a;color:#e2e8f0}
 main{max-width:56rem;margin:0 auto;padding:1.5rem}
 h1{font-size:1.4rem}h2{font-size:1.1rem;margin:0 0 .5rem}
 .warn{color:#fbbf24;font-size:.9rem;margin-top:.4rem}
+.etarow{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap}
+.now{color:#94a3b8;font-size:.9rem}
 .card{background:#1e293b;border:1px solid #334155;border-radius:.6rem;padding:1rem;margin:.8rem 0}
 label{display:block;font-size:.85rem;margin:.5rem 0 .2rem;color:#94a3b8}
 input,select,textarea,button{font:inherit;padding:.4rem .6rem;border-radius:.4rem;border:1px solid #475569;background:#0f172a;color:inherit;max-width:100%}
@@ -39,7 +41,8 @@ not operational, VulquantaFS's own calls to it are delayed or fail as in a real
 outage (degraded: slower; partial outage: about half fail; major outage and
 maintenance: all fail). Transfers, retries and failover react for real. The
 services themselves and the network are untouched. Set a service back to
-operational to end it.</p>
+operational to end it, or give an estimated resolution: at that time it goes
+back to operational automatically.</p>
 <section id="login" class="card">
 <h2>Administrator login</h2>
 <form id="loginform"><label for="u">Username</label><input id="u" autocomplete="username" required>
@@ -97,6 +100,28 @@ $("loginform").onsubmit=async ev=>{
     catch(e){if(mine()&&e.message!=="expired")logout("Could not load the status: "+e.message)}
   }catch(e){if(!mine())return;token=null;$("loginerr").textContent=e.message==="Login failed."?e.message:"Could not reach the server."}
 };
+function localText(iso){
+  // ISO (UTC) -> this browser's local date and time, with its time zone.
+  const d=new Date(iso);if(isNaN(d))return iso;
+  return d.toLocaleString(undefined,{dateStyle:"short",timeStyle:"medium"})+" ("+ZONE+")";
+}
+const ZONE=Intl.DateTimeFormat().resolvedOptions().timeZone||"local time";
+function tick(){
+  // The local time now, next to every estimated-resolution field.
+  const t="Local time now: "+new Date().toLocaleString(undefined,{dateStyle:"short",timeStyle:"medium"})+" ("+ZONE+")";
+  document.querySelectorAll("[data-clock]").forEach(e=>{e.textContent=t});
+}
+setInterval(tick,1000);
+// Redraw when the next estimated resolution is reached, so the page shows
+// the automatic return to operational without a manual reload.
+let etaTimer=null;
+function scheduleEtaRefresh(services){
+  if(etaTimer){clearTimeout(etaTimer);etaTimer=null}
+  const next=services.map(s=>s.eta?Date.parse(s.eta):NaN).filter(t=>!isNaN(t)).sort((a,b)=>a-b)[0];
+  if(next===undefined)return;
+  const wait=Math.min(Math.max(next-Date.now()+1500,1000),2147483000);
+  etaTimer=setTimeout(()=>{etaTimer=null;if(token&&!busy)refresh(true).catch(()=>{})},wait);
+}
 function localInput(iso){
   // ISO (UTC) -> the value a datetime-local input expects, in local time.
   const d=new Date(iso);if(isNaN(d))return "";
@@ -106,7 +131,8 @@ function localInput(iso){
 function card(s){
   const c=el("div",undefined,"card");const h=el("h2",s.service+" ");
   h.appendChild(el("span",s.status.replace("_"," "),"badge "+s.status));c.appendChild(h);
-  if(s.since)c.appendChild(el("div","Since "+s.since+(s.eta?" · estimated resolution "+s.eta:"")));
+  if(s.since)c.appendChild(el("div","Since "+localText(s.since)+
+    (s.eta?" · back to operational automatically at "+localText(s.eta):"")));
   if(s.message)c.appendChild(el("div",s.message));
   const sel=el("select");STATUSES.forEach(v=>{const o=el("option",v.replace("_"," "));o.value=v;if(v===s.status)o.selected=true;sel.appendChild(o)});
   const msg=el("textarea");msg.rows=2;msg.maxLength=500;msg.value=s.message||"";
@@ -120,7 +146,9 @@ function card(s){
   const lab=(text,ctl)=>{const l=el("label",text);l.htmlFor=ctl.id;return l};
   c.appendChild(lab("Status",sel));c.appendChild(sel);
   c.appendChild(lab("Incident message (optional)",msg));c.appendChild(msg);
-  c.appendChild(lab("Estimated resolution (optional, local time)",eta));c.appendChild(eta);
+  c.appendChild(lab("Estimated resolution (optional, local time): the service goes back to operational automatically at this time",eta));
+  const at=el("div",undefined,"etarow");at.appendChild(eta);
+  const now=el("span","","now");now.dataset.clock="1";at.appendChild(now);c.appendChild(at);
   const warn=el("div",undefined,"warn");c.appendChild(warn);
   const row=el("p");const apply=el("button","Apply");const restore=el("button","Restore operational","secondary");
   const send=async(status)=>{if(busy)return;
@@ -171,7 +199,8 @@ async function refresh(keepDrafts,sent){
       const changed=sent&&e.id in sent?e.value!==sent[e.id]:e.value!==e.dataset.initial;
       if(changed)drafts[e.id]={value:e.value,version:e.dataset.version,
         stale:e.closest(".card").dataset.stale==="1"}});
-  const box=$("services");box.replaceChildren(...st.services.map(card));
+  const box=$("services");box.replaceChildren(...st.services.map(card));tick();
+  scheduleEtaRefresh(st.services);
   Object.entries(drafts).forEach(([id,d])=>{const e=document.getElementById(id);if(!e)return;
     e.value=d.value;
     // The draft was typed against another version: say so on the card.
