@@ -340,9 +340,20 @@ async def main():
     shutdown = Shutdown(config.vulquantafs.shutdown_timeout_s)
 
     async def flush_pending() -> None:
-        for worker in workers:
-            await worker.stop()
-        await heal_worker.stop()
+        # The background workers stop side by side and get at most a third
+        # of the step's share, so a slow one cannot use up the time the
+        # file systems' final metadata close needs below.
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(
+                    *(worker.stop() for worker in workers),
+                    heal_worker.stop(),
+                    return_exceptions=True,
+                ),
+                timeout=shutdown.step_remaining() / 3,
+            )
+        except TimeoutError:
+            logger.warning("Background workers did not stop in time")
 
         # Size and dates read by listings since the last write
         # (``listing.stat_in_metadata``), and the metadata stores' own
