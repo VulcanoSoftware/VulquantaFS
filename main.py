@@ -418,7 +418,14 @@ async def main():
         await _serve_until_shutdown(app, config, shutdown)
     finally:
         await shutdown.run()
-        await asyncio.to_thread(flush_logging)
+        # The final log lines get what is left of the budget, but at least
+        # FINAL_FLUSH_FLOOR_S so the shutdown report is never skipped.
+        await asyncio.to_thread(
+            flush_logging, max(shutdown.remaining(), FINAL_FLUSH_FLOOR_S)
+        )
+
+
+FINAL_FLUSH_FLOOR_S = 0.5
 
 
 def run() -> None:
