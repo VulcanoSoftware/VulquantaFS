@@ -23,7 +23,16 @@ import logging
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, AsyncIterator, Dict, List, Optional, Sequence
+from typing import (
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+)
 
 import aiohttp
 import discord
@@ -236,47 +245,58 @@ class DiscordBotAPI:
 
         Bulk deletion is refused for messages older than 14 days; their
         age is known from the snowflake, so they are deleted one by one
-        without a failing request first. A simulated outage applies to the
-        deletion as a whole; a refused one is kept and carried out once
-        Discord is operational again.
-        """
-        ids = list(message_ids)
+        without a failing request first.
 
+        A simulated outage applies to every request (one bulk batch or one
+        single message) like to any other call. When it refuses one, that
+        request and every later one are kept and carried out once Discord is
+        operational again, each on its own, so a replay keeps its progress.
+        """
+        units = _deletion_units(list(message_ids))
+        for index, unit in enumerate(units):
+            delete = self._deletion(channel_id, unit)
+            try:
+                await faults.gate_deletion(
+                    "discord",
+                    f"deletion of {len(unit)} message(s)",
+                    delete,
+                    aiohttp.ClientConnectionError,
+                )
+            except aiohttp.ClientConnectionError:
+                for later in units[index + 1 :]:
+                    faults.keep(
+                        "discord",
+                        f"deletion of {len(later)} message(s)",
+                        self._deletion(channel_id, later),
+                    )
+                raise
+            await delete()
+
+    def _deletion(
+        self, channel_id: int, unit: List[int]
+    ) -> Callable[[], Awaitable[None]]:
         async def delete() -> None:
+            # The outage was applied to this request already (gate_deletion).
             token = _DELETING.set(True)
             try:
-                await self._delete(channel_id, ids)
+                await self._delete(channel_id, unit)
             finally:
                 _DELETING.reset(token)
 
-        await faults.gate_deletion(
-            "discord",
-            f"deletion of {len(ids)} message(s)",
-            delete,
-            aiohttp.ClientConnectionError,
-        )
-        await delete()
+        return delete
 
-    async def _delete(self, channel_id: int, message_ids: Sequence[int]) -> None:
+    async def _delete(self, channel_id: int, unit: Sequence[int]) -> None:
+        """One request: a bulk deletion of ``unit``, or one message."""
         channel = await self._channel(channel_id)
-        cutoff = datetime.now(timezone.utc) - BULK_DELETE_MAX_AGE + timedelta(minutes=5)
-        recent = [mid for mid in message_ids if snowflake_time(mid) > cutoff]
-        old = [mid for mid in message_ids if snowflake_time(mid) <= cutoff]
-
-        for start in range(0, len(recent), BULK_DELETE_BATCH_SIZE):
-            batch = recent[start : start + BULK_DELETE_BATCH_SIZE]
-            if len(batch) == 1:
-                await self._delete_one(channel, batch[0])
-                continue
-            try:
-                await channel.delete_messages([discord.Object(id=mid) for mid in batch])
-            except discord.NotFound:
-                # Some of them are gone already; the rest still have to go.
-                for mid in batch:
-                    await self._delete_one(channel, mid)
-
-        for mid in old:
-            await self._delete_one(channel, mid)
+        if len(unit) == 1:
+            await self._delete_one(channel, unit[0])
+            return
+        try:
+            await channel.delete_messages([discord.Object(id=mid) for mid in unit])
+        except discord.NotFound:
+            # Some of them are gone already; the rest still have to go.
+            for mid in unit:
+                await self._delete_one(channel, mid)
 
     @staticmethod
     async def _delete_one(channel: Any, message_id: int) -> None:
@@ -423,6 +443,19 @@ async def login_as_bot(
 # Set while a deletion runs: the simulated outage was applied to the
 # deletion as a whole (``gate_deletion``), not again to each of its requests.
 _DELETING: ContextVar[bool] = ContextVar("vulquantafs_discord_deleting", default=False)
+
+
+def _deletion_units(message_ids: List[int]) -> List[List[int]]:
+    """Split a deletion into its requests: bulk batches of recent messages,
+    then one request per message older than the bulk-deletion limit."""
+    cutoff = datetime.now(timezone.utc) - BULK_DELETE_MAX_AGE + timedelta(minutes=5)
+    recent = [mid for mid in message_ids if snowflake_time(mid) > cutoff]
+    old = [mid for mid in message_ids if snowflake_time(mid) <= cutoff]
+    units = [
+        recent[start : start + BULK_DELETE_BATCH_SIZE]
+        for start in range(0, len(recent), BULK_DELETE_BATCH_SIZE)
+    ]
+    return units + [[mid] for mid in old]
 
 
 def _gate_requests(bot: discord.Client) -> None:

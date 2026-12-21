@@ -434,3 +434,25 @@ async def test_a_replay_attempt_that_times_out_is_kept(store, monkeypatch):
     await _refuse("telegram", stall)
     await faults._drain("telegram", check_status=False, attempt_timeout=None)
     assert faults.deferred_count() == 1
+
+
+async def test_a_refused_discord_deletion_keeps_every_later_request(store):
+    import discord
+
+    from vulquantafs.backends.discord import client as mod
+
+    bot = discord.Client(intents=discord.Intents.default())
+    api = mod.DiscordBotAPI(bot)
+    deleted: list = []
+
+    async def delete(channel_id, unit):
+        deleted.append(list(unit))
+
+    api._delete = delete  # type: ignore[method-assign]
+    _set(store, "discord", "major_outage")
+    # Small ids are old messages: one request each.
+    with pytest.raises(aiohttp.ClientConnectionError):
+        await api.delete_messages(1, [2, 3, 4])
+    assert deleted == [] and faults.deferred_count() == 3
+    await faults.run_deferred(1.0)
+    assert deleted == [[2], [3], [4]] and faults.deferred_count() == 0

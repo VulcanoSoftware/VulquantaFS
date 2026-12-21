@@ -379,10 +379,26 @@ async def main():
         # most now, within a quarter of the share, and once more after the
         # final metadata writes, which can refuse (and keep) new ones.
         await faults.run_deferred(shutdown.step_remaining() / 4)
-        results = await asyncio.gather(
-            *(close_filesystem(c) for c in clients.values()), return_exceptions=True
-        )
-        await faults.run_deferred(shutdown.step_remaining())
+        # The metadata closes stop being waited for when only the final
+        # drain's reserve is left; they keep running and are waited for
+        # again afterwards, within what remains.
+        reserve = min(FINAL_DRAIN_RESERVE_S, shutdown.step_remaining() / 4)
+        closes = [asyncio.ensure_future(close_filesystem(c)) for c in clients.values()]
+        if closes:
+            await asyncio.wait(
+                closes, timeout=max(shutdown.step_remaining() - reserve, 0.01)
+            )
+        await faults.run_deferred(min(reserve, shutdown.step_remaining()))
+        late_closes = [t for t in closes if not t.done()]
+        if late_closes:
+            await asyncio.wait(
+                late_closes, timeout=max(shutdown.step_remaining(), 0.01)
+            )
+            if faults.deferred_count():
+                await faults.run_deferred(shutdown.step_remaining())
+        results = [
+            t.exception() if t.done() and not t.cancelled() else None for t in closes
+        ]
         for result in results:
             if isinstance(result, Exception):
                 logger.warning(
@@ -440,6 +456,8 @@ async def main():
 
 
 FINAL_FLUSH_FLOOR_S = 0.5
+# Part of the flush step kept for deletions the final metadata writes kept.
+FINAL_DRAIN_RESERVE_S = 1.5
 
 
 def run() -> None:

@@ -49,6 +49,8 @@ _replayers: Dict[str, "asyncio.Task[None]"] = {}
 REPLAY_INTERVAL_S = 2.0
 # One replayed deletion that takes longer is abandoned for now and retried.
 REPLAY_ATTEMPT_TIMEOUT_S = 60.0
+# Part of a shutdown drain's budget kept to cancel and join unfinished work.
+CLEANUP_MARGIN_S = 0.5
 
 
 def install(status_of: Optional[Callable[[str], str]]) -> None:
@@ -139,18 +141,24 @@ async def gate_deletion(
     """
     delay, fail = _decide(service, what)
     if fail:
-        _deferred.setdefault(service, []).append((what, delete))
-        logger.warning(
-            "Simulated outage of %s refused %s; it is kept and carried out "
-            "once %s is operational again",
-            service,
-            what,
-            service,
-        )
-        _ensure_replayer(service)
+        keep(service, what, delete)
         raise _error(service, what, error)
     if delay:
         await asyncio.sleep(delay)
+
+
+def keep(service: str, what: str, delete: Callable[[], Awaitable[Any]]) -> None:
+    """Keep a deletion that a simulated outage stopped, to carry it out once
+    ``service`` is operational again."""
+    _deferred.setdefault(service, []).append((what, delete))
+    logger.warning(
+        "Simulated outage of %s refused %s; it is kept and carried out "
+        "once %s is operational again",
+        service,
+        what,
+        service,
+    )
+    _ensure_replayer(service)
 
 
 def deferred_count() -> int:
@@ -229,19 +237,27 @@ async def run_deferred(timeout_s: float) -> None:
         await asyncio.wait(replayers, timeout=max(deadline - loop.time(), 0.01))
     if not _deferred:
         return
+    # The drains get the budget minus a short margin in which unfinished ones
+    # are cancelled and joined, so none still runs when the backends close.
+    margin = min(CLEANUP_MARGIN_S, max(timeout_s, 0.1) / 4)
     drains = [
         asyncio.ensure_future(
             _drain(
                 service,
                 check_status=False,
-                attempt_timeout=max(deadline - loop.time(), 0.1),
+                attempt_timeout=max(deadline - margin - loop.time(), 0.1),
             )
         )
         for service in list(_deferred)
     ]
-    _, late = await asyncio.wait(drains, timeout=max(deadline - loop.time(), 0.01))
-    for task in late:
-        task.cancel()
+    try:
+        await asyncio.wait(drains, timeout=max(deadline - margin - loop.time(), 0.01))
+    finally:
+        late = [t for t in drains if not t.done()]
+        for task in late:
+            task.cancel()
+        if late:
+            await asyncio.wait(late, timeout=max(deadline - loop.time(), 0.01))
     left = deferred_count()
     if left:
         logger.warning(
