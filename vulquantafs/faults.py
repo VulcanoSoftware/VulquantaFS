@@ -29,6 +29,7 @@ import asyncio
 import logging
 import random
 import time
+from contextvars import ContextVar
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Type
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,9 @@ _last_logged: Dict[str, tuple[str, float]] = {}
 _deferred: Dict[str, List[Tuple[str, Callable[[], Awaitable[Any]]]]] = {}
 _replayers: Dict[str, "asyncio.Task[None]"] = {}
 REPLAY_INTERVAL_S = 2.0
+# Set while kept deletions are carried out regardless of the status (at
+# shutdown): follow-up requests of such a deletion are not refused again.
+_UNCONDITIONAL: ContextVar[bool] = ContextVar("faults_unconditional", default=False)
 # One replayed deletion that takes longer is abandoned for now and retried.
 REPLAY_ATTEMPT_TIMEOUT_S = 60.0
 # Part of a shutdown drain's budget kept to cancel and join unfinished work.
@@ -139,6 +143,8 @@ async def gate_deletion(
     ``delete()`` runs once ``service`` is operational again, or at the latest
     in :func:`run_deferred` at shutdown, so the data does not stay behind.
     """
+    if _UNCONDITIONAL.get():
+        return
     delay, fail = _decide(service, what)
     if fail:
         keep(service, what, delete)
@@ -189,6 +195,19 @@ async def _drain(
     operational (an outage declared meanwhile applies to the rest too).
     """
     queue = _deferred.get(service, [])
+    token = _UNCONDITIONAL.set(not check_status)
+    try:
+        await _drain_queue(service, queue, check_status, attempt_timeout)
+    finally:
+        _UNCONDITIONAL.reset(token)
+
+
+async def _drain_queue(
+    service: str,
+    queue: List[Tuple[str, Callable[[], Awaitable[Any]]]],
+    check_status: bool,
+    attempt_timeout: Optional[float],
+) -> None:
     announced = False
     while queue:
         if check_status and status(service) != "operational":

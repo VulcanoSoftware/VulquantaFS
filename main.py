@@ -381,21 +381,35 @@ async def main():
         await faults.run_deferred(shutdown.step_remaining() / 4)
         # The metadata closes stop being waited for when only the final
         # drain's reserve is left; they keep running and are waited for
-        # again afterwards, within what remains.
+        # again afterwards. Whatever is still running when the step ends is
+        # cancelled and joined here, so no close outlives its backend.
         reserve = min(FINAL_DRAIN_RESERVE_S, shutdown.step_remaining() / 4)
         closes = [asyncio.ensure_future(close_filesystem(c)) for c in clients.values()]
-        if closes:
-            await asyncio.wait(
-                closes, timeout=max(shutdown.step_remaining() - reserve, 0.01)
-            )
-        await faults.run_deferred(min(reserve, shutdown.step_remaining()))
-        late_closes = [t for t in closes if not t.done()]
-        if late_closes:
-            await asyncio.wait(
-                late_closes, timeout=max(shutdown.step_remaining(), 0.01)
-            )
+        try:
+            if closes:
+                await asyncio.wait(
+                    closes, timeout=max(shutdown.step_remaining() - reserve, 0.01)
+                )
+            await faults.run_deferred(min(reserve, shutdown.step_remaining()) / 2)
+            late_closes = [t for t in closes if not t.done()]
+            if late_closes:
+                await asyncio.wait(
+                    late_closes,
+                    timeout=max(shutdown.step_remaining() - reserve / 2, 0.01),
+                )
+            # A close that finished during or after the drain above may have
+            # kept new deletions.
             if faults.deferred_count():
-                await faults.run_deferred(shutdown.step_remaining())
+                await faults.run_deferred(shutdown.step_remaining() - CANCEL_JOIN_S)
+        finally:
+            unfinished = [t for t in closes if not t.done()]
+            for task in unfinished:
+                task.cancel()
+            if unfinished:
+                logger.warning(
+                    "%d file system close(s) did not finish in time", len(unfinished)
+                )
+                await asyncio.wait(unfinished, timeout=CANCEL_JOIN_S)
         results = [
             t.exception() if t.done() and not t.cancelled() else None for t in closes
         ]
@@ -458,6 +472,8 @@ async def main():
 FINAL_FLUSH_FLOOR_S = 0.5
 # Part of the flush step kept for deletions the final metadata writes kept.
 FINAL_DRAIN_RESERVE_S = 1.5
+# Time kept at the end of the flush step to cancel and join what overran.
+CANCEL_JOIN_S = 0.2
 
 
 def run() -> None:

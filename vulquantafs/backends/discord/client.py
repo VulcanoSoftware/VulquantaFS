@@ -252,51 +252,70 @@ class DiscordBotAPI:
         request and every later one are kept and carried out once Discord is
         operational again, each on its own, so a replay keeps its progress.
         """
-        units = _deletion_units(list(message_ids))
-        for index, unit in enumerate(units):
-            delete = self._deletion(channel_id, unit)
+        await self._delete_units(channel_id, _deletion_units(list(message_ids)))
+
+    async def _delete_units(self, channel_id: int, units: List[List[int]]) -> None:
+        queue = list(units)
+        while queue:
+            unit = queue.pop(0)
             try:
                 await faults.gate_deletion(
                     "discord",
-                    f"deletion of {len(unit)} message(s)",
-                    delete,
+                    _what(unit),
+                    self._replay(channel_id, unit),
                     aiohttp.ClientConnectionError,
                 )
             except aiohttp.ClientConnectionError:
-                for later in units[index + 1 :]:
+                for later in queue:
                     faults.keep(
-                        "discord",
-                        f"deletion of {len(later)} message(s)",
-                        self._deletion(channel_id, later),
+                        "discord", _what(later), self._replay(channel_id, later)
                     )
                 raise
-            await delete()
+            # A bulk request that cannot be used (anymore) is split into
+            # single-message requests, each meeting the outage on its own.
+            queue[0:0] = await self._run_unit(channel_id, unit)
 
-    def _deletion(
+    def _replay(
         self, channel_id: int, unit: List[int]
     ) -> Callable[[], Awaitable[None]]:
-        async def delete() -> None:
-            # The outage was applied to this request already (gate_deletion).
-            token = _DELETING.set(True)
-            try:
-                await self._delete(channel_id, unit)
-            finally:
-                _DELETING.reset(token)
+        """The kept form of one request: the request itself (the outage was
+        applied to it already), then its follow-up requests, gated again."""
 
-        return delete
+        async def replay() -> None:
+            follow = await self._run_unit(channel_id, unit)
+            if follow:
+                await self._delete_units(channel_id, follow)
 
-    async def _delete(self, channel_id: int, unit: Sequence[int]) -> None:
-        """One request: a bulk deletion of ``unit``, or one message."""
+        return replay
+
+    async def _run_unit(self, channel_id: int, unit: List[int]) -> List[List[int]]:
+        token = _DELETING.set(True)
+        try:
+            return await self._delete(channel_id, unit)
+        finally:
+            _DELETING.reset(token)
+
+    async def _delete(self, channel_id: int, unit: Sequence[int]) -> List[List[int]]:
+        """One request: a bulk deletion of ``unit``, or one message.
+
+        Returns the single-message requests that replace a bulk request
+        Discord would refuse: messages that are by now too old for bulk
+        deletion (checked when the request runs, also for a kept one), or a
+        batch of which some messages are gone already.
+        """
         channel = await self._channel(channel_id)
         if len(unit) == 1:
             await self._delete_one(channel, unit[0])
-            return
+            return []
+        cutoff = datetime.now(timezone.utc) - BULK_DELETE_MAX_AGE + timedelta(minutes=5)
+        if any(snowflake_time(mid) <= cutoff for mid in unit):
+            return [[mid] for mid in unit]
         try:
             await channel.delete_messages([discord.Object(id=mid) for mid in unit])
         except discord.NotFound:
             # Some of them are gone already; the rest still have to go.
-            for mid in unit:
-                await self._delete_one(channel, mid)
+            return [[mid] for mid in unit]
+        return []
 
     @staticmethod
     async def _delete_one(channel: Any, message_id: int) -> None:
@@ -443,6 +462,10 @@ async def login_as_bot(
 # Set while a deletion runs: the simulated outage was applied to the
 # deletion as a whole (``gate_deletion``), not again to each of its requests.
 _DELETING: ContextVar[bool] = ContextVar("vulquantafs_discord_deleting", default=False)
+
+
+def _what(unit: List[int]) -> str:
+    return f"deletion of {len(unit)} message(s)"
 
 
 def _deletion_units(message_ids: List[int]) -> List[List[int]]:

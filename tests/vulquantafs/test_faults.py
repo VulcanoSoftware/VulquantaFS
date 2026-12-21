@@ -305,6 +305,7 @@ async def test_a_discord_deletion_meets_the_outage_once(store):
         # The lookup and the deletion requests inside are not gated again.
         await bot.http.request(Route("GET", f"/channels/{channel_id}"))  # type: ignore[arg-type]
         await bot.http.request(Route("DELETE", f"/channels/{channel_id}/messages/2"))  # type: ignore[arg-type]
+        return []
 
     api._delete = delete  # type: ignore[method-assign]
     await api.delete_messages(1, [2])
@@ -447,6 +448,7 @@ async def test_a_refused_discord_deletion_keeps_every_later_request(store):
 
     async def delete(channel_id, unit):
         deleted.append(list(unit))
+        return []
 
     api._delete = delete  # type: ignore[method-assign]
     _set(store, "discord", "major_outage")
@@ -456,3 +458,58 @@ async def test_a_refused_discord_deletion_keeps_every_later_request(store):
     assert deleted == [] and faults.deferred_count() == 3
     await faults.run_deferred(1.0)
     assert deleted == [[2], [3], [4]] and faults.deferred_count() == 0
+
+
+async def test_a_kept_bulk_deletion_that_aged_is_split_and_kept_per_message(store):
+    """A bulk request that Discord refuses when it finally runs (messages by
+    now too old, or some gone) becomes single requests, each meeting the
+    outage on its own and kept on its own."""
+    import discord
+
+    from vulquantafs.backends.discord import client as mod
+
+    bot = discord.Client(intents=discord.Intents.default())
+    api = mod.DiscordBotAPI(bot)
+    singles: list = []
+
+    async def run_unit(channel_id, unit):
+        if len(unit) > 1:
+            # The bulk request turns out unusable: split, and Discord goes
+            # down again before the singles.
+            _set(store, "discord", "major_outage")
+            return [[mid] for mid in unit]
+        singles.append(unit[0])
+        return []
+
+    api._run_unit = run_unit  # type: ignore[method-assign]
+    with pytest.raises(aiohttp.ClientConnectionError):
+        await api._delete_units(1, [[10, 11, 12]])
+    assert singles == [] and faults.deferred_count() == 3
+    _set(store, "discord", "operational")
+    await faults.run_deferred(1.0)
+    assert singles == [10, 11, 12] and faults.deferred_count() == 0
+
+
+async def test_follow_ups_of_a_kept_deletion_run_at_shutdown_despite_the_outage(
+    store,
+):
+    import discord
+
+    from vulquantafs.backends.discord import client as mod
+
+    bot = discord.Client(intents=discord.Intents.default())
+    api = mod.DiscordBotAPI(bot)
+    singles: list = []
+
+    async def run_unit(channel_id, unit):
+        if len(unit) > 1:
+            return [[mid] for mid in unit]
+        singles.append(unit[0])
+        return []
+
+    api._run_unit = run_unit  # type: ignore[method-assign]
+    _set(store, "discord", "major_outage")
+    with pytest.raises(aiohttp.ClientConnectionError):
+        await api._delete_units(1, [[10, 11]])
+    await faults.run_deferred(1.0)
+    assert singles == [10, 11] and faults.deferred_count() == 0
