@@ -342,18 +342,16 @@ async def main():
     async def flush_pending() -> None:
         # The background workers stop side by side and get at most a third
         # of the step's share, so a slow one cannot use up the time the
-        # file systems' final metadata close needs below.
-        try:
-            await asyncio.wait_for(
-                asyncio.gather(
-                    *(worker.stop() for worker in workers),
-                    heal_worker.stop(),
-                    return_exceptions=True,
-                ),
-                timeout=shutdown.step_remaining() / 3,
-            )
-        except TimeoutError:
-            logger.warning("Background workers did not stop in time")
+        # file systems' final metadata close needs below. ``asyncio.wait``
+        # does not wait for a stop that is late to answer its cancellation:
+        # it is left behind and reported.
+        stops = [
+            asyncio.ensure_future(stop())
+            for stop in (*(w.stop for w in workers), heal_worker.stop)
+        ]
+        _, late = await asyncio.wait(stops, timeout=shutdown.step_remaining() / 3)
+        if late:
+            logger.warning(f"{len(late)} background worker(s) did not stop in time")
 
         # Size and dates read by listings since the last write
         # (``listing.stat_in_metadata``), and the metadata stores' own
