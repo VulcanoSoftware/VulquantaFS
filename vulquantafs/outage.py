@@ -101,7 +101,21 @@ def _valid_current(entry: Any) -> bool:
         isinstance(entry, dict)
         and entry.get("status") in STATUSES
         and all(k in entry for k in ("message", "eta", "since", "updated_at"))
+        and _valid_eta(entry.get("eta"))
     )
+
+
+def _valid_eta(eta: Any) -> bool:
+    """``None`` or a timestamp as this store writes it (normalized UTC), so
+    the automatic resolution can compare it."""
+    if eta is None:
+        return True
+    if not isinstance(eta, str):
+        return False
+    try:
+        return _clean_eta(eta) == eta
+    except OutageError:
+        return False
 
 
 def _fsync_dir(directory: str) -> None:

@@ -120,7 +120,17 @@ function scheduleEtaRefresh(services){
   const next=services.map(s=>s.eta?Date.parse(s.eta):NaN).filter(t=>!isNaN(t)).sort((a,b)=>a-b)[0];
   if(next===undefined)return;
   const wait=Math.min(Math.max(next-Date.now()+1500,1000),2147483000);
-  etaTimer=setTimeout(()=>{etaTimer=null;if(token&&!busy)refresh(true).catch(()=>{})},wait);
+  const gen=sessionGen;
+  etaTimer=setTimeout(()=>etaRefresh(gen,0),wait);
+}
+function etaRefresh(gen,attempt){
+  // Only for the session that scheduled it; wait while an action runs; on a
+  // failed load try again (a few times, slower each time).
+  etaTimer=null;
+  if(!token||gen!==sessionGen||attempt>5)return;
+  if(busy){etaTimer=setTimeout(()=>etaRefresh(gen,attempt),2000);return}
+  refresh(true).catch(()=>{if(gen===sessionGen)
+    etaTimer=setTimeout(()=>etaRefresh(gen,attempt+1),5000*(attempt+1))});
 }
 function localInput(iso){
   // ISO (UTC) -> the value a datetime-local input expects, in local time.

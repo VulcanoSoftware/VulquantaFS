@@ -540,3 +540,18 @@ async def test_a_kept_split_keeps_its_progress_and_survives_a_failure(store):
     await faults.run_deferred(1.0)
     # 11 failed for real (as a real failed delete); 12 was still carried out.
     assert singles == [10, 12] and faults.deferred_count() == 0
+
+
+async def test_a_kept_deletion_is_not_retried_by_the_discord_store(store):
+    from vulquantafs.backends.discord.client import is_transient
+
+    _set(store, "discord", "major_outage")
+
+    async def delete():
+        return None
+
+    with pytest.raises(aiohttp.ClientConnectionError) as refused:
+        await faults.gate_deletion(
+            "discord", "delete", delete, aiohttp.ClientConnectionError
+        )
+    assert not is_transient(refused.value)

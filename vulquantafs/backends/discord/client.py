@@ -86,6 +86,10 @@ def is_transient(ex: Exception) -> bool:
     Rate limits, server errors, timeouts and connection failures are
     transient; other client errors (permissions, bad requests) are not.
     """
+    if getattr(ex, "deletion_kept", False):
+        # A deletion a simulated outage refused is kept and carried out later;
+        # retrying it now would only keep it a second time.
+        return False
     if isinstance(ex, discord.RateLimited):
         return True
     status: Any = getattr(ex, "status", None)

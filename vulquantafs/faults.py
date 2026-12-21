@@ -150,7 +150,10 @@ async def gate_deletion(
     delay, fail = _decide(service, what)
     if fail:
         keep(service, what, delete)
-        raise _error(service, what, error)
+        refused = _error(service, what, error)
+        # Kept already: a caller's own retry would only keep it again.
+        setattr(refused, "deletion_kept", True)
+        raise refused
     if delay:
         await asyncio.sleep(delay)
 

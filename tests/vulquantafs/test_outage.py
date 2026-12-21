@@ -634,10 +634,34 @@ class TestAutomaticResolution:
         incident = store.history()[0]
         assert incident["resolved_by"] == OutageStore.AUTO_ACTOR
         assert store.public()["active_incidents"] == []
-        # Saved: a restart does not bring it back.
-        assert OutageStore(str(tmp_path / "o.json")).status_of("telegram") == (
-            "operational"
+        # Saved (read from the file itself, so no second store can resolve it
+        # on its own): a restart does not bring it back.
+        with open(tmp_path / "o.json", encoding="utf-8") as f:
+            saved = json.load(f)
+        assert "telegram" not in saved["current"]
+        assert saved["incidents"][-1]["resolved_by"] == OutageStore.AUTO_ACTOR
+
+    def test_a_saved_eta_that_is_not_a_timestamp_is_quarantined(self, tmp_path):
+        path = tmp_path / "o.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "current": {
+                        "telegram": {
+                            "status": "major_outage",
+                            "message": None,
+                            "eta": 123,
+                            "since": "2026-12-21T15:00:00+00:00",
+                            "updated_at": "2026-12-21T15:00:00+00:00",
+                        }
+                    },
+                    "incidents": [],
+                }
+            )
         )
+        store = OutageStore(str(path))
+        assert store.status_of("telegram") == "operational"
+        assert (tmp_path / "o.json.corrupt").exists()
 
     def test_a_form_from_before_the_automatic_end_is_stale(self, tmp_path):
         from vulquantafs.outage import OutageConflict
