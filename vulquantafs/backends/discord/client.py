@@ -278,7 +278,16 @@ class DiscordBotAPI:
                 raise
             # A bulk request that cannot be used (anymore) is split into
             # single-message requests, each meeting the outage on its own.
-            queue[0:0] = await self._run_unit(channel_id, unit)
+            try:
+                follow = await self._run_unit(channel_id, unit)
+            except aiohttp.ClientConnectionError as ex:
+                if getattr(ex, "deletion_kept", False):
+                    for later in queue:
+                        faults.keep(
+                            "discord", _what(later), self._replay(channel_id, later)
+                        )
+                raise
+            queue[0:0] = follow
 
     def _replay(
         self, channel_id: int, unit: List[int]
@@ -309,6 +318,14 @@ class DiscordBotAPI:
         batch of which some messages are gone already.
         """
         channel = await self._channel(channel_id)
+        # The lookup may have waited on Discord: an outage declared meanwhile
+        # still stops (and keeps) this request.
+        faults.recheck_deletion(
+            "discord",
+            _what(list(unit)),
+            self._replay(channel_id, list(unit)),
+            aiohttp.ClientConnectionError,
+        )
         if len(unit) == 1:
             await self._delete_one(channel, unit[0])
             return []

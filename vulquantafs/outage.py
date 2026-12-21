@@ -400,18 +400,15 @@ class OutageStore:
             eta = cur.get("eta")
             if not eta or eta > now:
                 continue
-            backup = (
-                copy.deepcopy(self._current),
-                copy.deepcopy(self._incidents),
-                dict(self._revisions),
-            )
             try:
                 self._apply(service, OPERATIONAL, self.AUTO_ACTOR, None, None, now)
-            except Exception as ex:  # noqa: BLE001 - tried again on the next read
-                self._current, self._incidents, self._revisions = backup
+            except Exception as ex:  # noqa: BLE001 - the end itself still holds
+                # The ETA caps the outage even when the state cannot be saved:
+                # the end stays in effect here and is saved with the next
+                # change (after a restart the passed ETA ends it again).
                 logger.warning(
-                    "Could not end the simulated outage of %s at its estimated "
-                    "resolution (%s); trying again",
+                    "Simulated outage of %s ended at its estimated resolution, "
+                    "but the state could not be saved (%s)",
                     service,
                     ex,
                 )

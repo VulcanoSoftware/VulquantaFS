@@ -74,7 +74,7 @@ async function api(path,opts={}){
   if(!r.ok){let d="";try{d=(await r.json()).detail}catch(e){}throw new Error(d||("Request failed ("+r.status+")"))}
   return r.json();
 }
-function logout(msg){token=null;
+function logout(msg){token=null;pendingSent=null;
   // A new session must not wait for (or be released by) an old action.
   sessionGen++;busy=false;
   // Nothing of the old session stays on the page for the next login.
@@ -176,6 +176,9 @@ function card(s){
         (s.eta&&eta.value===etaShown?s.eta:new Date(eta.value).toISOString())})});
     // After a logout the old session's action touches the page no more.
     if(gen!==sessionGen)return;
+    // Accepted: these values are no drafts, also for a later redraw (an ETA
+    // retry) if the refresh right after fails.
+    pendingSent={...(pendingSent||{}),...sent};
     await refresh(true,sent)}catch(e){if(gen!==sessionGen)return;
       if(e.message!=="expired"){$("err").textContent=e.message;
       // Show the current state (after a 409: someone else's change) while
@@ -191,13 +194,16 @@ let refreshSeq=0;
 let busy=false;
 let sessionGen=0;
 function setButtons(on){document.querySelectorAll("#services button").forEach(b=>{b.disabled=!on})}
-async function refresh(keepDrafts,sent){
+let pendingSent=null;
+async function refresh(keepDrafts,sentNow){
   // Only the newest refresh may draw: an older, slower one must not undo it.
   const seq=++refreshSeq;const gen=sessionGen;
   const st=await (await fetch("/api/outage",{cache:"no-store"})).json();
   const hist=await api("/api/outage/history");
   // A newer refresh, or a logout since this one began: do not draw.
   if(seq!==refreshSeq||gen!==sessionGen)return;
+  // Every accepted submission not yet consumed by a successful redraw.
+  const sent=pendingSent||sentNow;pendingSent=null;
   // Snapshot just before redrawing, so edits made during the requests
   // count too. Only edited fields are kept: an untouched field (an ETA in
   // particular) shows the server's current value, not a stale copy.

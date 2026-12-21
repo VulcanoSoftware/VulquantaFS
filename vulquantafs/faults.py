@@ -53,6 +53,10 @@ REPLAY_INTERVAL_S = 2.0
 _UNCONDITIONAL: ContextVar[bool] = ContextVar("faults_unconditional", default=False)
 # One replayed deletion that takes longer is abandoned for now and retried.
 REPLAY_ATTEMPT_TIMEOUT_S = 60.0
+# A replayed deletion that fails (the backend itself, e.g. a rate limit) is
+# tried this often in all before it is given up like a real failed delete.
+REPLAY_MAX_ATTEMPTS = 3
+_failures: Dict[int, int] = {}
 # Part of a shutdown drain's budget kept to cancel and join unfinished work.
 CLEANUP_MARGIN_S = 0.5
 
@@ -158,6 +162,23 @@ async def gate_deletion(
         await asyncio.sleep(delay)
 
 
+def recheck_deletion(
+    service: str,
+    what: str,
+    delete: Callable[[], Awaitable[Any]],
+    error: Type[BaseException] = ConnectionError,
+) -> None:
+    """Right before an admitted deletion's request is sent (after e.g. a
+    lookup it awaited): an outage declared meanwhile refuses and keeps it."""
+    if _UNCONDITIONAL.get() or status(service) not in FAILING:
+        return
+    _note(service, status(service), what)
+    keep(service, what, delete)
+    refused = _error(service, what, error)
+    setattr(refused, "deletion_kept", True)
+    raise refused
+
+
 def keep(service: str, what: str, delete: Callable[[], Awaitable[Any]]) -> None:
     """Keep a deletion that a simulated outage stopped, to carry it out once
     ``service`` is operational again."""
@@ -239,9 +260,34 @@ async def _drain_queue(
             )
             return
         except Exception as ex:  # noqa: BLE001 - as a real failed delete
+            if getattr(ex, "deletion_kept", False):
+                # Refused again by an outage declared meanwhile and kept anew.
+                _failures.pop(id(delete), None)
+                if queue and queue[0] is entry:
+                    queue.pop(0)
+                continue
+            attempts = _failures.get(id(delete), 0) + 1
+            if attempts < REPLAY_MAX_ATTEMPTS:
+                _failures[id(delete)] = attempts
+                logger.warning(
+                    "Deferred %s on %s failed (%s: %s); it is kept and tried "
+                    "again (attempt %d of %d)",
+                    what,
+                    service,
+                    type(ex).__name__,
+                    ex,
+                    attempts,
+                    REPLAY_MAX_ATTEMPTS,
+                )
+                if not check_status:
+                    await asyncio.sleep(0.2)  # shutdown: right away, briefly
+                    continue
+                return
+            _failures.pop(id(delete), None)
             logger.warning(
                 "Deferred %s on %s failed: %s: %s", what, service, type(ex).__name__, ex
             )
+        _failures.pop(id(delete), None)
         if queue and queue[0] is entry:
             queue.pop(0)
         if isinstance(follow_ups, list):
@@ -305,6 +351,7 @@ def reset() -> None:
             task.cancel()
     _replayers.clear()
     _deferred.clear()
+    _failures.clear()
 
 
 async def gated(

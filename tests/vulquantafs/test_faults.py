@@ -555,3 +555,52 @@ async def test_a_kept_deletion_is_not_retried_by_the_discord_store(store):
             "discord", "delete", delete, aiohttp.ClientConnectionError
         )
     assert not is_transient(refused.value)
+
+
+async def test_an_outage_declared_during_a_lookup_stops_and_keeps_the_request(store):
+    import discord
+
+    from vulquantafs.backends.discord import client as mod
+
+    bot = discord.Client(intents=discord.Intents.default())
+    api = mod.DiscordBotAPI(bot)
+    deleted: list = []
+
+    class Channel:
+        def get_partial_message(self, mid):
+            class Message:
+                async def delete(self):
+                    deleted.append(mid)
+
+            return Message()
+
+    async def lookup(channel_id):
+        # Discord goes down while the channel is being looked up.
+        _set(store, "discord", "major_outage")
+        return Channel()
+
+    api._channel = lookup  # type: ignore[method-assign]
+    with pytest.raises(aiohttp.ClientConnectionError):
+        await api.delete_messages(1, [2, 3])
+    assert deleted == [] and faults.deferred_count() == 2
+    await faults.run_deferred(1.0)
+    assert sorted(deleted) == [2, 3] and faults.deferred_count() == 0
+
+
+async def test_a_replayed_deletion_that_fails_is_tried_again(store, monkeypatch):
+    monkeypatch.setattr(faults, "REPLAY_INTERVAL_S", 0.01)
+    _set(store, "telegram", "major_outage")
+    calls: list = []
+
+    async def flaky():
+        calls.append(1)
+        if len(calls) < 2:
+            raise RuntimeError("rate limited")
+
+    await _refuse("telegram", flaky)
+    _set(store, "telegram", "operational")
+    for _ in range(200):
+        if faults.deferred_count() == 0:
+            break
+        await asyncio.sleep(0.01)
+    assert len(calls) == 2 and faults.deferred_count() == 0

@@ -683,3 +683,16 @@ class TestAutomaticResolution:
             )
         # Restoring operational ignores the estimate.
         store.set_status("github", "operational", "root", eta="2026-12-21T15:59:00Z")
+
+
+def test_the_eta_ends_the_outage_even_when_saving_fails(tmp_path, monkeypatch):
+    now = [datetime(2026, 12, 21, 16, 0, tzinfo=timezone.utc).timestamp()]
+    store = OutageStore(str(tmp_path / "o.json"), clock=lambda: now[0])
+    store.set_status("telegram", "major_outage", "root", eta="2026-12-21T16:05:00Z")
+
+    def broken_save():
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(store, "_save", broken_save)
+    now[0] += 10 * 60
+    assert store.status_of("telegram") == "operational"
