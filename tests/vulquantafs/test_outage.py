@@ -696,3 +696,91 @@ def test_the_eta_ends_the_outage_even_when_saving_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "_save", broken_save)
     now[0] += 10 * 60
     assert store.status_of("telegram") == "operational"
+
+
+class TestScheduledStart:
+    def _store(self, tmp_path):
+        now = [datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc).timestamp()]
+        store = OutageStore(str(tmp_path / "o.json"), clock=lambda: now[0])
+        return store, now
+
+    def test_a_scheduled_outage_begins_and_ends_by_itself(self, tmp_path):
+        store, now = self._store(tmp_path)
+        view = store.set_status(
+            "telegram",
+            "major_outage",
+            "root",
+            message="planned test",
+            starts_at="2026-12-22T10:30:00Z",
+            eta="2026-12-22T10:45:00Z",
+        )
+        assert view["status"] == "operational"
+        assert view["scheduled"]["starts_at"] == "2026-12-22T10:30:00+00:00"
+        assert store.status_of("telegram") == "operational"
+        now[0] += 30 * 60
+        assert store.status_of("telegram") == "major_outage"
+        incident = store.history()[0]
+        assert incident["started_by"] == "root (scheduled)"
+        assert store.public()["services"][0]["scheduled"] is None
+        now[0] += 15 * 60
+        assert store.status_of("telegram") == "operational"
+
+    def test_a_schedule_survives_a_restart(self, tmp_path):
+        store, now = self._store(tmp_path)
+        store.set_status(
+            "discord", "maintenance", "root", starts_at="2026-12-22T11:00:00Z"
+        )
+        later = OutageStore(
+            str(tmp_path / "o.json"),
+            clock=lambda: datetime(
+                2026, 12, 22, 11, 0, 1, tzinfo=timezone.utc
+            ).timestamp(),
+        )
+        assert later.status_of("discord") == "maintenance"
+
+    def test_a_window_that_passed_while_stopped_is_not_started(self, tmp_path):
+        store, _ = self._store(tmp_path)
+        store.set_status(
+            "github",
+            "major_outage",
+            "root",
+            starts_at="2026-12-22T11:00:00Z",
+            eta="2026-12-22T11:10:00Z",
+        )
+        later = OutageStore(
+            str(tmp_path / "o.json"),
+            clock=lambda: datetime(
+                2026, 12, 22, 12, 0, tzinfo=timezone.utc
+            ).timestamp(),
+        )
+        assert later.status_of("github") == "operational"
+        assert later.history() == []
+
+    def test_restoring_operational_cancels_a_schedule(self, tmp_path):
+        store, now = self._store(tmp_path)
+        store.set_status("gitlab", "degraded", "root", starts_at="2026-12-22T10:10:00Z")
+        store.set_status("gitlab", "operational", "root")
+        now[0] += 3600
+        assert store.status_of("gitlab") == "operational"
+
+    def test_the_end_must_follow_the_start(self, tmp_path):
+        store, _ = self._store(tmp_path)
+        with pytest.raises(OutageError, match="after the"):
+            store.set_status(
+                "telegram",
+                "major_outage",
+                "root",
+                starts_at="2026-12-22T11:00:00Z",
+                eta="2026-12-22T10:30:00Z",
+            )
+        with pytest.raises(OutageError, match="start time applies"):
+            store.set_status(
+                "telegram", "operational", "root", starts_at="2026-12-22T11:00:00Z"
+            )
+
+    def test_a_start_in_the_past_begins_now(self, tmp_path):
+        store, _ = self._store(tmp_path)
+        store.set_status(
+            "telegram", "degraded", "root", starts_at="2026-12-22T09:00:00Z"
+        )
+        assert store.status_of("telegram") == "degraded"

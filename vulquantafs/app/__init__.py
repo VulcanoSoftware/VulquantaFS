@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import logging
 import secrets
@@ -41,6 +42,9 @@ def cors(app: FastAPI):
     return app
 
 
+OUTAGE_TICK_S = 1.0
+
+
 def create_app(
     clients: Clients,
     config: Config,
@@ -57,6 +61,30 @@ def create_app(
     # and with it this page, the only way to clear it.
     impact = getattr(getattr(config, "vulquantafs", None), "outage_impact", False)
     faults.install(outage.status_of if impact is True else None)
+
+    # Scheduled starts and ETAs take effect on time, server-side: no page
+    # needs to be open and no backend call needs to happen first.
+    ticker: dict = {}
+
+    async def outage_ticker() -> None:
+        while True:
+            await asyncio.sleep(OUTAGE_TICK_S)
+            try:
+                await asyncio.to_thread(outage.tick)
+            except Exception as ex:  # noqa: BLE001 - tried again next second
+                logger.warning("Outage schedule check failed: %s", ex)
+
+    async def start_outage_ticker() -> None:
+        ticker["task"] = asyncio.get_running_loop().create_task(outage_ticker())
+
+    async def stop_outage_ticker() -> None:
+        task = ticker.pop("task", None)
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    app.router.on_startup.append(start_outage_ticker)
+    app.router.on_shutdown.append(stop_outage_ticker)
 
     uuid_context = ContextVar("uuid", default="")
 

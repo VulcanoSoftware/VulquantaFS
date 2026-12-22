@@ -55,7 +55,7 @@ def _clean_message(message: Optional[str]) -> Optional[str]:
     return message or None
 
 
-def _clean_eta(eta: Optional[str]) -> Optional[str]:
+def _clean_eta(eta: Optional[str], field: str = "eta") -> Optional[str]:
     if eta is None or eta == "":
         return None
     try:
@@ -64,9 +64,9 @@ def _clean_eta(eta: Optional[str]) -> Optional[str]:
             parsed = parsed.replace(tzinfo=timezone.utc)
         return parsed.astimezone(timezone.utc).isoformat(timespec="seconds")
     except ValueError:
-        raise OutageError("eta must be an ISO 8601 date and time") from None
+        raise OutageError(f"{field} must be an ISO 8601 date and time") from None
     except OverflowError:  # year 1 / 9999 edges after the UTC conversion
-        raise OutageError("eta is outside the supported date range") from None
+        raise OutageError(f"{field} is outside the supported date range") from None
 
 
 def _valid_incident(incident: Any) -> bool:
@@ -101,6 +101,19 @@ def _valid_current(entry: Any) -> bool:
         isinstance(entry, dict)
         and entry.get("status") in STATUSES
         and all(k in entry for k in ("message", "eta", "since", "updated_at"))
+        and _valid_eta(entry.get("eta"))
+    )
+
+
+def _valid_scheduled(entry: Any) -> bool:
+    return (
+        isinstance(entry, dict)
+        and entry.get("status") in STATUSES
+        and entry.get("status") != OPERATIONAL
+        and isinstance(entry.get("by"), str)
+        and (entry.get("message") is None or isinstance(entry.get("message"), str))
+        and isinstance(entry.get("starts_at"), str)
+        and _valid_eta(entry.get("starts_at"))
         and _valid_eta(entry.get("eta"))
     )
 
@@ -162,6 +175,9 @@ class OutageStore:
         # Counts every change per service; kept apart from the incident
         # history, which is trimmed, so a version never repeats.
         self._revisions: Dict[str, int] = {}
+        # Outages set to begin later, per service: applied by the server at
+        # their start, whether or not anyone has the page open.
+        self._scheduled: Dict[str, Dict[str, Any]] = {}
         # New for every process: a form loaded before a restart never
         # matches -- also when crash recovery restored an older file, whose
         # revisions a later change could otherwise issue again.
@@ -196,6 +212,13 @@ class OutageStore:
             for incident in incidents:
                 if not _valid_incident(incident):
                     raise ValueError("an incident record is incomplete")
+            scheduled = {
+                s: v
+                for s, v in dict(data.get("scheduled", {})).items()
+                if s in self._services
+            }
+            if not all(_valid_scheduled(v) for v in scheduled.values()):
+                raise ValueError("a scheduled outage record is incomplete")
         except (OSError, ValueError, AttributeError, TypeError) as ex:
             # An unreadable file must not keep the server from starting; the
             # damaged copy is kept for inspection.
@@ -209,6 +232,7 @@ class OutageStore:
             return
         self._current, self._incidents = current, incidents
         self._revisions = revisions
+        self._scheduled = scheduled
 
     def _save(self) -> None:
         if not self._path:
@@ -226,6 +250,7 @@ class OutageStore:
                         "current": self._current,
                         "incidents": self._incidents,
                         "revisions": self._revisions,
+                        "scheduled": self._scheduled,
                     },
                     f,
                 )
@@ -251,10 +276,16 @@ class OutageStore:
         message: Optional[str] = None,
         eta: Optional[str] = None,
         if_version: Optional[str] = None,
+        starts_at: Optional[str] = None,
     ) -> Dict[str, Any]:
         """``if_version`` is the ``version`` the caller saw; when given, a
         change made by someone else in between is refused, so a stale form
-        never edits or resolves a newer incident."""
+        never edits or resolves a newer incident.
+
+        ``starts_at`` in the future schedules the change instead: the server
+        applies it then (and ends it at ``eta``), with no page open. Any
+        later change of the service replaces a pending schedule; restoring
+        operational cancels it."""
         if service not in self._services:
             raise OutageError(f"unknown service {service!r}")
         if status not in STATUSES:
@@ -262,11 +293,19 @@ class OutageStore:
                 f"unknown status {status!r}; use one of {', '.join(STATUSES)}"
             )
         message, eta = _clean_message(message), _clean_eta(eta)
+        start = _clean_eta(starts_at, "starts_at")
         now = _utc(self._clock())
-        if status != OPERATIONAL and eta is not None and eta <= now:
+        if start is not None and status == OPERATIONAL:
             raise OutageError(
-                "the estimated resolution must be in the future: the service "
-                "returns to operational automatically at that time"
+                "a start time applies to an outage; restoring operational "
+                "takes effect at once"
+            )
+        if start is not None and start <= now:
+            start = None  # due already: it begins now
+        if status != OPERATIONAL and eta is not None and eta <= (start or now):
+            raise OutageError(
+                "the estimated resolution must be in the future, after the "
+                "start: the service returns to operational automatically then"
             )
         with self._lock:
             self._expire_due()
@@ -280,12 +319,50 @@ class OutageStore:
                 copy.deepcopy(self._current),
                 copy.deepcopy(self._incidents),
                 dict(self._revisions),
+                copy.deepcopy(self._scheduled),
             )
             try:
+                # Any change replaces a pending schedule of the service.
+                self._scheduled.pop(service, None)
+                if start is not None:
+                    return self._schedule(service, status, actor, message, eta, start)
                 return self._apply(service, status, actor, message, eta, now)
             except BaseException:
-                self._current, self._incidents, self._revisions = backup
+                (
+                    self._current,
+                    self._incidents,
+                    self._revisions,
+                    self._scheduled,
+                ) = backup
                 raise
+
+    def _schedule(
+        self,
+        service: str,
+        status: str,
+        actor: str,
+        message: Optional[str],
+        eta: Optional[str],
+        start: str,
+    ) -> Dict[str, Any]:
+        self._revisions[service] = self._revisions.get(service, 0) + 1
+        self._scheduled[service] = {
+            "status": status,
+            "message": message,
+            "eta": eta,
+            "starts_at": start,
+            "by": actor,
+        }
+        self._save()
+        logger.info(
+            "Simulated %s of %s scheduled by %s to begin at %s%s",
+            status,
+            service,
+            actor,
+            start,
+            f" and end at {eta}" if eta else "",
+        )
+        return self._service_view(service)
 
     def _apply(
         self,
@@ -373,6 +450,12 @@ class OutageStore:
 
     def _service_view(self, service: str) -> Dict[str, Any]:
         cur = self._current.get(service)
+        pending = self._scheduled.get(service)
+        scheduled = (
+            {k: pending[k] for k in ("status", "message", "eta", "starts_at")}
+            if pending is not None
+            else None
+        )
         if cur is None:
             return {
                 "service": service,
@@ -380,22 +463,63 @@ class OutageStore:
                 "message": None,
                 "eta": None,
                 "since": None,
+                "scheduled": scheduled,
                 "version": self._version(service),
             }
         return {
             "service": service,
             **{k: cur[k] for k in ("status", "message", "eta", "since", "updated_at")},
+            "scheduled": scheduled,
             "version": self._version(service),
         }
 
     AUTO_ACTOR = "automatic (estimated resolution reached)"
 
     def _expire_due(self) -> None:
-        """Set every service whose estimated resolution has passed back to
-        operational (under the lock). Cheap when nothing is due."""
-        if not self._current:
+        """Start every scheduled outage that is due, and set every service
+        whose estimated resolution has passed back to operational (under the
+        lock). Cheap when nothing is due."""
+        if not self._current and not self._scheduled:
             return
         now = _utc(self._clock())
+        for service, pending in list(self._scheduled.items()):
+            if pending["starts_at"] > now:
+                continue
+            self._scheduled.pop(service, None)
+            actor = f"{pending['by']} (scheduled)"
+            if pending["eta"] is not None and pending["eta"] <= now:
+                # The whole window passed (the server was not running): no
+                # outage now. Record that the schedule was dropped.
+                self._revisions[service] = self._revisions.get(service, 0) + 1
+                logger.warning(
+                    "Scheduled simulated %s of %s (%s to %s) passed while the "
+                    "server was not running; it was not started",
+                    pending["status"],
+                    service,
+                    pending["starts_at"],
+                    pending["eta"],
+                )
+                try:
+                    self._save()
+                except Exception as ex:  # noqa: BLE001 - saved with the next change
+                    logger.warning("Could not save the outage state (%s)", ex)
+                continue
+            try:
+                self._apply(
+                    service,
+                    pending["status"],
+                    actor,
+                    pending["message"],
+                    pending["eta"],
+                    now,
+                )
+            except Exception as ex:  # noqa: BLE001 - the start itself holds
+                logger.warning(
+                    "Scheduled simulated outage of %s began, but the state "
+                    "could not be saved (%s)",
+                    service,
+                    ex,
+                )
         for service, cur in list(self._current.items()):
             eta = cur.get("eta")
             if not eta or eta > now:
@@ -412,6 +536,13 @@ class OutageStore:
                     service,
                     ex,
                 )
+
+    def tick(self) -> None:
+        """Start and end what is due now (the server calls this every second,
+        so a scheduled outage begins on time with no page open and no call
+        made)."""
+        with self._lock:
+            self._expire_due()
 
     def status_of(self, service: str) -> str:
         """The simulated status of one service (cheap; read on every call).

@@ -95,6 +95,9 @@ def create_manager_app(
         status: str
         message: Optional[str] = None
         eta: Optional[str] = None
+        # Optional: when the outage begins (ISO 8601). In the future, the
+        # change is scheduled and takes effect then, server-side.
+        starts_at: Optional[str] = None
         # Required: the "version" from GET /outage the change was decided
         # on; a stale one is refused with 409, so a delayed or repeated call
         # never acts on a newer incident.
@@ -125,6 +128,7 @@ def create_manager_app(
                 actor,
                 message=body.message,
                 eta=body.eta,
+                starts_at=body.starts_at,
                 if_version=body.if_version,
             )
         except OutageConflict as ex:
