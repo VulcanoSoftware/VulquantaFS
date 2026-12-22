@@ -187,6 +187,15 @@ class OutageStore:
         self._seq = 0
         self._saved_seq = 0
         self._save_lock = threading.Lock()
+        # One administrator change at a time; _gen counts every in-memory
+        # change, so a staged change can tell whether the state moved on
+        # while it was being written.
+        self._admin_lock = threading.Lock()
+        self._gen = 0
+        # While an administrator's change is being written, the ticker does
+        # not snapshot: its snapshot would lack that change and could land
+        # after it.
+        self._staging = False
         # New for every process: a form loaded before a restart never
         # matches -- also when crash recovery restored an older file, whose
         # revisions a later change could otherwise issue again.
@@ -334,34 +343,94 @@ class OutageStore:
                 "the estimated resolution must be in the future, after the "
                 "start: the service returns to operational automatically then"
             )
-        with self._lock:
-            self._expire_due()
-            if if_version is not None and if_version != self._version(service):
-                raise OutageConflict(
-                    f"{service} was changed by someone else; reload and try again"
-                )
-            # Published state changes only once it is saved: on a failed save
-            # both containers go back to what they were.
-            backup = (
-                copy.deepcopy(self._current),
-                copy.deepcopy(self._incidents),
-                dict(self._revisions),
-                copy.deepcopy(self._scheduled),
-            )
+        # Staged: the change is computed under the reader lock, written to
+        # disk outside it (a stalled disk never blocks status readers), and
+        # only then made visible -- the caller hears of success only once it
+        # is durable, and a failed write changes nothing.
+        with self._admin_lock:
+            with self._lock:
+                self._expire_due()
+                if if_version is not None and if_version != self._version(service):
+                    raise OutageConflict(
+                        f"{service} was changed by someone else; reload and try again"
+                    )
+                gen, dirty = self._gen, self._dirty
+                backup = self._state_copy()
+                try:
+                    self._change(service, status, actor, message, eta, start, now)
+                    staged = self._state_copy()
+                    self._seq += 1
+                    seq, snapshot = self._seq, self._snapshot()
+                finally:
+                    self._restore(backup)
+                    self._gen, self._dirty = gen, dirty
+                self._staging = True
             try:
-                # Any change replaces a pending schedule of the service.
-                self._scheduled.pop(service, None)
-                if start is not None:
-                    return self._schedule(service, status, actor, message, eta, start)
-                return self._apply(service, status, actor, message, eta, now)
+                self._write(snapshot, seq)
             except BaseException:
-                (
-                    self._current,
-                    self._incidents,
-                    self._revisions,
-                    self._scheduled,
-                ) = backup
+                with self._lock:
+                    self._staging = False
                 raise
+            with self._lock:
+                self._staging = False
+                if self._gen == gen:
+                    self._restore(staged)
+                    self._dirty = False
+                else:
+                    # An automatic transition came in between: apply the
+                    # change on top of it; the ticker writes the result.
+                    self._change(service, status, actor, message, eta, start, now)
+                self._gen += 1
+                view = self._service_view(service)
+        if start is not None:
+            logger.info(
+                "Simulated %s of %s scheduled by %s to begin at %s%s",
+                status,
+                service,
+                actor,
+                start,
+                f" and end at {eta}" if eta else "",
+            )
+        else:
+            logger.info(
+                "Simulated status of %s set to %s by %s", service, status, actor
+            )
+        return view
+
+    def _state_copy(self) -> tuple:
+        return (
+            copy.deepcopy(self._current),
+            copy.deepcopy(self._incidents),
+            dict(self._revisions),
+            copy.deepcopy(self._scheduled),
+        )
+
+    def _restore(self, state: tuple) -> None:
+        self._current, self._incidents, self._revisions, self._scheduled = (
+            copy.deepcopy(state[0]),
+            copy.deepcopy(state[1]),
+            dict(state[2]),
+            copy.deepcopy(state[3]),
+        )
+
+    def _change(
+        self,
+        service: str,
+        status: str,
+        actor: str,
+        message: Optional[str],
+        eta: Optional[str],
+        start: Optional[str],
+        now: Any,
+    ) -> None:
+        """An administrator's change, in memory (under the lock)."""
+        # Any change replaces a pending schedule of the service.
+        self._scheduled.pop(service, None)
+        if start is not None:
+            self._schedule(service, status, actor, message, eta, start)
+        else:
+            self._apply(service, status, actor, message, eta, now, persist=False)
+        self._dirty = True
 
     def _schedule(
         self,
@@ -380,15 +449,7 @@ class OutageStore:
             "starts_at": start,
             "by": actor,
         }
-        self._save()
-        logger.info(
-            "Simulated %s of %s scheduled by %s to begin at %s%s",
-            status,
-            service,
-            actor,
-            start,
-            f" and end at {eta}" if eta else "",
-        )
+        self._gen += 1
         return self._service_view(service)
 
     def _apply(
@@ -442,11 +503,16 @@ class OutageStore:
                 "updated_at": now,
                 "incident": incident["id"],
             }
+        self._gen += 1
         if persist:
             self._save()
         else:
             self._dirty = True
-        logger.info("Simulated status of %s set to %s by %s", service, status, actor)
+        if persist or actor == self.AUTO_ACTOR or actor.endswith(" (scheduled)"):
+            # An administrator's change is logged once it is durable.
+            logger.info(
+                "Simulated status of %s set to %s by %s", service, status, actor
+            )
         return self._service_view(service)
 
     def _trim_history(self) -> None:
@@ -540,6 +606,7 @@ class OutageStore:
                 # outage now. Record that the schedule was dropped.
                 self._revisions[service] = self._revisions.get(service, 0) + 1
                 self._dirty = True
+                self._gen += 1
                 logger.warning(
                     "Scheduled simulated %s of %s (%s to %s) passed while the "
                     "server was not running; it was not started",
@@ -572,7 +639,7 @@ class OutageStore:
         made)."""
         with self._lock:
             self._expire_due()
-            if not self._dirty:
+            if not self._dirty or self._staging:
                 return
             # Even when the change reached memory through a reader, it is
             # written here, off the lock and off the event loop.

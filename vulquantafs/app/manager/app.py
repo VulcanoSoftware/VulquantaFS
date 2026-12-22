@@ -1,6 +1,7 @@
 import asyncio
 import logging
-from typing import Callable, List, Optional
+import threading
+from typing import Any, Callable, List, Optional
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -122,7 +123,11 @@ def create_manager_app(
                 428, "if_version is required: send the version from GET /outage"
             )
         try:
-            return outage.set_status(
+            # The change is written to disk before it is reported: in a
+            # daemon thread, so a stalled disk blocks neither the event loop
+            # nor shutdown.
+            return await _off_loop(
+                outage.set_status,
                 service,
                 body.status,
                 actor,
@@ -324,3 +329,29 @@ def create_manager_app(
         return {"task_id": task_id}
 
     return app
+
+
+async def _off_loop(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Run blocking ``fn`` in a daemon thread and await its result."""
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future = loop.create_future()
+
+    def deliver(setter: Callable[[Any], None], value: Any) -> None:
+        if not fut.done():
+            setter(value)
+
+    def work() -> None:
+        try:
+            result = fn(*args, **kwargs)
+        except BaseException as ex:  # noqa: BLE001 - handed to the awaiting task
+            setter: Callable[[Any], None] = fut.set_exception
+            value: Any = ex
+        else:
+            setter, value = fut.set_result, result
+        try:
+            loop.call_soon_threadsafe(deliver, setter, value)
+        except RuntimeError:
+            pass  # the loop is gone (shutdown): nobody waits any more
+
+    threading.Thread(target=work, name="outage-admin", daemon=True).start()
+    return await fut

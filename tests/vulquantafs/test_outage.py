@@ -429,10 +429,10 @@ class TestReviewFixes:
         store = OutageStore(str(tmp_path / "o.json"))
         store.set_status("telegram", "degraded", "a", message="first")
 
-        def boom():
+        def boom(state):
             raise OSError("disk full")
 
-        monkeypatch.setattr(store, "_save", boom)
+        monkeypatch.setattr(store, "_write_file", boom)
         with pytest.raises(OSError):
             store.set_status("telegram", "major_outage", "a", message="second")
         view = [s for s in store.public()["services"] if s["service"] == "telegram"][0]
@@ -690,13 +690,19 @@ def test_the_eta_ends_the_outage_even_when_saving_fails(tmp_path, monkeypatch):
     now = [datetime(2026, 12, 21, 16, 0, tzinfo=timezone.utc).timestamp()]
     store = OutageStore(str(tmp_path / "o.json"), clock=lambda: now[0])
     store.set_status("telegram", "major_outage", "root", eta="2026-12-21T16:05:00Z")
+    real = store._write_file
 
-    def broken_save():
+    def broken(state):
         raise OSError("read-only file system")
 
-    monkeypatch.setattr(store, "_save", broken_save)
+    monkeypatch.setattr(store, "_write_file", broken)
     now[0] += 10 * 60
-    assert store.status_of("telegram") == "operational"
+    store.tick()  # the write fails...
+    assert store.status_of("telegram") == "operational"  # ...the end holds
+    monkeypatch.setattr(store, "_write_file", real)
+    store.tick()  # retried and written
+    with open(tmp_path / "o.json", encoding="utf-8") as f:
+        assert "telegram" not in json.load(f)["current"]
 
 
 class TestScheduledStart:
@@ -846,25 +852,74 @@ class TestPersistenceOffTheLock:
         store = OutageStore(str(tmp_path / "o.json"), clock=lambda: now[0])
         store.set_status("telegram", "major_outage", "root", eta="2026-12-22T10:05:00Z")
         now[0] += 600
-        entered, release = threading.Event(), threading.Event()
+        entered, release, read = threading.Event(), threading.Event(), threading.Event()
+        real = store._write_file
+        results: list = []
+
+        def stalled(state):
+            entered.set()
+            release.wait(10)
+            real(state)
+
+        def reader():
+            results.append(store.status_of("telegram"))
+            results.append(store.public()["active_incidents"])
+            read.set()
+
+        monkeypatch.setattr(store, "_write_file", stalled)
+        ticker = threading.Thread(target=store.tick)
+        readers = threading.Thread(target=reader)
+        try:
+            ticker.start()
+            assert entered.wait(2)
+            readers.start()
+            # The readers must finish while the disk is still stalled.
+            assert read.wait(2), "a reader waited for the stalled write"
+            assert results == ["operational", []]
+        finally:
+            release.set()
+            ticker.join(5)
+            readers.join(5)
+        with open(tmp_path / "o.json", encoding="utf-8") as f:
+            assert "telegram" not in json.load(f)["current"]
+
+    def test_an_administrator_change_does_not_block_readers(
+        self, tmp_path, monkeypatch
+    ):
+        import threading
+
+        store = OutageStore(str(tmp_path / "o.json"))
+        entered, release, read = threading.Event(), threading.Event(), threading.Event()
         real = store._write_file
 
         def stalled(state):
             entered.set()
-            release.wait(5)
+            release.wait(10)
             real(state)
 
         monkeypatch.setattr(store, "_write_file", stalled)
-        ticker = threading.Thread(target=store.tick)
-        ticker.start()
-        assert entered.wait(2)
-        # The disk is stalled inside the ticker's save; readers still answer.
-        assert store.status_of("telegram") == "operational"
-        assert store.public()["active_incidents"] == []
-        release.set()
-        ticker.join(5)
-        with open(tmp_path / "o.json", encoding="utf-8") as f:
-            assert "telegram" not in json.load(f)["current"]
+        admin = threading.Thread(
+            target=lambda: store.set_status("discord", "degraded", "root")
+        )
+        seen: list = []
+
+        def reader():
+            seen.append(store.status_of("discord"))
+            read.set()
+
+        readers = threading.Thread(target=reader)
+        try:
+            admin.start()
+            assert entered.wait(2)
+            readers.start()
+            assert read.wait(2), "a reader waited for the administrator's write"
+            # Not visible before it is durable.
+            assert seen == ["operational"]
+        finally:
+            release.set()
+            admin.join(5)
+            readers.join(5)
+        assert store.status_of("discord") == "degraded"
 
     def test_an_older_snapshot_never_overwrites_a_newer_one(self, tmp_path):
         store = OutageStore(str(tmp_path / "o.json"))
