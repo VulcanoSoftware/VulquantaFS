@@ -657,7 +657,7 @@ async def test_a_slow_deletion_moves_behind_the_others(store, monkeypatch):
     # Second pass: the quick one runs although the slow one is still kept.
     await faults._drain("telegram", check_status=False, attempt_timeout=None)
     assert done == ["quick"]
-    # After REPLAY_MAX_ATTEMPTS timeouts the slow one is given up.
-    for _ in range(faults.REPLAY_MAX_ATTEMPTS):
+    # Slow is not failed: however often it times out, it stays kept.
+    for _ in range(faults.REPLAY_MAX_ATTEMPTS + 2):
         await faults._drain("telegram", check_status=False, attempt_timeout=None)
-    assert faults.deferred_count() == 0
+    assert faults.deferred_count() == 1
