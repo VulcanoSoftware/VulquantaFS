@@ -627,10 +627,12 @@ class OutageStore:
             if (
                 pending["eta"] is not None
                 and pending["eta"] <= now
-                and pending["starts_at"] >= self._started_at
+                and pending["eta"] > self._started_at
             ):
-                # Its whole window passed while this process ran (it waited
-                # for a save): record the drill as it should have run.
+                # Its window ended while this process ran (it waited for a
+                # save, or the first check came late): record the drill as it
+                # should have run. Only a window over before startup is
+                # skipped below.
                 self._apply(
                     service,
                     pending["status"],

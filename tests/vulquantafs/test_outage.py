@@ -1019,3 +1019,24 @@ def test_a_drill_whose_window_passed_during_a_save_is_still_recorded(
     assert drill["started_at"] == "2026-12-22T10:01:00+00:00"
     assert drill["resolved_at"] == "2026-12-22T10:02:00+00:00"
     assert store.status_of("discord") == "operational"
+
+
+def test_a_window_that_ends_after_startup_is_recorded_even_if_seen_late(tmp_path):
+    path = str(tmp_path / "o.json")
+    t = [datetime(2026, 12, 22, 9, 58, tzinfo=timezone.utc).timestamp()]
+    first = OutageStore(path, clock=lambda: t[0])
+    first.set_status(
+        "gitlab",
+        "maintenance",
+        "root",
+        starts_at="2026-12-22T09:59:00Z",
+        eta="2026-12-22T10:01:00Z",
+    )
+    # The server restarts at 10:00; its first check runs only at 10:02.
+    now = [datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc).timestamp()]
+    later = OutageStore(path, clock=lambda: now[0])
+    now[0] += 120
+    assert later.status_of("gitlab") == "operational"
+    [drill] = later.history()
+    assert drill["started_at"] == "2026-12-22T09:59:00+00:00"
+    assert drill["resolved_at"] == "2026-12-22T10:01:00+00:00"

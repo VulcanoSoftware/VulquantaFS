@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import logging
 import secrets
@@ -43,6 +44,7 @@ def cors(app: FastAPI):
 
 
 OUTAGE_TICK_S = 1.0
+OUTAGE_FLUSH_S = 1.0
 
 
 def create_app(
@@ -87,6 +89,28 @@ def create_app(
         stop = ticker.pop("stop", None)
         if stop is not None:
             stop.set()
+        # A last, bounded save of what changed since the last tick (a drill
+        # that just ended), in a daemon thread: a stalled disk costs at most
+        # OUTAGE_FLUSH_S of the shutdown and never blocks the exit.
+        loop = asyncio.get_running_loop()
+        done = asyncio.Event()
+
+        def flush() -> None:
+            try:
+                outage.tick()
+            except Exception as ex:  # noqa: BLE001 - best effort at shutdown
+                logger.warning("Could not save the outage state at shutdown: %s", ex)
+            finally:
+                try:
+                    loop.call_soon_threadsafe(done.set)
+                except RuntimeError:
+                    pass
+
+        threading.Thread(target=flush, name="outage-flush", daemon=True).start()
+        try:
+            await asyncio.wait_for(done.wait(), OUTAGE_FLUSH_S)
+        except TimeoutError:
+            logger.warning("The outage state was not saved before shutdown")
 
     app.router.on_startup.append(start_outage_ticker)
     app.router.on_shutdown.append(stop_outage_ticker)
