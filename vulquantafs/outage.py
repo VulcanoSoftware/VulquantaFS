@@ -196,6 +196,10 @@ class OutageStore:
         # not snapshot: its snapshot would lack that change and could land
         # after it.
         self._staging = False
+        # When this process started: a schedule whose whole window passed
+        # before it was not run at all; one that came due while it ran (but
+        # waited for an administrator's save) is still recorded.
+        self._started_at = _utc(self._clock())
         # New for every process: a form loaded before a restart never
         # matches -- also when crash recovery restored an older file, whose
         # revisions a later change could otherwise issue again.
@@ -620,6 +624,32 @@ class OutageStore:
                     persist=False,
                 )
             self._scheduled.pop(service, None)
+            if (
+                pending["eta"] is not None
+                and pending["eta"] <= now
+                and pending["starts_at"] >= self._started_at
+            ):
+                # Its whole window passed while this process ran (it waited
+                # for a save): record the drill as it should have run.
+                self._apply(
+                    service,
+                    pending["status"],
+                    f"{pending['by']} (scheduled)",
+                    pending["message"],
+                    pending["eta"],
+                    pending["starts_at"],
+                    persist=False,
+                )
+                self._apply(
+                    service,
+                    OPERATIONAL,
+                    self.AUTO_ACTOR,
+                    None,
+                    None,
+                    pending["eta"],
+                    persist=False,
+                )
+                continue
             if pending["eta"] is not None and pending["eta"] <= now:
                 # The whole window passed (the server was not running): no
                 # outage now. Record that the schedule was dropped.

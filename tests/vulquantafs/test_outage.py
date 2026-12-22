@@ -993,3 +993,29 @@ class TestStagedReconcile:
             "github", "major_outage", "root", eta="2026-12-22T10:01:00Z"
         )
         assert view["status"] == "operational"
+
+
+def test_a_drill_whose_window_passed_during_a_save_is_still_recorded(
+    tmp_path, monkeypatch
+):
+    now = [datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc).timestamp()]
+    store = OutageStore(str(tmp_path / "o.json"), clock=lambda: now[0])
+    store.set_status(
+        "discord",
+        "major_outage",
+        "root",
+        starts_at="2026-12-22T10:01:00Z",
+        eta="2026-12-22T10:02:00Z",
+    )
+    real = store._write_file
+
+    def slow(state):
+        now[0] += 300  # the whole drill window passes during this save
+        real(state)
+
+    monkeypatch.setattr(store, "_write_file", slow)
+    store.set_status("telegram", "degraded", "root")
+    [drill] = [i for i in store.history() if i["service"] == "discord"]
+    assert drill["started_at"] == "2026-12-22T10:01:00+00:00"
+    assert drill["resolved_at"] == "2026-12-22T10:02:00+00:00"
+    assert store.status_of("discord") == "operational"
