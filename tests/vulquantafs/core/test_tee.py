@@ -933,3 +933,42 @@ class TestPrimaryGrace:
     async def test_without_a_grace_the_primary_is_waited_for(self):
         result = await asyncio.wait_for(self._run(0.2, None), 2)
         assert result.primary == []
+
+
+class TestPrimaryGraceTwoMirrors:
+    async def test_the_grace_starts_with_the_first_complete_mirror(self):
+        from vulquantafs.core.tee import TeeUpload
+
+        data = b"y" * 500
+        fast, slow = TeeBranch("dc", 4096), TeeBranch("dc2", 4096)
+        message = TeeFileMessage.wrap(
+            FileMessageFromBuffer.new(buffer=data, name="b.bin"), [fast, slow]
+        )
+
+        async def quick(b: TeeBranch) -> Replica:
+            got = await drain(b)
+            return Replica(message_ids=[1], part_sizes=[len(got)])
+
+        async def stuck(b: TeeBranch) -> Replica:
+            await drain(b)
+            await asyncio.sleep(30)
+            return Replica(message_ids=[2], part_sizes=[len(data)])
+
+        tee = TeeUpload(message, {"dc": quick, "dc2": stuck})
+
+        async def primary(msg):
+            await msg.open()
+            try:
+                while await msg.read(4096):
+                    pass
+            finally:
+                await msg.close()
+            await asyncio.sleep(30)
+            return []
+
+        result = await asyncio.wait_for(
+            tee.run("tg", primary, 4096, primary_grace_s=0.05), 2
+        )
+        assert isinstance(result.primary, TechnicalError)
+        assert isinstance(result.mirrors["dc"], Replica)
+        assert isinstance(result.mirrors["dc2"], TechnicalError)

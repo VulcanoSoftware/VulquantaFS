@@ -328,24 +328,26 @@ class TeeUpload:
         mirrors = list(self._tasks.values())
         if not mirrors or primary_task.done():
             return
-        # Wait until every mirror is done, unless the primary finishes first
-        # (then nothing needs bounding).
+
+        def complete(t: "asyncio.Task[Replica]") -> bool:
+            if not t.done() or t.cancelled() or t.exception() is not None:
+                return False
+            r = t.result()
+            return r.size == total and len(r.message_ids) == len(r.part_sizes)
+
+        # The grace starts as soon as *one* mirror holds the complete copy
+        # (a second, slow mirror does not delay it), or never: the primary
+        # finishing, or every mirror ending without a complete copy, leaves
+        # the usual wait.
         pending: set = set(mirrors)
-        while pending and not primary_task.done():
+        while not primary_task.done() and not any(complete(t) for t in mirrors):
+            if not pending:
+                return
             _, pending = await asyncio.wait(
                 pending | {primary_task}, return_when=asyncio.FIRST_COMPLETED
             )
             pending.discard(primary_task)
         if primary_task.done():
-            return
-        complete = any(
-            not t.cancelled()
-            and t.exception() is None
-            and t.result().size == total
-            and len(t.result().message_ids) == len(t.result().part_sizes)
-            for t in mirrors
-        )
-        if not complete:
             return
         done, _ = await asyncio.wait({primary_task}, timeout=grace_s)
         if done:
@@ -356,8 +358,13 @@ class TeeUpload:
             self.message.file_name(),
             grace_s,
         )
-        primary_task.cancel()
-        await asyncio.gather(primary_task, return_exceptions=True)
+        # Completing on the mirror: the primary and every mirror still
+        # running are stopped (the replication queue copies the version into
+        # them later), so nothing holds the caller any longer.
+        late = [primary_task, *(t for t in mirrors if not t.done())]
+        for task in late:
+            task.cancel()
+        await asyncio.gather(*late, return_exceptions=True)
 
     async def collect(self) -> Dict[str, Replica | Exception]:
         """Wait for every mirror; a failed one is returned as its error."""

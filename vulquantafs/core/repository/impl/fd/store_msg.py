@@ -206,7 +206,7 @@ class StoreFDRepository(IFDRepository):
         # acting store writes the descriptor and owns it in its place; the
         # backfill returns both to the primary once it is back.
         group = self._mirror_group
-        candidates = group.acting_candidates() if group is not None else []
+        candidates = group.descriptor_candidates() if group is not None else []
         if not (group and candidates and group.primary_dead()):
             try:
                 return await self._save_into(self._message_api, fd, fr, self.key)

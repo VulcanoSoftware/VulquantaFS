@@ -192,6 +192,12 @@ class MirrorGroup:
         """
         return [ch for ch in self._stores if not self.store_dead(ch.key)]
 
+    def descriptor_candidates(self) -> List[MirrorStore]:
+        """The stores a descriptor write falls back to: every mirror. A
+        failed *content* upload says nothing about whether a store takes a
+        small text message, so the content cooldown does not apply here."""
+        return list(self._stores)
+
     # -- content parts -----------------------------------------------------
 
     def missing_stores(self, version: "TGFSFileVersion") -> List[str]:
@@ -253,6 +259,7 @@ class MirrorGroup:
                         ch, source, message_ids, sizes, cache, name
                     )
                 self._fd_mirror_dead_until.pop(ch.key, None)
+                self.mark_store_alive(ch.key)
             except Exception as ex:
                 self._handle_write_error(ch.key, "content parts", ex)
         return res
@@ -355,6 +362,7 @@ class MirrorGroup:
         from vulquantafs.core.local_cache import FileMessageFromCache
 
         sent = await target.store.upload(FileMessageFromCache.new(local, name))
+        self.mark_store_alive(target.key)
         return Replica(
             message_ids=[m.message_id for m in sent],
             part_sizes=[m.size for m in sent],

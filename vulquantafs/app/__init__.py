@@ -70,7 +70,9 @@ def create_app(
         while True:
             await asyncio.sleep(OUTAGE_TICK_S)
             try:
-                await asyncio.to_thread(outage.tick)
+                # On the loop itself, like every status read the simulation
+                # makes: no worker thread to outlive the shutdown deadline.
+                outage.tick()
             except Exception as ex:  # noqa: BLE001 - tried again next second
                 logger.warning("Outage schedule check failed: %s", ex)
 

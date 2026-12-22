@@ -22,6 +22,7 @@ from vulquantafs.core.tee import TeeUpload
 from vulquantafs.errors import TechnicalError, is_store_outage
 from vulquantafs.reqres import (
     FileContent,
+    FileMessageFromStream,
     Replica,
     SentFileMessage,
     UploadableFileMessage,
@@ -331,6 +332,14 @@ class StoreFileContentRepository(IFileContentRepository):
                 if group is not None:
                     group.mark_store_dead(ch.key)
                 last = ex
+                if isinstance(file_msg, FileMessageFromStream):
+                    # A one-shot stream (an SFTP write) cannot be rewound:
+                    # the next store would get only the unread rest.
+                    logger.warning(
+                        f"Acting store {ch.key} refused the upload of "
+                        f"{file_msg.file_name()}: {ex}"
+                    )
+                    break
                 logger.warning(
                     f"Acting store {ch.key} also refused the upload of "
                     f"{file_msg.file_name()}: {ex}"

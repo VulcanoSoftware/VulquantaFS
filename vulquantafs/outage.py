@@ -110,6 +110,7 @@ def _valid_scheduled(entry: Any) -> bool:
         isinstance(entry, dict)
         and entry.get("status") in STATUSES
         and entry.get("status") != OPERATIONAL
+        and all(k in entry for k in ("message", "eta", "starts_at", "by"))
         and isinstance(entry.get("by"), str)
         and (entry.get("message") is None or isinstance(entry.get("message"), str))
         and isinstance(entry.get("starts_at"), str)
@@ -485,6 +486,26 @@ class OutageStore:
         for service, pending in list(self._scheduled.items()):
             if pending["starts_at"] > now:
                 continue
+            # In time order: an incident whose ETA came before this start
+            # ended then, so the scheduled one is a new incident, not an
+            # update of the old one (after a restart both may be due).
+            cur = self._current.get(service)
+            if (
+                cur is not None
+                and cur.get("eta")
+                and cur["eta"] <= pending["starts_at"]
+            ):
+                try:
+                    self._apply(
+                        service, OPERATIONAL, self.AUTO_ACTOR, None, None, cur["eta"]
+                    )
+                except Exception as ex:  # noqa: BLE001 - the end itself holds
+                    logger.warning(
+                        "Simulated outage of %s ended at its estimated "
+                        "resolution, but the state could not be saved (%s)",
+                        service,
+                        ex,
+                    )
             self._scheduled.pop(service, None)
             actor = f"{pending['by']} (scheduled)"
             if pending["eta"] is not None and pending["eta"] <= now:

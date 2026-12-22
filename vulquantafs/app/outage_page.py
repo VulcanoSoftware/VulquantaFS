@@ -234,18 +234,23 @@ function card(s){
   // The status: a row of buttons backed by one hidden field (its value is
   // what is sent and what the draft logic compares).
   const stat=el("input");stat.type="hidden";stat.value=base.status;
-  const seg=el("div",undefined,"seg");
-  const sync=()=>seg.querySelectorAll("button").forEach(b=>b.classList.toggle("on",b.dataset.v===stat.value));
+  const seg=el("div",undefined,"seg");seg.setAttribute("role","group");
+  seg.setAttribute("aria-label","Status for "+s.service);
+  const sync=()=>seg.querySelectorAll("button").forEach(b=>{const on=b.dataset.v===stat.value;
+    b.classList.toggle("on",on);b.setAttribute("aria-pressed",on?"true":"false")});
   STATUSES.forEach(v=>{const b=el("button",LABEL[v]);b.type="button";b.dataset.v=v;
     b.onclick=()=>{stat.value=v;sync()};seg.appendChild(b)});
   stat.addEventListener("change",sync);sync();
   const msg=el("textarea");msg.rows=2;msg.maxLength=500;msg.value=base.message||"";
-  const startIn=el("input");startIn.type="datetime-local";
-  startIn.value=editsSchedule?localInput(sch.starts_at):"";const startShown=startIn.value;
-  const eta=el("input");eta.type="datetime-local";
+  // A time field remembers the exact instant it shows (data-iso) next to
+  // its minute-precision text (data-shown): sent unchanged, the field sends
+  // that instant, also when restored as a draft after a redraw.
+  const timeField=stored=>{const i=el("input");i.type="datetime-local";
+    i.value=stored?localInput(stored):"";i.dataset.iso=stored||"";i.dataset.shown=i.value;return i};
+  const startIn=timeField(editsSchedule?sch.starts_at:null);
   // Start from the stored values: changing only the message must not drop
   // them (clearing a field does).
-  eta.value=base.eta?localInput(base.eta):"";const etaShown=eta.value;
+  const eta=timeField(base.eta);
   stat.id="status-"+s.service;msg.id="message-"+s.service;eta.id="eta-"+s.service;startIn.id="start-"+s.service;
   // What the card showed when drawn: only fields changed since are drafts.
   [stat,msg,startIn,eta].forEach(e=>{e.dataset.initial=e.value;e.dataset.version=s.version||""});
@@ -263,7 +268,8 @@ function card(s){
   const restore=el("button",editsSchedule?"Cancel scheduled outage":"Restore operational","ghost");
   const relabel=()=>{apply.textContent=startIn.value?"Schedule":"Apply"};
   startIn.addEventListener("input",relabel);startIn.addEventListener("change",relabel);
-  const iso=(input,shown,stored)=>!input.value?null:(stored&&input.value===shown?stored:new Date(input.value).toISOString());
+  const iso=input=>!input.value?null:
+    (input.dataset.iso&&input.value===input.dataset.shown?input.dataset.iso:new Date(input.value).toISOString());
   const send=async(status)=>{if(busy)return;
   // A draft carried over from before someone else's change: send it only
   // after the administrator has looked at the new state (second click).
@@ -276,8 +282,8 @@ function card(s){
     const off=status==="operational";
     await api("/api/outage/"+s.service,{method:"PUT",body:JSON.stringify({status,if_version:s.version||"",
       message:off?null:(msg.value||null),
-      eta:off?null:iso(eta,etaShown,base.eta),
-      starts_at:off?null:iso(startIn,startShown,editsSchedule?sch.starts_at:null)})});
+      eta:off?null:iso(eta),
+      starts_at:off?null:iso(startIn)})});
     // After a logout the old session's action touches the page no more.
     if(gen!==sessionGen)return;
     // Accepted: these values are no drafts, also for a later redraw (an ETA
@@ -318,11 +324,16 @@ async function refresh(keepDrafts,sentNow){
       // sent; any other field if it differs from what its card first showed.
       const changed=sent&&e.id in sent?e.value!==sent[e.id]:e.value!==e.dataset.initial;
       if(changed)drafts[e.id]={value:e.value,version:e.dataset.version,
+        iso:e.dataset.iso,shown:e.dataset.shown,
         stale:e.closest(".card").dataset.stale==="1"}});
   const box=$("services");box.replaceChildren(...st.services.map(card));tick();
   scheduleEtaRefresh(st.services);
   Object.entries(drafts).forEach(([id,d])=>{const e=document.getElementById(id);if(!e)return;
-    e.value=d.value;e.dispatchEvent(new Event("change"));
+    e.value=d.value;
+    // A restored time keeps the instant it stood for when it was typed or
+    // drawn, not one re-read from its text against the new card.
+    if(d.iso!==undefined){e.dataset.iso=d.iso;e.dataset.shown=d.shown}
+    e.dispatchEvent(new Event("change"));
     // The draft was typed against another version: say so on the card.
     // A warning not yet acknowledged survives the redraw as well.
     if(e.dataset.version!==d.version||d.stale){const c=e.closest(".card");c.dataset.stale="1";

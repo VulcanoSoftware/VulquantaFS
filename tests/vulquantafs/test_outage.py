@@ -784,3 +784,54 @@ class TestScheduledStart:
             "telegram", "degraded", "root", starts_at="2026-12-22T09:00:00Z"
         )
         assert store.status_of("telegram") == "degraded"
+
+
+class TestScheduleOrder:
+    def test_an_eta_before_a_scheduled_start_ends_the_old_incident(self, tmp_path):
+        path = str(tmp_path / "o.json")
+        t0 = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc).timestamp()
+        store = OutageStore(path, clock=lambda: t0)
+        store.set_status("telegram", "degraded", "root", eta="2026-12-22T10:10:00Z")
+        # A schedule for later (set while the first one is active).
+        store.set_status("telegram", "degraded", "root", eta="2026-12-22T10:10:00Z")
+        store._scheduled["telegram"] = {
+            "status": "major_outage",
+            "message": None,
+            "eta": None,
+            "starts_at": "2026-12-22T10:20:00+00:00",
+            "by": "root",
+        }
+        store._save()
+        # The server comes back after both moments.
+        later = OutageStore(
+            path,
+            clock=lambda: datetime(
+                2026, 12, 22, 10, 30, tzinfo=timezone.utc
+            ).timestamp(),
+        )
+        assert later.status_of("telegram") == "major_outage"
+        history = later.history()
+        assert len(history) == 2
+        assert history[1]["resolved_at"] == "2026-12-22T10:10:00+00:00"
+        assert history[0]["started_by"] == "root (scheduled)"
+
+    def test_a_schedule_without_its_keys_is_quarantined(self, tmp_path):
+        path = tmp_path / "o.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "current": {},
+                    "incidents": [],
+                    "scheduled": {
+                        "telegram": {
+                            "status": "major_outage",
+                            "by": "root",
+                            "starts_at": "2030-01-01T00:00:00+00:00",
+                        }
+                    },
+                }
+            )
+        )
+        store = OutageStore(str(path))
+        assert store.public()["services"][0]["scheduled"] is None
+        assert (tmp_path / "o.json.corrupt").exists()
