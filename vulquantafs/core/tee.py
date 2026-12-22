@@ -227,9 +227,18 @@ class TeeUpload:
         return list(self._tasks)
 
     async def run(
-        self, primary_key: str, upload_primary: PrimaryUpload | None, capacity: int
+        self,
+        primary_key: str,
+        upload_primary: PrimaryUpload | None,
+        capacity: int,
+        primary_grace_s: float | None = None,
     ) -> TeeResult:
-        """Feed all stores independently from a single, forward-only source."""
+        """Feed all stores independently from a single, forward-only source.
+
+        ``primary_grace_s``: once the whole source is read and a mirror holds
+        a complete copy, the primary gets this much longer; a primary still
+        busy then is cancelled, so the caller can complete on the mirror.
+        ``None`` waits for the primary however long it takes."""
         primary_branch = TeeBranch(primary_key, capacity)
         size = self.message.get_size()
         source_finished = False
@@ -291,6 +300,8 @@ class TeeUpload:
             # If every store stopped, don't leave the producer blocked
             # waiting for the client to send more data.
             total = await producer if producer in done or source_finished else None
+            if primary_grace_s is not None and total is not None:
+                await self._bound_primary(primary_task, total, primary_grace_s)
             await consumers
             if primary_task.cancelled():
                 outcome: BaseException | None = TechnicalError(
@@ -310,6 +321,43 @@ class TeeUpload:
             consumers.cancel()
             await asyncio.gather(producer, consumers, return_exceptions=True)
             await self.abort()
+
+    async def _bound_primary(
+        self, primary_task: "asyncio.Task[Any]", total: int, grace_s: float
+    ) -> None:
+        mirrors = list(self._tasks.values())
+        if not mirrors or primary_task.done():
+            return
+        # Wait until every mirror is done, unless the primary finishes first
+        # (then nothing needs bounding).
+        pending: set = set(mirrors)
+        while pending and not primary_task.done():
+            _, pending = await asyncio.wait(
+                pending | {primary_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            pending.discard(primary_task)
+        if primary_task.done():
+            return
+        complete = any(
+            not t.cancelled()
+            and t.exception() is None
+            and t.result().size == total
+            and len(t.result().message_ids) == len(t.result().part_sizes)
+            for t in mirrors
+        )
+        if not complete:
+            return
+        done, _ = await asyncio.wait({primary_task}, timeout=grace_s)
+        if done:
+            return
+        logger.warning(
+            "Primary store did not finish %s within %.0fs after a mirror held "
+            "the complete copy; completing on the mirror",
+            self.message.file_name(),
+            grace_s,
+        )
+        primary_task.cancel()
+        await asyncio.gather(primary_task, return_exceptions=True)
 
     async def collect(self) -> Dict[str, Replica | Exception]:
         """Wait for every mirror; a failed one is returned as its error."""

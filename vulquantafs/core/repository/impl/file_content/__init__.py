@@ -35,6 +35,12 @@ logger = logging.getLogger(__name__)
 # and the store uploaders small, so CLOSE does not inherit a full batch of
 # re-uploads after the last WRITE has already been acknowledged.
 LIVE_TEE_BUFFER_BYTES = 1024 * 1024
+# A tee'd upload whose mirror copy is complete waits this long for a slow
+# primary (a Telegram flood wait, a silent connection) before it completes
+# on the mirror instead: SFTP clients give up on an unanswered CLOSE after
+# about 20 s (FileZilla's default), and the replication queue brings the
+# version to the primary later.
+TEE_PRIMARY_GRACE_S = 10.0
 
 # How many parts of one file are fetched at a time. Each part may itself
 # be split across bots, so this multiplies with the per-message
@@ -214,7 +220,7 @@ class StoreFileContentRepository(IFileContentRepository):
     ) -> List[SentFileMessage]:
         async def primary(msg: UploadableFileMessage) -> List[SentFileMessage]:
             try:
-                return await self._store.upload(msg)
+                sent = await self._store.upload(msg)
             except Exception as ex:
                 group.mark_primary_dead()
                 logger.warning(
@@ -224,11 +230,18 @@ class StoreFileContentRepository(IFileContentRepository):
                     ex,
                 )
                 raise
+            # A write into the primary just succeeded: drop the breaker.
+            group.mark_primary_alive()
+            return sent
 
+        # Skip a dead primary only while a mirror may still take the write:
+        # with every mirror down too, the primary is the one chance left.
+        skip_primary = group.primary_dead() and bool(group.acting_candidates())
         result = await tee.run(
             self._store.key,
-            None if group.primary_dead() else primary,
+            None if skip_primary else primary,
             capacity,
+            primary_grace_s=None if group.strict else TEE_PRIMARY_GRACE_S,
         )
         total = result.size
         mirrors = {
@@ -305,13 +318,18 @@ class StoreFileContentRepository(IFileContentRepository):
         from, the primary included, once those can be written again.
         """
         last: Optional[Exception] = None
+        group = self._mirror_group
         for ch in candidates:
             try:
                 res = await ch.store.upload(file_msg)
                 for sent in res:
                     sent.store = ch.key
+                if group is not None:
+                    group.mark_store_alive(ch.key)
                 return res
             except Exception as ex:
+                if group is not None:
+                    group.mark_store_dead(ch.key)
                 last = ex
                 logger.warning(
                     f"Acting store {ch.key} also refused the upload of "

@@ -861,6 +861,43 @@ class TestWriteFailover:
         stream = await client.file_api.retrieve(fr, 0, -1, "a.txt")
         assert b"".join([chunk async for chunk in stream]) == b"data"
 
+    async def test_with_every_mirror_down_too_the_write_tries_the_primary(self):
+        """The breaker skips a dead primary only while an acting store may
+        take the write. A mirror whose upload just failed is no candidate:
+        with none left, the write goes to the primary after all (which may
+        well be back) instead of failing for certain."""
+        client, tg, dc, _ = await make_client()
+        root = tree(client)
+        tg.fail = set(PRIMARY_DOWN)
+        with pytest.raises(TechnicalError):
+            await client.file_api.upload(
+                root, FileMessageFromBuffer.new(buffer=b"one", name="a.txt")
+            )
+        group = client.mirror_group
+        assert group is not None and group.primary_dead()
+
+        # The primary recovers, the mirror goes down: the acting store
+        # refuses the next write and is marked down itself.
+        tg.fail = set()
+        dc.fail = {"upload"}
+        with pytest.raises(Exception):
+            await client.file_api.upload(
+                root, FileMessageFromBuffer.new(buffer=b"two", name="a.txt")
+            )
+        assert group.store_dead(dc.key)
+        assert group.acting_candidates() == []
+
+        # Now the write goes to the primary and succeeds there.
+        await client.file_api.upload(
+            root, FileMessageFromBuffer.new(buffer=b"three", name="a.txt")
+        )
+        fr = root.find_file("a.txt")
+        assert fr is not None
+        version = (await client.file_api.desc(fr)).get_latest_version()
+        assert version.store in (None, "", tg.key)
+        stream = await client.file_api.retrieve(fr, 0, -1, "a.txt")
+        assert b"".join([chunk async for chunk in stream]) == b"three"
+
     async def test_an_existing_file_fails_over_too(self):
         client, tg, dc, _ = await make_client()
         root = tree(client)

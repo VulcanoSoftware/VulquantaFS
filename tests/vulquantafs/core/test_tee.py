@@ -885,3 +885,51 @@ class TestHealThroughput:
 
     def client_of_stack_only(self) -> object:
         return type("C", (), {"name": "fs", "metadata_api": None})()
+
+
+class TestPrimaryGrace:
+    """A slow primary (a Telegram flood wait) must not hold the CLOSE of an
+    upload whose mirror copy is complete past an SFTP client's patience."""
+
+    async def _run(self, primary_delay: float, grace: float | None):
+        from vulquantafs.core.tee import TeeUpload
+
+        data = b"x" * 1000
+        branch = TeeBranch("dc", capacity=4096)
+        message = TeeFileMessage.wrap(
+            FileMessageFromBuffer.new(buffer=data, name="a.bin"), [branch]
+        )
+
+        async def mirror(b: TeeBranch) -> Replica:
+            got = await drain(b)
+            return Replica(message_ids=[7], part_sizes=[len(got)])
+
+        tee = TeeUpload(message, {"dc": mirror})
+        started = asyncio.Event()
+
+        async def primary(msg):
+            started.set()
+            await msg.open()
+            try:
+                while await msg.read(4096):
+                    pass
+            finally:
+                await msg.close()
+            await asyncio.sleep(primary_delay)
+            return []
+
+        return await tee.run("tg", primary, 4096, primary_grace_s=grace)
+
+    async def test_a_slow_primary_is_cut_after_the_grace(self):
+        result = await asyncio.wait_for(self._run(5.0, 0.05), 2)
+        assert isinstance(result.primary, TechnicalError)
+        assert isinstance(result.mirrors["dc"], Replica)
+        assert result.mirrors["dc"].size == result.size == 1000
+
+    async def test_a_primary_within_the_grace_is_waited_for(self):
+        result = await asyncio.wait_for(self._run(0.01, 1.0), 2)
+        assert result.primary == []
+
+    async def test_without_a_grace_the_primary_is_waited_for(self):
+        result = await asyncio.wait_for(self._run(0.2, None), 2)
+        assert result.primary == []

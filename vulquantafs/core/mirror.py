@@ -124,6 +124,9 @@ class MirrorGroup:
         self._primary_dead_until = 0.0
         self._bound_mirror_descriptors = tee and not strict
         self._fd_mirror_dead_until: Dict[str, float] = {}
+        # Mirrors whose last content upload failed, until when: a write
+        # skips a dead primary only while some acting store may take it.
+        self._content_dead_until: Dict[str, float] = {}
 
     @property
     def primary(self) -> IStore:
@@ -165,15 +168,29 @@ class MirrorGroup:
 
     # -- write failover (acting store) -----------------------------------
 
+    def mark_store_dead(self, key: str) -> None:
+        """A content upload into mirror ``key`` just failed."""
+        self._content_dead_until[key] = time.monotonic() + PRIMARY_DEAD_SECONDS
+
+    def mark_store_alive(self, key: str) -> None:
+        """A content upload into mirror ``key`` just succeeded."""
+        self._content_dead_until.pop(key, None)
+
+    def store_dead(self, key: str) -> bool:
+        return time.monotonic() < self._content_dead_until.get(key, 0.0)
+
     def acting_candidates(self) -> List[MirrorStore]:
         """The stores a write falls back to while the primary is dead.
 
-        Mirrors in configuration order; the caller tries them one by one
-        and raises when none of them accepts the write either. A file
-        system without mirrors has no acting store: its writes fail as
-        they always did.
+        Mirrors in configuration order, without those whose last content
+        upload failed within the breaker window: the caller tries them one
+        by one and raises when none of them accepts the write either. When
+        every mirror is down too (none left), the write goes to the primary
+        after all -- skipping it then would fail the write for certain,
+        while the primary may well take it. A file system without mirrors
+        has no acting store: its writes fail as they always did.
         """
-        return list(self._stores)
+        return [ch for ch in self._stores if not self.store_dead(ch.key)]
 
     # -- content parts -----------------------------------------------------
 
@@ -293,8 +310,12 @@ class MirrorGroup:
                     msg = FileMessageFromStream.new(stream=stream, size=size, name=name)
                     msg.failover = branch.has_alternative
                     sent = await ch.store.upload(msg)
+                except Exception:
+                    self.mark_store_dead(ch.key)
+                    raise
                 finally:
                     await stream.aclose()
+                self.mark_store_alive(ch.key)
                 return Replica(
                     message_ids=[m.message_id for m in sent],
                     part_sizes=[m.size for m in sent],
