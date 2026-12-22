@@ -160,6 +160,11 @@ def _fsync_dir(directory: str) -> None:
             pass
 
 
+# How often an administrator's change is staged again when an automatic
+# transition lands while it is written.
+STAGE_ATTEMPTS = 5
+
+
 class OutageStore:
     def __init__(
         self,
@@ -348,40 +353,54 @@ class OutageStore:
         # only then made visible -- the caller hears of success only once it
         # is durable, and a failed write changes nothing.
         with self._admin_lock:
-            with self._lock:
-                self._expire_due()
-                if if_version is not None and if_version != self._version(service):
-                    raise OutageConflict(
-                        f"{service} was changed by someone else; reload and try again"
-                    )
-                gen, dirty = self._gen, self._dirty
-                backup = self._state_copy()
+            for _ in range(STAGE_ATTEMPTS):
+                with self._lock:
+                    self._expire_due()
+                    current = self._version(service)
+                    if if_version is not None and if_version != current:
+                        raise OutageConflict(
+                            f"{service} was changed by someone else; reload and "
+                            "try again"
+                        )
+                    # Later attempts hold to the version the first one saw:
+                    # an automatic transition of this service in between is
+                    # a change the administrator has not seen.
+                    if_version = current
+                    now = _utc(self._clock())
+                    gen, dirty = self._gen, self._dirty
+                    backup = self._state_copy()
+                    try:
+                        self._change(service, status, actor, message, eta, start, now)
+                        staged = self._state_copy()
+                        self._seq += 1
+                        seq, snapshot = self._seq, self._snapshot()
+                    finally:
+                        self._restore(backup)
+                        self._gen, self._dirty = gen, dirty
+                    self._staging = True
                 try:
-                    self._change(service, status, actor, message, eta, start, now)
-                    staged = self._state_copy()
-                    self._seq += 1
-                    seq, snapshot = self._seq, self._snapshot()
-                finally:
-                    self._restore(backup)
-                    self._gen, self._dirty = gen, dirty
-                self._staging = True
-            try:
-                self._write(snapshot, seq)
-            except BaseException:
+                    self._write(snapshot, seq)
+                except BaseException:
+                    with self._lock:
+                        self._staging = False
+                    raise
                 with self._lock:
                     self._staging = False
-                raise
-            with self._lock:
-                self._staging = False
-                if self._gen == gen:
-                    self._restore(staged)
-                    self._dirty = False
-                else:
-                    # An automatic transition came in between: apply the
-                    # change on top of it; the ticker writes the result.
-                    self._change(service, status, actor, message, eta, start, now)
-                self._gen += 1
-                view = self._service_view(service)
+                    if self._gen == gen:
+                        # Exactly the state that was written: publish it.
+                        self._restore(staged)
+                        self._dirty = False
+                        self._gen += 1
+                        view = self._service_view(service)
+                        break
+                # An automatic transition came in between (the written file
+                # is replaced by the next attempt or the ticker): stage again
+                # on top of it, with a fresh timestamp.
+            else:
+                raise OutageConflict(
+                    f"{service} kept changing while the change was saved; "
+                    "reload and try again"
+                )
         if start is not None:
             logger.info(
                 "Simulated %s of %s scheduled by %s to begin at %s%s",
