@@ -10,6 +10,12 @@ type Service = {
   message?: string | null;
   eta?: string | null;
   updated_at?: string | null;
+  scheduled?: {
+    status: string;
+    message?: string | null;
+    starts_at: string;
+    eta?: string | null;
+  } | null;
 };
 
 const COLORS: Record<string, "success" | "warning" | "error" | "info" | "default"> = {
@@ -91,7 +97,16 @@ export default function OutagePage() {
             <Typography sx={{ width: 100, textTransform: "capitalize" }}>{s.service}</Typography>
             <Chip label={s.status.replace("_", " ")} color={COLORS[s.status] ?? "default"} />
             <Typography variant="body2" color="text.secondary">
-              {[s.message, s.eta ? `back to operational at ${new Date(s.eta).toLocaleString()}` : null].filter(Boolean).join(" · ")}
+              {[
+                s.message,
+                s.eta ? `back to operational at ${new Date(s.eta).toLocaleString()}` : null,
+                s.scheduled
+                  ? `scheduled: ${s.scheduled.status.replace("_", " ")} from ${new Date(s.scheduled.starts_at).toLocaleString()}` +
+                    (s.scheduled.eta ? ` until ${new Date(s.scheduled.eta).toLocaleString()}` : "")
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </Typography>
           </Box>
         ))}

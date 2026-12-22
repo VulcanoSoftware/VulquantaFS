@@ -6,7 +6,7 @@ description: An administrator page to announce simulated service outages for Tel
 
 # Outage status page
 
-`/outage` on your server is a page where administrators set a status for each of the four services: `operational`, `degraded`, `partial_outage`, `major_outage` or `maintenance`, optionally with a message and an estimated resolution (ETA). When the ETA is reached, the service goes back to `operational` by itself (the history records it as resolved automatically), so a simulated outage can end at a set time; an ETA must lie in the future. The page shows times in your browser's local time zone, with the local time now next to the ETA field, and redraws when an ETA is reached. Changes are kept with their history (who, when, what) in `outage_state.json` in the data directory.
+`/outage` on your server is a page where administrators set a status for each of the four services: `operational`, `degraded`, `partial_outage`, `major_outage` or `maintenance`, optionally with a message and an estimated resolution (ETA). When the ETA is reached, the service goes back to `operational` by itself (the history records it as resolved automatically), so a simulated outage can end at a set time; an ETA must lie in the future. A start time schedules the outage instead of starting it at once: the server itself starts it then and ends it at its ETA, checked every second, so it works with the page closed and survives a restart (a window that passed entirely while the server was stopped is not started). The ETA must follow the start. Any later change of the service replaces a pending schedule, and restoring operational cancels it. The page shows times in your browser's local time zone, with the local time now next to the start and end fields, and redraws when a start or an ETA is reached. Changes are kept with their history (who, when, what) in `outage_state.json` in the data directory.
 
 **The statuses have real effect on this server.** While a service is not operational, every call VulquantaFS makes to it behaves as in a real outage, so you can watch how transfers, retries, mirrors and failover react without waiting for one:
 
@@ -38,7 +38,7 @@ vulquantafs:
 - The page loads for anyone (it contains no data); everything administrative is checked on the server. The login on the page uses `POST /login`, and the admin endpoints accept the resulting Bearer token only, not Basic credentials, so a browser cannot be tricked into sending them automatically.
 - Changing a status needs the header `X-Requested-With: VulquantaFS` (CSRF protection) and the `version` the change was decided on. An `Origin` header is optional; when present it must match the server's host and port (or `X-Forwarded-Host` behind a reverse proxy).
 - The page is served with a strict Content-Security-Policy (script nonce, no outside resources).
-- The public `GET /api/outage` shows only the status, message, ETA and times.
+- The public `GET /api/outage` shows only the status, message, ETA and times, and a pending schedule (status, message, start, ETA) without who set it.
 
 ## API
 

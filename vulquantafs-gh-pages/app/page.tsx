@@ -13,10 +13,11 @@ type CardProps = {
 };
 
 // One large navigation card; all three on the page share it, so they line
-// up with the same size and spacing.
+// up with the same size and spacing, and a row that is not full stays
+// centered.
 function Card({ href, title, action, accent, border, text, icon }: CardProps) {
   return (
-    <Link href={href} className="group block h-full">
+    <Link href={href} className="group block w-full sm:w-[21rem]">
       <div
         className={`h-full bg-slate-800 rounded-xl p-8 shadow-lg hover:shadow-xl transition-all duration-300 border border-slate-700 ${border}`}
       >
@@ -72,7 +73,7 @@ export default function Home() {
           </p>
         </header>
 
-        <div className="grid gap-8 sm:grid-cols-2 lg:grid-cols-3 max-w-6xl mx-auto mb-16 justify-center">
+        <div className="flex flex-wrap justify-center gap-8 max-w-6xl mx-auto mb-16">
           <Card
             href="/config-generator"
             title="Config Generator"
