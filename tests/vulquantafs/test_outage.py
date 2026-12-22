@@ -935,61 +935,48 @@ class TestStagedReconcile:
         now = [datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc).timestamp()]
         return OutageStore(str(tmp_path / "o.json"), clock=lambda: now[0]), now
 
-    def test_a_transition_of_another_service_restages_and_saves(
-        self, tmp_path, monkeypatch
-    ):
+    def test_transitions_wait_while_a_change_is_written(self, tmp_path, monkeypatch):
         store, now = self._store(tmp_path)
         store.set_status("discord", "degraded", "root", eta="2026-12-22T10:05:00Z")
         real = store._write_file
-        calls: list = []
+        seen: list = []
 
         def write(state):
-            calls.append(state)
-            if len(calls) == 1:
-                # While the first write runs, discord's ETA passes.
-                now[0] += 600
-                assert store.status_of("discord") == "operational"
+            # While the change is written, discord's ETA passes: the
+            # transition waits, so what is written is what gets published.
+            now[0] += 600
+            seen.append(store.status_of("discord"))
             real(state)
 
         monkeypatch.setattr(store, "_write_file", write)
         store.set_status("telegram", "major_outage", "root")
-        assert len(calls) == 2
+        assert seen == ["degraded"]
         assert store.status_of("telegram") == "major_outage"
+        assert store.status_of("discord") == "operational"  # applied right after
+        monkeypatch.setattr(store, "_write_file", real)
+        store.tick()
         with open(tmp_path / "o.json", encoding="utf-8") as f:
             saved = json.load(f)
         assert saved["current"]["telegram"]["status"] == "major_outage"
         assert "discord" not in saved["current"]
-        started = [i for i in saved["incidents"] if i["service"] == "telegram"][0]
-        assert started["started_at"] == "2026-12-22T10:10:00+00:00"
 
-    def test_a_transition_of_the_same_service_is_a_conflict(
+    def test_a_failed_write_leaves_file_and_state_untouched(
         self, tmp_path, monkeypatch
     ):
-        from vulquantafs.outage import OutageConflict
-
-        store, now = self._store(tmp_path)
-        store.set_status("discord", "degraded", "root", eta="2026-12-22T10:05:00Z")
-        real = store._write_file
-
-        def write(state):
-            now[0] += 600
-            store.status_of("discord")  # its ETA passes meanwhile
-            real(state)
-
-        monkeypatch.setattr(store, "_write_file", write)
-        with pytest.raises(OutageConflict):
-            store.set_status("discord", "maintenance", "root")
-        # The rejected change is not left on disk (checked before any tick).
-        monkeypatch.setattr(store, "_write_file", real)
+        store, _ = self._store(tmp_path)
+        store.set_status("discord", "degraded", "root")
         with open(tmp_path / "o.json", encoding="utf-8") as f:
-            saved = json.load(f)
-        assert "discord" not in saved["current"]
-        assert all(
-            u["status"] != "maintenance"
-            for i in saved["incidents"]
-            for u in i["updates"]
-        )
-        assert store.status_of("discord") == "operational"
+            before = f.read()
+
+        def broken(state):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(store, "_write_file", broken)
+        with pytest.raises(OSError):
+            store.set_status("discord", "maintenance", "root")
+        with open(tmp_path / "o.json", encoding="utf-8") as f:
+            assert f.read() == before
+        assert store.status_of("discord") == "degraded"
 
     def test_an_eta_that_passes_during_the_write_takes_effect(
         self, tmp_path, monkeypatch

@@ -160,11 +160,6 @@ def _fsync_dir(directory: str) -> None:
             pass
 
 
-# How often an administrator's change is staged again when an automatic
-# transition lands while it is written.
-STAGE_ATTEMPTS = 5
-
-
 class OutageStore:
     def __init__(
         self,
@@ -352,22 +347,19 @@ class OutageStore:
         # disk outside it (a stalled disk never blocks status readers), and
         # only then made visible -- the caller hears of success only once it
         # is durable, and a failed write changes nothing.
-        written = False  # a staged state reached the disk but was not published
+        # Staged: the change is computed under the reader lock, written to
+        # disk outside it (a stalled disk never blocks status readers), and
+        # only then made visible -- the caller hears of success only once it
+        # is durable. Meanwhile automatic transitions wait (see
+        # _expire_due), so the state written is exactly the state published,
+        # and a failed write leaves the old file and the old state in place.
         with self._admin_lock:
-            for _ in range(STAGE_ATTEMPTS):
-                with self._lock:
-                    self._expire_due()
-                    current = self._version(service)
-                    stale = if_version is not None and if_version != current
-                if stale:
-                    if written:
-                        self._persist_live()
+            with self._lock:
+                self._expire_due()
+                if if_version is not None and if_version != self._version(service):
                     raise OutageConflict(
-                        f"{service} was changed by someone else; reload and "
-                        "try again"
+                        f"{service} was changed by someone else; reload and try again"
                     )
-                # Checked against this attempt's own time: a start that
-                # passed meanwhile begins now, an end must still follow.
                 now = _utc(self._clock())
                 start_now = start if start is not None and start > now else None
                 if (
@@ -375,63 +367,37 @@ class OutageStore:
                     and eta is not None
                     and eta <= (start_now or now)
                 ):
-                    if written:
-                        self._persist_live()
                     raise OutageError(
                         "the estimated resolution must be in the future, after "
                         "the start: the service returns to operational "
                         "automatically then"
                     )
-                with self._lock:
-                    # Later attempts hold to the version the first one saw:
-                    # an automatic transition of this service in between is
-                    # a change the administrator has not seen.
-                    if_version = current
-                    gen, dirty = self._gen, self._dirty
-                    backup = self._state_copy()
-                    try:
-                        self._change(
-                            service, status, actor, message, eta, start_now, now
-                        )
-                        staged = self._state_copy()
-                        self._seq += 1
-                        seq, snapshot = self._seq, self._snapshot()
-                    finally:
-                        self._restore(backup)
-                        self._gen, self._dirty = gen, dirty
-                    self._staging = True
+                gen, dirty = self._gen, self._dirty
+                backup = self._state_copy()
                 try:
-                    self._write(snapshot, seq)
-                except BaseException:
-                    with self._lock:
-                        self._staging = False
-                    if written:
-                        self._persist_live()
-                    raise
-                written = True
+                    self._change(service, status, actor, message, eta, start_now, now)
+                    staged = self._state_copy()
+                    self._seq += 1
+                    seq, snapshot = self._seq, self._snapshot()
+                finally:
+                    self._restore(backup)
+                    self._gen, self._dirty = gen, dirty
+                self._staging = True
+            try:
+                self._write(snapshot, seq)
+            except BaseException:
                 with self._lock:
                     self._staging = False
-                    if self._gen == gen:
-                        # Exactly the state that was written: publish it,
-                        # then let anything due meanwhile (its own ETA
-                        # passing during the write) take effect.
-                        self._restore(staged)
-                        self._dirty = False
-                        self._gen += 1
-                        written = False
-                        self._expire_due()
-                        view = self._service_view(service)
-                        break
-                # An automatic transition came in between (the written file
-                # is replaced by the next attempt or the ticker): stage again
-                # on top of it, with a fresh timestamp.
-            else:
-                if written:
-                    self._persist_live()
-                raise OutageConflict(
-                    f"{service} kept changing while the change was saved; "
-                    "reload and try again"
-                )
+                raise
+            with self._lock:
+                self._staging = False
+                self._restore(staged)
+                self._dirty = False
+                self._gen += 1
+                # Anything that came due during the write (its own end
+                # included) takes effect now; the ticker saves it.
+                self._expire_due()
+                view = self._service_view(service)
         if start is not None:
             logger.info(
                 "Simulated %s of %s scheduled by %s to begin at %s%s",
@@ -446,23 +412,6 @@ class OutageStore:
                 "Simulated status of %s set to %s by %s", service, status, actor
             )
         return view
-
-    def _persist_live(self) -> None:
-        """Write the published state over a staged one that was abandoned,
-        so a rejected change never takes effect after a restart (the disk
-        wait outside the reader lock; on failure the ticker retries)."""
-        with self._lock:
-            self._seq += 1
-            seq, state = self._seq, self._snapshot()
-        try:
-            self._write(state, seq)
-            with self._lock:
-                if self._seq == seq:
-                    self._dirty = False
-        except Exception as ex:  # noqa: BLE001 - retried by the ticker
-            with self._lock:
-                self._dirty = True
-            logger.warning("Could not save the outage state (%s)", ex)
 
     def _state_copy(self) -> tuple:
         return (
@@ -643,7 +592,10 @@ class OutageStore:
         """Start every scheduled outage that is due, and set every service
         whose estimated resolution has passed back to operational (under the
         lock, in memory: the ticker persists it). Cheap when nothing is due."""
-        if not self._current and not self._scheduled:
+        if self._staging or (not self._current and not self._scheduled):
+            # While an administrator's change is being written, transitions
+            # wait (at most that write): the state written stays the state
+            # published. The next read or tick applies them.
             return
         now = _utc(self._clock())
         for service, pending in list(self._scheduled.items()):
