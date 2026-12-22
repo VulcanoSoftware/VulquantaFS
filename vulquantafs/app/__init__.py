@@ -83,10 +83,11 @@ def create_app(
             target=outage_ticker, args=(stop,), name="outage-ticker", daemon=True
         )
         thread.start()
-        ticker["stop"] = stop
+        ticker["stop"], ticker["thread"] = stop, thread
 
     async def stop_outage_ticker() -> None:
         stop = ticker.pop("stop", None)
+        thread = ticker.pop("thread", None)
         if stop is not None:
             stop.set()
         # A last, bounded save of what changed since the last tick (a drill
@@ -97,6 +98,10 @@ def create_app(
 
         def flush() -> None:
             try:
+                # A write the ticker already started is part of what must
+                # reach the disk: wait for it, then save what is left.
+                if thread is not None:
+                    thread.join(OUTAGE_FLUSH_S)
                 outage.tick()
             except Exception as ex:  # noqa: BLE001 - best effort at shutdown
                 logger.warning("Could not save the outage state at shutdown: %s", ex)
