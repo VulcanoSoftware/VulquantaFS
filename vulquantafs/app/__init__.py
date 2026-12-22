@@ -102,6 +102,12 @@ def create_app(
                 # reach the disk: wait for it, then save what is left.
                 if thread is not None:
                     thread.join(OUTAGE_FLUSH_S)
+                    if thread.is_alive():
+                        logger.warning(
+                            "The outage state being saved when the server "
+                            "stopped may not have reached the disk"
+                        )
+                        return
                 outage.tick()
             except Exception as ex:  # noqa: BLE001 - best effort at shutdown
                 logger.warning("Could not save the outage state at shutdown: %s", ex)

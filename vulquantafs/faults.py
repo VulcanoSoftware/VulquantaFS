@@ -252,11 +252,30 @@ async def _drain_queue(
         try:
             follow_ups = await asyncio.wait_for(delete(), timeout=max(limit, 0.1))
         except TimeoutError:
+            attempts = _failures.get(id(delete), 0) + 1
+            if queue and queue[0] is entry:
+                queue.pop(0)
+            if attempts >= REPLAY_MAX_ATTEMPTS:
+                _failures.pop(id(delete), None)
+                logger.warning(
+                    "Deferred %s on %s did not finish in time %d times; given "
+                    "up like a real failed delete",
+                    what,
+                    service,
+                    attempts,
+                )
+                continue
+            # Kept, but behind the others: one slow deletion must not hold up
+            # the rest of the queue.
+            _failures[id(delete)] = attempts
+            queue.append(entry)
             logger.warning(
                 "Deferred %s on %s did not finish in time; it is kept and tried "
-                "again",
+                "again after the others (attempt %d of %d)",
                 what,
                 service,
+                attempts,
+                REPLAY_MAX_ATTEMPTS,
             )
             return
         except Exception as ex:  # noqa: BLE001 - as a real failed delete

@@ -637,3 +637,27 @@ async def test_a_deletion_refused_again_keeps_its_place_in_line(store, monkeypat
     assert order == ["first"]
     await faults.run_deferred(1.0)
     assert order == ["first", "first again", "second"]
+
+
+async def test_a_slow_deletion_moves_behind_the_others(store, monkeypatch):
+    monkeypatch.setattr(faults, "REPLAY_ATTEMPT_TIMEOUT_S", 0.05)
+    _set(store, "telegram", "major_outage")
+    done: list = []
+
+    async def stall():
+        await asyncio.Event().wait()
+
+    async def quick():
+        done.append("quick")
+
+    await _refuse("telegram", stall)
+    await _refuse("telegram", quick)
+    # First pass: the stalled one times out and goes to the back.
+    await faults._drain("telegram", check_status=False, attempt_timeout=None)
+    # Second pass: the quick one runs although the slow one is still kept.
+    await faults._drain("telegram", check_status=False, attempt_timeout=None)
+    assert done == ["quick"]
+    # After REPLAY_MAX_ATTEMPTS timeouts the slow one is given up.
+    for _ in range(faults.REPLAY_MAX_ATTEMPTS):
+        await faults._drain("telegram", check_status=False, attempt_timeout=None)
+    assert faults.deferred_count() == 0
