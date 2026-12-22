@@ -208,6 +208,13 @@ function etaRefresh(gen,attempt){
   refresh(true).catch(()=>{if(gen===sessionGen)
     etaTimer=setTimeout(()=>etaRefresh(gen,attempt+1),5000*(attempt+1))});
 }
+function ident(e){
+  // What a field stands for: its text, and for a time field shown unchanged
+  // also the exact instant behind it (two instants in the same minute, or
+  // a draft carried over from another card, are different values).
+  if(e.type!=="datetime-local")return e.value;
+  return e.value+"|"+(e.value&&e.value===e.dataset.shown?e.dataset.iso||"":"");
+}
 function localInput(iso){
   // ISO (UTC) -> the value a datetime-local input expects, in local time.
   const d=new Date(iso);if(isNaN(d))return "";
@@ -253,7 +260,7 @@ function card(s){
   const eta=timeField(base.eta);
   stat.id="status-"+s.service;msg.id="message-"+s.service;eta.id="eta-"+s.service;startIn.id="start-"+s.service;
   // What the card showed when drawn: only fields changed since are drafts.
-  [stat,msg,startIn,eta].forEach(e=>{e.dataset.initial=e.value;e.dataset.version=s.version||""});
+  [stat,msg,startIn,eta].forEach(e=>{e.dataset.initial=ident(e);e.dataset.version=s.version||""});
   const lab=(text,ctl)=>{const l=el("label",text);l.htmlFor=ctl.id;return l};
   form.appendChild(el("div","Status","lbl"));form.appendChild(seg);form.appendChild(stat);
   form.appendChild(lab("Incident message (optional)",msg));form.appendChild(msg);
@@ -278,7 +285,7 @@ function card(s){
   const gen=sessionGen;busy=true;setButtons(false);$("err").textContent="";
   // What this card sends: after success these values are no longer drafts,
   // but edits typed while the request ran (other values) still are.
-  const sent={[stat.id]:stat.value,[msg.id]:msg.value,[eta.id]:eta.value,[startIn.id]:startIn.value};try{
+  const sent={[stat.id]:ident(stat),[msg.id]:ident(msg),[eta.id]:ident(eta),[startIn.id]:ident(startIn)};try{
     const off=status==="operational";
     await api("/api/outage/"+s.service,{method:"PUT",body:JSON.stringify({status,if_version:s.version||"",
       message:off?null:(msg.value||null),
@@ -322,7 +329,7 @@ async function refresh(keepDrafts,sentNow){
     .forEach(e=>{
       // A field this action sent is a draft only if it changed since it was
       // sent; any other field if it differs from what its card first showed.
-      const changed=sent&&e.id in sent?e.value!==sent[e.id]:e.value!==e.dataset.initial;
+      const changed=sent&&e.id in sent?ident(e)!==sent[e.id]:ident(e)!==e.dataset.initial;
       if(changed)drafts[e.id]={value:e.value,version:e.dataset.version,
         iso:e.dataset.iso,shown:e.dataset.shown,
         stale:e.closest(".card").dataset.stale==="1"}});

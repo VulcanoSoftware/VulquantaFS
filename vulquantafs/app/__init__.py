@@ -1,7 +1,7 @@
-import asyncio
 import base64
 import logging
 import secrets
+import threading
 import uuid
 from contextvars import ContextVar
 from http import HTTPStatus
@@ -63,27 +63,30 @@ def create_app(
     faults.install(outage.status_of if impact is True else None)
 
     # Scheduled starts and ETAs take effect on time, server-side: no page
-    # needs to be open and no backend call needs to happen first.
+    # needs to be open and no backend call needs to happen first. A daemon
+    # thread does it, so a stalled disk during a save never blocks the event
+    # loop, and shutdown never waits for it (it ends with the process).
     ticker: dict = {}
 
-    async def outage_ticker() -> None:
-        while True:
-            await asyncio.sleep(OUTAGE_TICK_S)
+    def outage_ticker(stop: threading.Event) -> None:
+        while not stop.wait(OUTAGE_TICK_S):
             try:
-                # On the loop itself, like every status read the simulation
-                # makes: no worker thread to outlive the shutdown deadline.
                 outage.tick()
             except Exception as ex:  # noqa: BLE001 - tried again next second
                 logger.warning("Outage schedule check failed: %s", ex)
 
     async def start_outage_ticker() -> None:
-        ticker["task"] = asyncio.get_running_loop().create_task(outage_ticker())
+        stop = threading.Event()
+        thread = threading.Thread(
+            target=outage_ticker, args=(stop,), name="outage-ticker", daemon=True
+        )
+        thread.start()
+        ticker["stop"] = stop
 
     async def stop_outage_ticker() -> None:
-        task = ticker.pop("task", None)
-        if task is not None:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        stop = ticker.pop("stop", None)
+        if stop is not None:
+            stop.set()
 
     app.router.on_startup.append(start_outage_ticker)
     app.router.on_shutdown.append(stop_outage_ticker)

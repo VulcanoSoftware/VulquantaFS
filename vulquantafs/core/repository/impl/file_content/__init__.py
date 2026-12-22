@@ -32,6 +32,19 @@ from vulquantafs.utils.prefetching_chain import prefetching_chain
 
 logger = logging.getLogger(__name__)
 
+
+def _one_shot(msg: object) -> bool:
+    """Whether ``msg`` reads a stream that cannot be rewound, also through
+    wrappers such as the encrypting one (which keep their own position)."""
+    seen = 0
+    while msg is not None and seen < 8:
+        if isinstance(msg, FileMessageFromStream):
+            return True
+        msg = getattr(msg, "inner", None)
+        seen += 1
+    return False
+
+
 # Live streams report EOF only at CLOSE. Keep the bytes between the client
 # and the store uploaders small, so CLOSE does not inherit a full batch of
 # re-uploads after the last WRITE has already been acknowledged.
@@ -182,6 +195,9 @@ class StoreFileContentRepository(IFileContentRepository):
 
         try:
             res = await self._store.upload(file_msg)
+            if self._mirror_group is not None:
+                # A write into the primary just succeeded: drop the breaker.
+                self._mirror_group.mark_primary_alive()
         except BaseException:
             if writer is not None:
                 await writer.abort()
@@ -332,7 +348,7 @@ class StoreFileContentRepository(IFileContentRepository):
                 if group is not None:
                     group.mark_store_dead(ch.key)
                 last = ex
-                if isinstance(file_msg, FileMessageFromStream):
+                if _one_shot(file_msg):
                     # A one-shot stream (an SFTP write) cannot be rewound:
                     # the next store would get only the unread rest.
                     logger.warning(

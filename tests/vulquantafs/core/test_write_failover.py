@@ -879,7 +879,8 @@ class TestWriteFailover:
         # The primary recovers, the mirror goes down: the acting store
         # refuses the next write and is marked down itself.
         tg.fail = set()
-        dc.fail = {"upload"}
+        # The mirror is down completely, text operations included.
+        dc.fail = set(PRIMARY_DOWN)
         with pytest.raises(Exception):
             await client.file_api.upload(
                 root, FileMessageFromBuffer.new(buffer=b"two", name="a.txt")
@@ -1052,3 +1053,16 @@ class TestWriteFailover:
                 assert message.name.endswith("a.bin")
                 assert "replica" not in message.name
                 assert not message.name.startswith("part-")
+
+
+def test_an_encrypted_stream_counts_as_one_shot():
+    from vulquantafs.core.repository.impl.file_content import _one_shot
+    from vulquantafs.reqres import FileMessageFromStream
+
+    async def gen():
+        yield b"x"
+
+    stream = FileMessageFromStream.new(stream=gen(), size=-1, name="a")
+    wrapper = SimpleNamespace(inner=stream)
+    assert _one_shot(stream) and _one_shot(wrapper)
+    assert not _one_shot(FileMessageFromBuffer.new(buffer=b"x", name="b"))
