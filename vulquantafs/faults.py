@@ -250,8 +250,8 @@ async def _drain_queue(
         limit = REPLAY_ATTEMPT_TIMEOUT_S if attempt_timeout is None else attempt_timeout
         follow_ups: Any = None
         try:
-            follow_ups = await asyncio.wait_for(delete(), timeout=max(limit, 0.1))
-        except TimeoutError:
+            follow_ups = await _within(delete, max(limit, 0.1))
+        except _ReplayDeadline:
             # Slow is not failed (a real delete has no deadline): kept and
             # tried again, but behind the others, so one slow deletion never
             # holds up the rest of the queue.
@@ -305,6 +305,23 @@ async def _drain_queue(
             # an interruption and one failure does not drop the others.
             queue[0:0] = follow_ups
     _deferred.pop(service, None)
+
+
+class _ReplayDeadline(Exception):
+    """The replay's own time limit ran out (not a timeout the provider
+    raised, which counts as an ordinary failure)."""
+
+
+async def _within(delete: Callable[[], Awaitable[Any]], limit: float) -> Any:
+    """Run ``delete`` within ``limit`` seconds; only the expiry of that
+    limit becomes ``_ReplayDeadline``."""
+    try:
+        async with asyncio.timeout(limit) as window:
+            return await delete()
+    except TimeoutError:
+        if window.expired():
+            raise _ReplayDeadline from None
+        raise
 
 
 async def run_deferred(timeout_s: float) -> None:

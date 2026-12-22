@@ -661,3 +661,22 @@ async def test_a_slow_deletion_moves_behind_the_others(store, monkeypatch):
     for _ in range(faults.REPLAY_MAX_ATTEMPTS + 2):
         await faults._drain("telegram", check_status=False, attempt_timeout=None)
     assert faults.deferred_count() == 1
+
+
+async def test_a_provider_timeout_counts_as_a_failure(store, monkeypatch):
+    # A TimeoutError the provider raises itself (aiohttp's connection
+    # timeout is one) is a failed delete, not a slow one: it uses up the
+    # attempts instead of being retried for ever.
+    monkeypatch.setattr(faults, "REPLAY_ATTEMPT_TIMEOUT_S", 5.0)
+    _set(store, "telegram", "major_outage")
+    calls: list = []
+
+    async def times_out():
+        calls.append(1)
+        raise TimeoutError("connection timeout")
+
+    await _refuse("telegram", times_out)
+    for _ in range(faults.REPLAY_MAX_ATTEMPTS + 2):
+        await faults._drain("telegram", check_status=False, attempt_timeout=None)
+    assert len(calls) == faults.REPLAY_MAX_ATTEMPTS
+    assert faults.deferred_count() == 0
