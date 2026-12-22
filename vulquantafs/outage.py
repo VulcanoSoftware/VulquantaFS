@@ -179,6 +179,14 @@ class OutageStore:
         # Outages set to begin later, per service: applied by the server at
         # their start, whether or not anyone has the page open.
         self._scheduled: Dict[str, Dict[str, Any]] = {}
+        # Automatic transitions (a due start or ETA) change the state in
+        # memory only; the ticker persists them outside the lock, so a
+        # stalled disk never blocks a reader of the status. Every change
+        # bumps _seq; a snapshot older than the last one written is dropped.
+        self._dirty = False
+        self._seq = 0
+        self._saved_seq = 0
+        self._save_lock = threading.Lock()
         # New for every process: a form loaded before a restart never
         # matches -- also when crash recovery restored an older file, whose
         # revisions a later change could otherwise issue again.
@@ -235,7 +243,33 @@ class OutageStore:
         self._revisions = revisions
         self._scheduled = scheduled
 
+    def _snapshot(self) -> Dict[str, Any]:
+        return json.loads(
+            json.dumps(
+                {
+                    "current": self._current,
+                    "incidents": self._incidents,
+                    "revisions": self._revisions,
+                    "scheduled": self._scheduled,
+                }
+            )
+        )
+
     def _save(self) -> None:
+        """Persist the state as it is now (under the lock: an administrator's
+        change is durable before it is reported)."""
+        self._seq += 1
+        self._write(self._snapshot(), self._seq)
+        self._dirty = False
+
+    def _write(self, state: Dict[str, Any], seq: int) -> None:
+        with self._save_lock:
+            if seq <= self._saved_seq:
+                return  # a newer state was written meanwhile
+            self._write_file(state)
+            self._saved_seq = seq
+
+    def _write_file(self, state: Dict[str, Any]) -> None:
         if not self._path:
             return
         directory = os.path.dirname(self._path) or "."
@@ -246,15 +280,7 @@ class OutageStore:
         fd, tmp = tempfile.mkstemp(dir=directory, prefix=".outage-", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(
-                    {
-                        "current": self._current,
-                        "incidents": self._incidents,
-                        "revisions": self._revisions,
-                        "scheduled": self._scheduled,
-                    },
-                    f,
-                )
+                json.dump(state, f)
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp, self._path)
@@ -373,6 +399,7 @@ class OutageStore:
         message: Optional[str],
         eta: Optional[str],
         now: Any,
+        persist: bool = True,
     ) -> Dict[str, Any]:
         self._revisions[service] = self._revisions.get(service, 0) + 1
         previous = self._current.get(service)
@@ -415,7 +442,10 @@ class OutageStore:
                 "updated_at": now,
                 "incident": incident["id"],
             }
-        self._save()
+        if persist:
+            self._save()
+        else:
+            self._dirty = True
         logger.info("Simulated status of %s set to %s by %s", service, status, actor)
         return self._service_view(service)
 
@@ -479,7 +509,7 @@ class OutageStore:
     def _expire_due(self) -> None:
         """Start every scheduled outage that is due, and set every service
         whose estimated resolution has passed back to operational (under the
-        lock). Cheap when nothing is due."""
+        lock, in memory: the ticker persists it). Cheap when nothing is due."""
         if not self._current and not self._scheduled:
             return
         now = _utc(self._clock())
@@ -495,23 +525,21 @@ class OutageStore:
                 and cur.get("eta")
                 and cur["eta"] <= pending["starts_at"]
             ):
-                try:
-                    self._apply(
-                        service, OPERATIONAL, self.AUTO_ACTOR, None, None, cur["eta"]
-                    )
-                except Exception as ex:  # noqa: BLE001 - the end itself holds
-                    logger.warning(
-                        "Simulated outage of %s ended at its estimated "
-                        "resolution, but the state could not be saved (%s)",
-                        service,
-                        ex,
-                    )
+                self._apply(
+                    service,
+                    OPERATIONAL,
+                    self.AUTO_ACTOR,
+                    None,
+                    None,
+                    cur["eta"],
+                    persist=False,
+                )
             self._scheduled.pop(service, None)
-            actor = f"{pending['by']} (scheduled)"
             if pending["eta"] is not None and pending["eta"] <= now:
                 # The whole window passed (the server was not running): no
                 # outage now. Record that the schedule was dropped.
                 self._revisions[service] = self._revisions.get(service, 0) + 1
+                self._dirty = True
                 logger.warning(
                     "Scheduled simulated %s of %s (%s to %s) passed while the "
                     "server was not running; it was not started",
@@ -520,43 +548,23 @@ class OutageStore:
                     pending["starts_at"],
                     pending["eta"],
                 )
-                try:
-                    self._save()
-                except Exception as ex:  # noqa: BLE001 - saved with the next change
-                    logger.warning("Could not save the outage state (%s)", ex)
                 continue
-            try:
-                self._apply(
-                    service,
-                    pending["status"],
-                    actor,
-                    pending["message"],
-                    pending["eta"],
-                    now,
-                )
-            except Exception as ex:  # noqa: BLE001 - the start itself holds
-                logger.warning(
-                    "Scheduled simulated outage of %s began, but the state "
-                    "could not be saved (%s)",
-                    service,
-                    ex,
-                )
+            self._apply(
+                service,
+                pending["status"],
+                f"{pending['by']} (scheduled)",
+                pending["message"],
+                pending["eta"],
+                now,
+                persist=False,
+            )
         for service, cur in list(self._current.items()):
             eta = cur.get("eta")
             if not eta or eta > now:
                 continue
-            try:
-                self._apply(service, OPERATIONAL, self.AUTO_ACTOR, None, None, now)
-            except Exception as ex:  # noqa: BLE001 - the end itself still holds
-                # The ETA caps the outage even when the state cannot be saved:
-                # the end stays in effect here and is saved with the next
-                # change (after a restart the passed ETA ends it again).
-                logger.warning(
-                    "Simulated outage of %s ended at its estimated resolution, "
-                    "but the state could not be saved (%s)",
-                    service,
-                    ex,
-                )
+            self._apply(
+                service, OPERATIONAL, self.AUTO_ACTOR, None, None, now, persist=False
+            )
 
     def tick(self) -> None:
         """Start and end what is due now (the server calls this every second,
@@ -564,6 +572,23 @@ class OutageStore:
         made)."""
         with self._lock:
             self._expire_due()
+            if not self._dirty:
+                return
+            # Even when the change reached memory through a reader, it is
+            # written here, off the lock and off the event loop.
+            self._seq += 1
+            seq, state = self._seq, self._snapshot()
+            self._dirty = False
+        try:
+            self._write(state, seq)
+        except Exception as ex:  # noqa: BLE001 - tried again next second
+            with self._lock:
+                self._dirty = True
+            logger.warning(
+                "Could not save the outage state (%s); the change holds and "
+                "is saved as soon as possible",
+                ex,
+            )
 
     def status_of(self, service: str) -> str:
         """The simulated status of one service (cheap; read on every call).

@@ -634,8 +634,9 @@ class TestAutomaticResolution:
         incident = store.history()[0]
         assert incident["resolved_by"] == OutageStore.AUTO_ACTOR
         assert store.public()["active_incidents"] == []
-        # Saved (read from the file itself, so no second store can resolve it
-        # on its own): a restart does not bring it back.
+        # Saved by the ticker (read from the file itself, so no second store
+        # can resolve it on its own): a restart does not bring it back.
+        store.tick()
         with open(tmp_path / "o.json", encoding="utf-8") as f:
             saved = json.load(f)
         assert "telegram" not in saved["current"]
@@ -835,3 +836,40 @@ class TestScheduleOrder:
         store = OutageStore(str(path))
         assert store.public()["services"][0]["scheduled"] is None
         assert (tmp_path / "o.json.corrupt").exists()
+
+
+class TestPersistenceOffTheLock:
+    def test_a_reader_never_waits_for_the_disk(self, tmp_path, monkeypatch):
+        import threading
+
+        now = [datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc).timestamp()]
+        store = OutageStore(str(tmp_path / "o.json"), clock=lambda: now[0])
+        store.set_status("telegram", "major_outage", "root", eta="2026-12-22T10:05:00Z")
+        now[0] += 600
+        entered, release = threading.Event(), threading.Event()
+        real = store._write_file
+
+        def stalled(state):
+            entered.set()
+            release.wait(5)
+            real(state)
+
+        monkeypatch.setattr(store, "_write_file", stalled)
+        ticker = threading.Thread(target=store.tick)
+        ticker.start()
+        assert entered.wait(2)
+        # The disk is stalled inside the ticker's save; readers still answer.
+        assert store.status_of("telegram") == "operational"
+        assert store.public()["active_incidents"] == []
+        release.set()
+        ticker.join(5)
+        with open(tmp_path / "o.json", encoding="utf-8") as f:
+            assert "telegram" not in json.load(f)["current"]
+
+    def test_an_older_snapshot_never_overwrites_a_newer_one(self, tmp_path):
+        store = OutageStore(str(tmp_path / "o.json"))
+        old = store._snapshot()
+        store.set_status("discord", "degraded", "root")
+        store._write(old, 1)  # stale: seq 1 <= the saved seq
+        with open(tmp_path / "o.json", encoding="utf-8") as f:
+            assert json.load(f)["current"]["discord"]["status"] == "degraded"
