@@ -979,4 +979,30 @@ class TestStagedReconcile:
         monkeypatch.setattr(store, "_write_file", write)
         with pytest.raises(OutageConflict):
             store.set_status("discord", "maintenance", "root")
+        # The rejected change is not left on disk (checked before any tick).
+        monkeypatch.setattr(store, "_write_file", real)
+        with open(tmp_path / "o.json", encoding="utf-8") as f:
+            saved = json.load(f)
+        assert "discord" not in saved["current"]
+        assert all(
+            u["status"] != "maintenance"
+            for i in saved["incidents"]
+            for u in i["updates"]
+        )
         assert store.status_of("discord") == "operational"
+
+    def test_an_eta_that_passes_during_the_write_takes_effect(
+        self, tmp_path, monkeypatch
+    ):
+        store, now = self._store(tmp_path)
+        real = store._write_file
+
+        def write(state):
+            now[0] += 120  # the requested end passes while it is written
+            real(state)
+
+        monkeypatch.setattr(store, "_write_file", write)
+        view = store.set_status(
+            "github", "major_outage", "root", eta="2026-12-22T10:01:00Z"
+        )
+        assert view["status"] == "operational"
