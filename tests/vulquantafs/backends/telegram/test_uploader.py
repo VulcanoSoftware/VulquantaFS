@@ -1141,3 +1141,30 @@ class TestStreamedFailureLeavesNoCycle:
             # Let cancelled workers finish unwinding inside the measurement.
             await asyncio.sleep(0.3)
         assert cycles == []
+
+    async def test_a_failed_read_of_the_source(self, mocker):
+        """The source itself fails: the reader task's error is raised
+        through the upload, and no local may keep the finished reader."""
+        from tests.fakes.cycles import cyclic_frames
+
+        client = mocker.AsyncMock(spec=ITDLibClient)
+        client.save_big_file_part = mocker.AsyncMock(
+            return_value=SaveFilePartResp(success=True)
+        )
+
+        async def source():
+            for _ in range(4):
+                yield b"y" * 65536
+            raise OSError("client connection lost")
+
+        with cyclic_frames("backends/telegram/uploader.py") as cycles:
+            uploader = FileUploader(
+                client=client,
+                file_msg=FileMessageFromStream.new(stream=source(), size=-1, name="g"),
+            )
+            try:
+                await uploader.upload()
+            except Exception:
+                pass
+            await asyncio.sleep(0.1)
+        assert cycles == []

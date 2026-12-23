@@ -80,6 +80,14 @@ def _to_message_resp(message: discord.Message) -> MessageResp:
     return MessageResp(message_id=message.id, text=message.content or "", document=doc)
 
 
+# What a simulated outage raises for a REST or CDN request: the same class a
+# real refused connection is (aiohttp's ClientConnectorError derives from it).
+# It is a ClientConnectionError for the handlers that catch those, and an
+# OSError, so ``is_transient`` retries it within the configured budget like
+# a real outage -- a bare ClientConnectionError is neither and skipped it.
+SIMULATED_OUTAGE_ERROR = aiohttp.ClientOSError
+
+
 def is_transient(ex: Exception) -> bool:
     """Whether a retry of the failed request is likely to succeed.
 
@@ -126,7 +134,7 @@ class DiscordBotAPI:
     # -- plumbing ----------------------------------------------------------
 
     async def _session(self) -> aiohttp.ClientSession:
-        await faults.gate("discord", "CDN request", aiohttp.ClientConnectionError)
+        await faults.gate("discord", "CDN request", SIMULATED_OUTAGE_ERROR)
         if self._http is None or self._http.closed:
             self._http = aiohttp.ClientSession(
                 **netproxy.aiohttp_session_kwargs("discord")
@@ -402,9 +410,7 @@ class DiscordBotAPI:
                         DOWNLOAD_CHUNK_SIZE
                     ):
                         # An outage set mid-download interrupts it.
-                        await faults.gate(
-                            "discord", "download", aiohttp.ClientConnectionError
-                        )
+                        await faults.gate("discord", "download", SIMULATED_OUTAGE_ERROR)
                         yield chunk
                     return
                 # The CDN sent the whole attachment: skip to the range.
@@ -420,9 +426,7 @@ class DiscordBotAPI:
                     take = min(len(chunk), size - delivered)
                     if take <= 0:
                         break
-                    await faults.gate(
-                        "discord", "download", aiohttp.ClientConnectionError
-                    )
+                    await faults.gate("discord", "download", SIMULATED_OUTAGE_ERROR)
                     yield chunk[:take]
                     delivered += take
                     if delivered >= size:
@@ -531,7 +535,7 @@ def _gate_requests(bot: discord.Client) -> None:
         path = str(getattr(route, "path", ""))
         if not _DELETING.get():
             await faults.gate(
-                "discord", f"{method} {path}".strip(), aiohttp.ClientConnectionError
+                "discord", f"{method} {path}".strip(), SIMULATED_OUTAGE_ERROR
             )
         return await send(route, **kwargs)
 

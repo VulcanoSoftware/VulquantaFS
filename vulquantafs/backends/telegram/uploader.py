@@ -486,6 +486,13 @@ class FileUploader:
             workers.clear()
             worker_failure.clear()
             reader = None
+            # ``done`` (and the pending set beside it) hold the finished
+            # reader and the watcher, whose error -- a failed read of the
+            # source -- is the one raised through this frame.
+            done = _ = set()
+            # ``child`` is left at the last task of the loop above (always
+            # bound: the watcher is in the list).
+            del failure_watcher, child
 
         last = tail if tail is not None else held
         if last is not None:

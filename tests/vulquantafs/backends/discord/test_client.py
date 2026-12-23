@@ -433,3 +433,60 @@ class TestLogin:
         with pytest.raises(discord.LoginFailure):
             await login_as_bot("token")
         failing.close.assert_awaited_once()
+
+
+class TestSimulatedOutageError:
+    """A simulated outage of a REST or CDN request must be retried like a
+    real one: a refused connection is an OSError there (aiohttp's
+    ClientConnectorError), and a bare ClientConnectionError skipped the
+    configured retry budget."""
+
+    def test_it_is_transient_like_a_refused_connection(self):
+        import aiohttp
+
+        from vulquantafs import faults
+        from vulquantafs.backends.discord.client import (
+            SIMULATED_OUTAGE_ERROR,
+            is_transient,
+        )
+
+        error = faults._error("discord", "POST /x", SIMULATED_OUTAGE_ERROR)
+        assert isinstance(error, Exception)
+        assert is_transient(error)
+        # Still what the handlers of connection failures catch.
+        assert isinstance(error, aiohttp.ClientConnectionError)
+        assert "simulated" in str(error)
+
+    def test_a_kept_deletion_is_still_not_retried(self):
+        from vulquantafs import faults
+        from vulquantafs.backends.discord.client import (
+            SIMULATED_OUTAGE_ERROR,
+            is_transient,
+        )
+
+        error = faults._error("discord", "DELETE /x", SIMULATED_OUTAGE_ERROR)
+        assert isinstance(error, Exception)
+        error.deletion_kept = True  # type: ignore[attr-defined]
+        assert not is_transient(error)
+
+    async def test_a_rest_request_under_partial_outage_is_retried(self, mocker):
+        """End to end through the gate: the store's retry takes it."""
+        from vulquantafs import faults
+        from vulquantafs.backends.discord.client import SIMULATED_OUTAGE_ERROR
+        from vulquantafs.backends.discord.store import DiscordStore
+        from tests.vulquantafs.backends.discord.test_store import CHANNEL, FakeBot
+
+        bot = FakeBot()
+        store = DiscordStore(
+            [bot], CHANNEL, max_part_bytes=10, retry_interval=0.0, max_retries=3
+        )
+        refusals = [faults._error("discord", "POST /x", SIMULATED_OUTAGE_ERROR)]
+        real = bot.send_text
+
+        async def send_text(channel_id, text):
+            if refusals:
+                raise refusals.pop()
+            return await real(channel_id, text)
+
+        mocker.patch.object(bot, "send_text", side_effect=send_text)
+        assert await store.send_text("hello") > 0
