@@ -910,7 +910,8 @@ class TestWriteFailover:
         group.mark_primary_dead()
         group._content_dead_until[dc.key] = group._primary_dead_until - 5
         assert group.acting_candidates() == []
-        assert [ch.key for ch in group.stale_candidates()] == [dc.key]
+        acting = group.acting_store()
+        assert acting is not None and acting.key == dc.key
         tg.fail = set(PRIMARY_DOWN)
 
         await client.file_api.upload(
@@ -921,7 +922,11 @@ class TestWriteFailover:
         assert fr is not None and fr.store == dc.key
         assert not group.store_dead(dc.key)
 
-    async def test_when_the_older_mirror_refuses_again_the_primary_is_tried(self):
+    async def test_a_failed_acting_upload_is_not_handed_to_another_store(self):
+        """A failed upload has changed its message (a multipart upload
+        points it at the failed part), so it goes nowhere else in the same
+        call: the store is marked down and the client's retry, with a
+        fresh message, lands in the next one."""
         client, tg, dc, _ = await make_client()
         root = tree(client)
         group = client.mirror_group
@@ -929,16 +934,24 @@ class TestWriteFailover:
         group.mark_primary_dead()
         group._content_dead_until[dc.key] = group._primary_dead_until - 5
         dc.fail = set(PRIMARY_DOWN)
+        tg_docs = documents(tg)
+
+        with pytest.raises(Exception):
+            await client.file_api.upload(
+                root, FileMessageFromBuffer.new(buffer=b"data", name="a.txt")
+            )
+        assert documents(tg) == tg_docs  # not retried on the primary
+        assert group.store_dead(dc.key) and group.acting_store() is None
 
         await client.file_api.upload(
             root, FileMessageFromBuffer.new(buffer=b"data", name="a.txt")
         )
-
         fr = root.find_file("a.txt")
         assert fr is not None
         version = (await client.file_api.desc(fr)).get_latest_version()
         assert version.store in (None, "", tg.key)
-        assert not group.primary_dead()
+        stream = await client.file_api.retrieve(fr, 0, -1, "a.txt")
+        assert b"".join([chunk async for chunk in stream]) == b"data"
 
     async def test_a_failed_content_upload_does_not_block_descriptor_failover(self):
         client, tg, dc, _ = await make_client()
@@ -1094,16 +1107,3 @@ class TestWriteFailover:
                 assert message.name.endswith("a.bin")
                 assert "replica" not in message.name
                 assert not message.name.startswith("part-")
-
-
-def test_an_encrypted_stream_counts_as_one_shot():
-    from vulquantafs.core.repository.impl.file_content import _one_shot
-    from vulquantafs.reqres import FileMessageFromStream
-
-    async def gen():
-        yield b"x"
-
-    stream = FileMessageFromStream.new(stream=gen(), size=-1, name="a")
-    wrapper = SimpleNamespace(inner=stream)
-    assert _one_shot(stream) and _one_shot(wrapper)
-    assert not _one_shot(FileMessageFromBuffer.new(buffer=b"x", name="b"))

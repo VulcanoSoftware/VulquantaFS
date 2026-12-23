@@ -22,7 +22,6 @@ from vulquantafs.core.tee import TeeUpload
 from vulquantafs.errors import TechnicalError, is_store_outage
 from vulquantafs.reqres import (
     FileContent,
-    FileMessageFromStream,
     Replica,
     SentFileMessage,
     UploadableFileMessage,
@@ -31,18 +30,6 @@ from vulquantafs.reqres import (
 from vulquantafs.utils.prefetching_chain import prefetching_chain
 
 logger = logging.getLogger(__name__)
-
-
-def _one_shot(msg: object) -> bool:
-    """Whether ``msg`` reads a stream that cannot be rewound, also through
-    wrappers such as the encrypting one (which keep their own position)."""
-    seen = 0
-    while msg is not None and seen < 8:
-        if isinstance(msg, FileMessageFromStream):
-            return True
-        msg = getattr(msg, "inner", None)
-        seen += 1
-    return False
 
 
 # Live streams report EOF only at CLOSE. Keep the bytes between the client
@@ -164,24 +151,9 @@ class StoreFileContentRepository(IFileContentRepository):
         # other mirrors) the replication queue brings back later.
         group = self._mirror_group
         if group is not None and group.primary_dead():
-            live = group.acting_candidates()
-            if live:
-                return await self._save_acting(live, file_msg)
-            # Every mirror failed recently too: those that failed before the
-            # primary did have had longer to recover, so they go first. When
-            # they refuse again and the stream can be rewound, the primary
-            # is the last store left to try.
-            stale = group.stale_candidates()
-            if stale:
-                try:
-                    return await self._save_acting(stale, file_msg)
-                except Exception:
-                    if _one_shot(file_msg):
-                        raise
-                    logger.warning(
-                        f"No mirror took the upload of {file_msg.file_name()}; "
-                        "trying the primary after all"
-                    )
+            acting = group.acting_store()
+            if acting is not None:
+                return await self._save_acting(acting, file_msg)
 
         # Stage the bytes on disk while they stream to the primary, so the
         # mirrors read the version from here instead of from the primary.
@@ -331,9 +303,7 @@ class StoreFileContentRepository(IFileContentRepository):
         raise TechnicalError("No data store uploaded the complete stream")
 
     async def _save_acting(
-        self,
-        candidates: List[MirrorStore],
-        file_msg: UploadableFileMessage,
+        self, ch: MirrorStore, file_msg: UploadableFileMessage
     ) -> List[SentFileMessage]:
         """Upload through an acting store because the primary is dead.
 
@@ -344,34 +314,30 @@ class StoreFileContentRepository(IFileContentRepository):
         that owns the version -- and leaves the rest to the replication
         queue, which copies the version into every store it is missing
         from, the primary included, once those can be written again.
+
+        One attempt only: a failed upload has consumed or changed the
+        message (a multipart upload moves its name, size and offset to the
+        failed part; a path upload closes its file), so handing it to a
+        second store could store just a fragment and still report success.
+        The failure marks this store down instead, and the client's retry
+        goes to the next one.
         """
-        last: Optional[Exception] = None
         group = self._mirror_group
-        for ch in candidates:
-            try:
-                res = await ch.store.upload(file_msg)
-                for sent in res:
-                    sent.store = ch.key
-                if group is not None:
-                    group.mark_store_alive(ch.key)
-                return res
-            except Exception as ex:
-                if group is not None:
-                    group.mark_store_dead(ch.key)
-                last = ex
-                if _one_shot(file_msg):
-                    # A one-shot stream (an SFTP write) cannot be rewound:
-                    # the next store would get only the unread rest.
-                    logger.warning(
-                        f"Acting store {ch.key} refused the upload of "
-                        f"{file_msg.file_name()}: {ex}"
-                    )
-                    break
-                logger.warning(
-                    f"Acting store {ch.key} also refused the upload of "
-                    f"{file_msg.file_name()}: {ex}"
-                )
-        raise last or TechnicalError("No store accepted the upload")
+        try:
+            res = await ch.store.upload(file_msg)
+        except Exception as ex:
+            if group is not None:
+                group.mark_store_dead(ch.key)
+            logger.warning(
+                f"Acting store {ch.key} also refused the upload of "
+                f"{file_msg.file_name()}: {ex}"
+            )
+            raise
+        for sent in res:
+            sent.store = ch.key
+        if group is not None:
+            group.mark_store_alive(ch.key)
+        return res
 
     async def stage(
         self, file_msg: UploadableFileMessage, version_id: str

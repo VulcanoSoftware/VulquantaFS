@@ -183,30 +183,36 @@ class MirrorGroup:
         """The stores a write falls back to while the primary is dead.
 
         Mirrors in configuration order, without those whose last content
-        upload failed within the breaker window: the caller tries them one
-        by one and raises when none of them accepts the write either. When
-        every mirror is down too (none left), the write tries the mirrors
-        that failed before the primary (``stale_candidates``) and then the
-        primary after all -- skipping every store would fail the write for
+        upload failed within the breaker window; a write goes to the first
+        (``acting_store``). When every mirror is down too (none left),
+        ``acting_store`` picks the store that failed longest ago, the
+        primary included -- skipping every store would fail the write for
         certain, while one may well take it. A file system without mirrors
         has no acting store: its writes fail as they always did.
         """
         return [ch for ch in self._stores if not self.store_dead(ch.key)]
 
-    def stale_candidates(self) -> List[MirrorStore]:
-        """While the primary and every mirror are cooling down: the mirrors
-        whose last failure came before the primary's, longest ago first.
+    def acting_store(self) -> Optional[MirrorStore]:
+        """The one store a write goes to while the primary is dead, decided
+        before the first byte is read (a failed upload cannot be handed on).
 
-        Each has had longer to recover than the primary (the windows are
-        equally long), so a write tries them before the primary rather than
-        giving up the failover the moment every store has failed once."""
-        primary_failed = self._primary_dead_until
+        The first live mirror; when every mirror failed recently too, the
+        one whose failure came before the primary's, longest ago -- it has
+        had longer to recover than the primary (the windows are equally
+        long). ``None`` when the primary failed longest ago: the write then
+        tries the primary after all rather than failing for certain.
+        """
+        live = self.acting_candidates()
+        if live:
+            return live[0]
         older = [
             ch
             for ch in self._stores
-            if self._content_dead_until.get(ch.key, 0.0) < primary_failed
+            if self._content_dead_until.get(ch.key, 0.0) < self._primary_dead_until
         ]
-        return sorted(older, key=lambda ch: self._content_dead_until.get(ch.key, 0.0))
+        if not older:
+            return None
+        return min(older, key=lambda ch: self._content_dead_until.get(ch.key, 0.0))
 
     def descriptor_candidates(self) -> List[MirrorStore]:
         """The stores a descriptor write falls back to: every mirror. A
