@@ -39,6 +39,14 @@ POLL_INTERVAL_S = 0.25
 RESUME_FRACTION = 0.9
 RELEASE_MIN_INTERVAL_S = 5.0
 WARN_MIN_INTERVAL_S = 30.0
+# The watcher: how often it looks, and when it reclaims on its own -- over the
+# budget, or this much above the size after its last reclaim (also without a
+# budget). Garbage cycles that hold large byte buffers never trigger Python's
+# collector by themselves, so background work alone could otherwise grow the
+# process until the operating system kills it.
+WATCH_INTERVAL_S = 5.0
+RECLAIM_GROWTH_MB = 256
+RECLAIM_MIN_INTERVAL_S = 30.0
 
 
 class ShuttingDown(TechnicalError):
@@ -110,6 +118,9 @@ class MemoryBudget:
         self.waiting = 0
         self.closing = False
         self._timeout_warned = False
+        self._reclaim_base: Optional[float] = None
+        self._last_reclaim = -math.inf
+        self.reclaims = 0
 
     @property
     def enabled(self) -> bool:
@@ -173,6 +184,51 @@ class MemoryBudget:
             )
             self._release()
 
+    def reclaim_if_needed(self) -> bool:
+        """Collect garbage and hand memory back when the process is over the
+        budget or has grown by ``RECLAIM_GROWTH_MB`` since the last reclaim.
+
+        Independent of new uploads: a budget that only acted when one
+        arrived let downloads and background replication run far past it.
+        Returns whether it reclaimed."""
+        used = self.usage_mb()
+        if used is None:
+            return False
+        if self._reclaim_base is None:
+            self._reclaim_base = used
+            return False
+        now = time.monotonic()
+        if now - self._last_reclaim < RECLAIM_MIN_INTERVAL_S:
+            return False
+        limit = self.config.max_mb
+        over = limit is not None and used >= limit
+        if not over and used - self._reclaim_base < RECLAIM_GROWTH_MB:
+            return False
+        self._last_reclaim = now
+        self._last_release = now
+        self._release()
+        after = self.usage_mb()
+        self._reclaim_base = after if after is not None else used
+        self.reclaims += 1
+        if after is not None and (over or used - after >= 64):
+            logger.info(
+                "Memory: reclaimed %.0f MiB (%.0f -> %.0f MiB)",
+                max(used - after, 0.0),
+                used,
+                after,
+            )
+        return True
+
+    async def watch(self) -> None:
+        """Run ``reclaim_if_needed`` every ``WATCH_INTERVAL_S`` until
+        cancelled."""
+        while True:
+            await asyncio.sleep(WATCH_INTERVAL_S)
+            try:
+                self.reclaim_if_needed()
+            except Exception:  # noqa: BLE001 - the watcher must keep running
+                logger.exception("Reclaiming memory failed")
+
     def _warn(self, msg: str, *args: Any) -> None:
         now = time.monotonic()
         # The first timeout is always reported; after that the rate limit
@@ -194,6 +250,7 @@ class MemoryBudget:
             "deferred_operations": self.deferred,
             "defer_timeouts": self.timeouts,
             "waiting_now": self.waiting,
+            "reclaims": self.reclaims,
         }
 
 

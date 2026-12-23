@@ -556,6 +556,22 @@ class TestUpload:
         with pytest.raises(TechnicalError, match="after 3 attempts"):
             await store.upload(FileMessageFromBuffer.new(buffer=b"data", name="f"))
 
+    async def test_a_failed_upload_leaves_no_cycle_behind(self, store, bot):
+        """The error raised out of ``upload`` must not hold its own frame in
+        a cycle: that would keep every buffered part alive until a full
+        garbage collection (memory piling up during an outage)."""
+        from tests.fakes.cycles import cyclic_frames
+
+        bot.fail_next["send_file"] = [Forbidden()] * 5
+        with cyclic_frames("backends/discord/store.py") as cycles:
+            try:
+                await store.upload(
+                    FileMessageFromBuffer.new(buffer=b"x" * 45, name="f")
+                )
+            except Forbidden:
+                pass
+        assert cycles == []
+
 
 class TestDownload:
     async def test_ranges(self, store, bot):

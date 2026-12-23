@@ -470,6 +470,29 @@ class TestWritePath:
         assert all(part.store in (None, "", tg.key) for part in sent)
         assert not group.primary_dead()
 
+    async def test_a_failed_tee_leaves_no_cycle_behind(self):
+        """Primary and mirror both fail: the error raised to the client must
+        not keep the tee's frames (and their buffers) in a reference cycle,
+        which only a full garbage collection would free."""
+        from tests.fakes.cycles import cyclic_frames
+
+        tg, dc = telegram_like(), discord_like()
+        tg.fail = {"upload"}
+        dc.fail = {"upload"}
+        stack = Stack(tg, dc)
+
+        async def source():
+            yield DATA
+
+        with cyclic_frames("vulquantafs/core/") as cycles:
+            try:
+                await stack.fc_repo.save(
+                    FileMessageFromStream.new(stream=source(), size=-1, name="a.bin")
+                )
+            except TechnicalError:
+                pass
+        assert cycles == []
+
     async def test_disconnect_cancels_the_producer_and_all_store_uploads(self, mocker):
         tg, dc = telegram_like(), discord_like()
         stack = Stack(tg, dc)

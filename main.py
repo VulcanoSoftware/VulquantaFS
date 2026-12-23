@@ -314,6 +314,9 @@ async def main():
     watchdog.start()
     memory_monitor = MemoryMonitor()
     memory_monitor.start()
+    # Reclaims garbage and hands memory back on its own (over the budget, or
+    # after strong growth), not only when a new upload asks for admission.
+    memory_watch = asyncio.create_task(memlimit.current().watch(), name="memory-watch")
     # Before the first store exists, so every channel starts at this size.
     set_message_cache_size(config.vulquantafs.listing.message_cache_size)
 
@@ -456,6 +459,8 @@ async def main():
         if sweeper is not None:
             await sweeper.stop()
         memory_monitor.stop()
+        memory_watch.cancel()
+        await asyncio.gather(memory_watch, return_exceptions=True)
         await watchdog.stop()
 
     def stop_accepting_sftp() -> None:

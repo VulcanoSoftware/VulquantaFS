@@ -181,3 +181,71 @@ async def test_after_close_new_and_waiting_uploads_are_refused():
         await waiting
     with pytest.raises(ShuttingDown):
         await b.admit("upload")
+
+
+class TestReclaimWatcher:
+    """Memory is reclaimed without waiting for a new upload: downloads and
+    background replication alone carried a process past its budget into
+    the container limit."""
+
+    def test_the_first_look_only_records_the_size(self):
+        b = budget(Usage(5000))
+        assert not b.reclaim_if_needed()
+        assert b.released == []
+
+    def test_over_the_budget_it_reclaims_without_any_upload(self):
+        usage = Usage(500)
+        b = budget(usage, max_mb=1000)
+        b.reclaim_if_needed()
+        usage.mb = 1200
+        assert b.reclaim_if_needed()
+        assert b.released == [1] and b.reclaims == 1
+
+    def test_strong_growth_reclaims_also_without_a_budget(self):
+        usage = Usage(500)
+        released = []
+        b = MemoryBudget(
+            MemoryConfig(), reader=usage, release=lambda: released.append(1)
+        )
+        b.reclaim_if_needed()
+        usage.mb = 500 + memlimit.RECLAIM_GROWTH_MB - 1
+        assert not b.reclaim_if_needed()
+        usage.mb = 500 + memlimit.RECLAIM_GROWTH_MB
+        assert b.reclaim_if_needed()
+        assert released == [1]
+
+    def test_reclaims_are_rate_limited(self, monkeypatch):
+        usage = Usage(500)
+        b = budget(usage, max_mb=1000)
+        b.reclaim_if_needed()
+        usage.mb = 1500
+        assert b.reclaim_if_needed()
+        assert not b.reclaim_if_needed()
+        monkeypatch.setattr(memlimit, "RECLAIM_MIN_INTERVAL_S", 0.0)
+        assert b.reclaim_if_needed()
+
+    def test_the_base_follows_the_size_after_a_reclaim(self):
+        usage = Usage(500)
+        b = budget(usage, max_mb=None)
+        b.reclaim_if_needed()
+        usage.mb = 900
+        assert b.reclaim_if_needed()  # grew 400 MiB
+        b._last_reclaim = float("-inf")
+        usage.mb = 1000
+        assert not b.reclaim_if_needed()  # only 100 MiB above the new base
+
+    async def test_the_watcher_keeps_running_after_an_error(self, monkeypatch):
+        monkeypatch.setattr(memlimit, "WATCH_INTERVAL_S", 0.001)
+        calls = []
+
+        def boom():
+            calls.append(1)
+            raise RuntimeError("broken reader")
+
+        b = MemoryBudget(MemoryConfig(), reader=boom)
+        task = asyncio.create_task(b.watch())
+        while len(calls) < 3:
+            await asyncio.sleep(0.005)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert len(calls) >= 3

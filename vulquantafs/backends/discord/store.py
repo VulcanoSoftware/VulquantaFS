@@ -455,6 +455,10 @@ class DiscordStore(IStore):
             await asyncio.gather(*tasks, return_exceptions=True)
             for _ in range(unstarted[0]):
                 self._upload_slots.release()
+            # The error raised from here runs through this frame, and a task
+            # in ``tasks`` holds it (or a sibling's): drop them, or the cycle
+            # keeps every buffered part alive until a full collection.
+            tasks.clear()
             raise
         finally:
             await file_msg.close()

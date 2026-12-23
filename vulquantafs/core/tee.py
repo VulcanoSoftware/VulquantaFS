@@ -321,6 +321,11 @@ class TeeUpload:
             consumers.cancel()
             await asyncio.gather(producer, consumers, return_exceptions=True)
             await self.abort()
+            # A failed store task holds its error, whose traceback holds the
+            # task's frame and with it this object: without letting go of
+            # the tasks, that cycle keeps the branch buffers alive until a
+            # full garbage collection. The outcomes were taken above.
+            self._tasks = {}
 
     async def _bound_primary(
         self, primary_task: "asyncio.Task[Any]", total: int, grace_s: float

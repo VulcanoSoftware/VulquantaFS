@@ -300,12 +300,24 @@ class StoreFileContentRepository(IFileContentRepository):
             if sent:
                 sent[0].replicas.update(complete)
             return sent
+        error: Exception = TechnicalError("No data store uploaded the complete stream")
         if isinstance(sent, Exception):
-            raise sent
-        if sent is None and (error := next(iter(mirrors.values()), None)) is not None:
-            if isinstance(error, Exception):
-                raise error
-        raise TechnicalError("No data store uploaded the complete stream")
+            error = sent
+        elif sent is None:
+            for outcome in mirrors.values():
+                if isinstance(outcome, Exception):
+                    error = outcome
+                break
+        # The error's traceback runs through this frame. Drop every local
+        # that holds it or another store's error first: otherwise frame and
+        # error keep each other -- and the failed uploads' buffers -- alive
+        # until a full garbage collection, which large byte buffers alone
+        # never trigger (one failed upload left ~10 MB behind this way).
+        del result, mirrors, sent, tee
+        try:
+            raise error
+        finally:
+            del error
 
     async def _save_acting(
         self, ch: MirrorStore, file_msg: UploadableFileMessage

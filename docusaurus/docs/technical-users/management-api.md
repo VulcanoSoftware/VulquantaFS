@@ -145,7 +145,7 @@ Deletes a task record; `404` when unknown.
 ### 4. Memory & Outage Status
 
 #### `GET /api/memory`
-The soft memory budget and its use: `enabled`, `max_mb`, `resident_mb`, `over_budget`, `deferred_operations`, `defer_timeouts` and `waiting_now`. `max_mb` is `null` when no budget is configured.
+The soft memory budget and its use: `enabled`, `max_mb`, `resident_mb`, `over_budget`, `deferred_operations`, `defer_timeouts`, `waiting_now` and `reclaims` (how often memory was reclaimed without waiting for an upload). `max_mb` is `null` when no budget is configured.
 
 #### `GET /api/outage`
 The simulated service status that the [`/outage` page](./outage.md) manages: one entry per service (`telegram`, `discord`, `github`, `gitlab`) with `status`, `message`, `eta` and timestamps. When `eta` is reached the service returns to `operational` automatically; a `PUT` with an `eta` that is not in the future is refused (400). An optional `starts_at` (ISO 8601) in the future schedules the change: the server applies it then and ends it at `eta`, which must follow `starts_at`; the service's `scheduled` field shows it until it begins. A later `PUT` for the service replaces the schedule, and `operational` cancels it. It carries no administrative details. While a service is not operational, the server's own calls to it are delayed or fail as described on the [outage page](./outage.md) (unless `vulquantafs.outage_impact` is `false`).

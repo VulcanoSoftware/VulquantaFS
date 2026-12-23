@@ -15,7 +15,9 @@ vulquantafs:
     defer_timeout_s: 30
 ```
 
-This is a **soft budget**, not a hard limit. While the process uses less than `max_mb`, everything runs as usual. At or above it, *new* uploads (WebDAV and SFTP) wait until usage falls below 90% of `max_mb`; transfers already running continue, and downloads are not delayed. After `defer_timeout_s` a waiting upload proceeds anyway, so a budget that is too small slows VulquantaFS down but never makes it hang or kills it. `GET /api/memory` shows `max_mb`, `resident_mb`, `over_budget`, `deferred_operations`, `defer_timeouts` and `waiting_now`.
+This is a **soft budget**, not a hard limit. While the process uses less than `max_mb`, everything runs as usual. At or above it, *new* uploads (WebDAV and SFTP) wait until usage falls below 90% of `max_mb`; transfers already running continue, and downloads are not delayed. After `defer_timeout_s` a waiting upload proceeds anyway, so a budget that is too small slows VulquantaFS down but never makes it hang or kills it. `GET /api/memory` shows `max_mb`, `resident_mb`, `over_budget`, `deferred_operations`, `defer_timeouts`, `waiting_now` and `reclaims`.
+
+Independently of new uploads, VulquantaFS checks its memory every 5 seconds. When it is over `max_mb`, or has grown by 256 MiB since the last check that reclaimed memory (also without a budget), it runs a garbage collection and hands freed memory back to the operating system, at most every 30 seconds; `reclaims` counts how often. This matters during long downloads or background replication, which never ask for admission: without it they could carry the process past the budget and into the hard limit of the container.
 
 A known limitation: SFTP checks an exclusive create (or that a file exists) when the file is opened, but the upload itself starts at the first write. A WebDAV client can create or replace the same path in between. This race exists without the budget too; a deferred upload only widens the window. Avoid writing the same path through SFTP and WebDAV at the same time.
 
