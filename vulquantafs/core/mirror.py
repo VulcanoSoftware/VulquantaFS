@@ -185,12 +185,28 @@ class MirrorGroup:
         Mirrors in configuration order, without those whose last content
         upload failed within the breaker window: the caller tries them one
         by one and raises when none of them accepts the write either. When
-        every mirror is down too (none left), the write goes to the primary
-        after all -- skipping it then would fail the write for certain,
-        while the primary may well take it. A file system without mirrors
+        every mirror is down too (none left), the write tries the mirrors
+        that failed before the primary (``stale_candidates``) and then the
+        primary after all -- skipping every store would fail the write for
+        certain, while one may well take it. A file system without mirrors
         has no acting store: its writes fail as they always did.
         """
         return [ch for ch in self._stores if not self.store_dead(ch.key)]
+
+    def stale_candidates(self) -> List[MirrorStore]:
+        """While the primary and every mirror are cooling down: the mirrors
+        whose last failure came before the primary's, longest ago first.
+
+        Each has had longer to recover than the primary (the windows are
+        equally long), so a write tries them before the primary rather than
+        giving up the failover the moment every store has failed once."""
+        primary_failed = self._primary_dead_until
+        older = [
+            ch
+            for ch in self._stores
+            if self._content_dead_until.get(ch.key, 0.0) < primary_failed
+        ]
+        return sorted(older, key=lambda ch: self._content_dead_until.get(ch.key, 0.0))
 
     def descriptor_candidates(self) -> List[MirrorStore]:
         """The stores a descriptor write falls back to: every mirror. A

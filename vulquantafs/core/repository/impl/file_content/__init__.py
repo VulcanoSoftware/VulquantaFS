@@ -162,15 +162,26 @@ class StoreFileContentRepository(IFileContentRepository):
         # must be decided up front. The write lands there as the version's
         # own content; everything else it misses (the primary's copy, the
         # other mirrors) the replication queue brings back later.
-        candidates = (
-            self._mirror_group.acting_candidates()
-            if self._mirror_group is not None
-            and self._mirror_group.primary_dead()
-            and self._mirror_group.acting_candidates()
-            else []
-        )
-        if candidates:
-            return await self._save_acting(candidates, file_msg)
+        group = self._mirror_group
+        if group is not None and group.primary_dead():
+            live = group.acting_candidates()
+            if live:
+                return await self._save_acting(live, file_msg)
+            # Every mirror failed recently too: those that failed before the
+            # primary did have had longer to recover, so they go first. When
+            # they refuse again and the stream can be rewound, the primary
+            # is the last store left to try.
+            stale = group.stale_candidates()
+            if stale:
+                try:
+                    return await self._save_acting(stale, file_msg)
+                except Exception:
+                    if _one_shot(file_msg):
+                        raise
+                    logger.warning(
+                        f"No mirror took the upload of {file_msg.file_name()}; "
+                        "trying the primary after all"
+                    )
 
         # Stage the bytes on disk while they stream to the primary, so the
         # mirrors read the version from here instead of from the primary.

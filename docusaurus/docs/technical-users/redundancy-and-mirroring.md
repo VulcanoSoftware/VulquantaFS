@@ -53,7 +53,7 @@ With `sync: tee` and a reuploading mirror (for example, Discord mirroring Telegr
 
 This requires at least one streaming mirror to remain writable. `inline`, `background`, and `tee` with only server-side-copy mirrors do not have another complete stream to use if the primary fails mid-upload; a fresh request can use the acting store while the primary is marked down.
 
-A mirror whose last upload failed is not used as an acting store for the next 60 seconds either. When every mirror is down too, a new write goes to the primary after all instead of failing for certain, so a short primary hiccup during a mirror outage does not fail every upload that follows.
+A mirror whose last upload failed is not used as an acting store for the next 60 seconds either. When every mirror is down too, a new write first tries the mirrors whose failure came before the primary's (they have had longer to recover) and then the primary after all, instead of failing for certain. So a short primary hiccup during a mirror outage does not fail every upload that follows, and a mirror that recovers while the primary is still down keeps taking writes.
 
 With `sync: tee` and `strict: false`, a slow primary does not hold up the end of an upload whose mirror copy is already complete: after 10 seconds more the upload completes on the mirror (logged as such), and the replication queue copies it to the primary later. This keeps a Telegram flood wait or a stalled connection from exceeding an SFTP client's patience at `close` (FileZilla gives up after 20 seconds by default).
 

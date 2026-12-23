@@ -899,6 +899,47 @@ class TestWriteFailover:
         stream = await client.file_api.retrieve(fr, 0, -1, "a.txt")
         assert b"".join([chunk async for chunk in stream]) == b"three"
 
+    async def test_a_mirror_that_failed_before_the_primary_is_tried_first(self):
+        """Every store cooling down: a mirror whose failure came before the
+        primary's has had longer to recover, so the write tries it rather
+        than going straight to the primary that failed last."""
+        client, tg, dc, _ = await make_client()
+        root = tree(client)
+        group = client.mirror_group
+        assert group is not None
+        group.mark_primary_dead()
+        group._content_dead_until[dc.key] = group._primary_dead_until - 5
+        assert group.acting_candidates() == []
+        assert [ch.key for ch in group.stale_candidates()] == [dc.key]
+        tg.fail = set(PRIMARY_DOWN)
+
+        await client.file_api.upload(
+            root, FileMessageFromBuffer.new(buffer=b"data", name="a.txt")
+        )
+
+        fr = root.find_file("a.txt")
+        assert fr is not None and fr.store == dc.key
+        assert not group.store_dead(dc.key)
+
+    async def test_when_the_older_mirror_refuses_again_the_primary_is_tried(self):
+        client, tg, dc, _ = await make_client()
+        root = tree(client)
+        group = client.mirror_group
+        assert group is not None
+        group.mark_primary_dead()
+        group._content_dead_until[dc.key] = group._primary_dead_until - 5
+        dc.fail = set(PRIMARY_DOWN)
+
+        await client.file_api.upload(
+            root, FileMessageFromBuffer.new(buffer=b"data", name="a.txt")
+        )
+
+        fr = root.find_file("a.txt")
+        assert fr is not None
+        version = (await client.file_api.desc(fr)).get_latest_version()
+        assert version.store in (None, "", tg.key)
+        assert not group.primary_dead()
+
     async def test_a_failed_content_upload_does_not_block_descriptor_failover(self):
         client, tg, dc, _ = await make_client()
         group = client.mirror_group
