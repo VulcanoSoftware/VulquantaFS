@@ -1162,9 +1162,7 @@ class TestStreamedFailureLeavesNoCycle:
                 client=client,
                 file_msg=FileMessageFromStream.new(stream=source(), size=-1, name="g"),
             )
-            try:
+            with pytest.raises(OSError, match="client connection lost"):
                 await uploader.upload()
-            except Exception:
-                pass
             await asyncio.sleep(0.1)
         assert cycles == []

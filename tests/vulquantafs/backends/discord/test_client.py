@@ -469,24 +469,68 @@ class TestSimulatedOutageError:
         error.deletion_kept = True  # type: ignore[attr-defined]
         assert not is_transient(error)
 
-    async def test_a_rest_request_under_partial_outage_is_retried(self, mocker):
-        """End to end through the gate: the store's retry takes it."""
-        from vulquantafs import faults
-        from vulquantafs.backends.discord.client import SIMULATED_OUTAGE_ERROR
-        from vulquantafs.backends.discord.store import DiscordStore
+    async def test_the_rest_gate_raises_what_the_store_retries(self, tmp_path):
+        """Through the real gate: a REST request under a simulated outage is
+        refused with an error ``is_transient`` accepts, and the store's
+        retry carries the request once the outage is over."""
+        from types import SimpleNamespace
+        from typing import Any, cast
+
         from tests.vulquantafs.backends.discord.test_store import CHANNEL, FakeBot
+        from vulquantafs import faults
+        from vulquantafs.backends.discord.client import _gate_requests, is_transient
+        from vulquantafs.backends.discord.store import DiscordStore
+        from vulquantafs.outage import OutageStore
 
-        bot = FakeBot()
-        store = DiscordStore(
-            [bot], CHANNEL, max_part_bytes=10, retry_interval=0.0, max_retries=3
-        )
-        refusals = [faults._error("discord", "POST /x", SIMULATED_OUTAGE_ERROR)]
-        real = bot.send_text
+        outage = OutageStore(str(tmp_path / "o.json"))
 
-        async def send_text(channel_id, text):
-            if refusals:
-                raise refusals.pop()
-            return await real(channel_id, text)
+        def set_status(status: str) -> None:
+            version = [
+                x for x in outage.public()["services"] if x["service"] == "discord"
+            ][0]["version"]
+            outage.set_status("discord", status, "admin", if_version=version)
 
-        mocker.patch.object(bot, "send_text", side_effect=send_text)
-        assert await store.send_text("hello") > 0
+        faults.install(outage.status_of)
+        try:
+            reached: list = []
+
+            async def request(route, **kwargs):
+                reached.append(route.path)
+                return "ok"
+
+            client = SimpleNamespace(http=SimpleNamespace(request=request))
+            _gate_requests(cast(Any, client))
+            route = SimpleNamespace(method="POST", path="/channels/1/messages")
+
+            set_status("major_outage")
+            with pytest.raises(Exception, match="simulated") as refused:
+                await client.http.request(route)
+            assert isinstance(refused.value, Exception)
+            assert is_transient(refused.value)
+            assert reached == []  # refused before reaching Discord
+
+            # The store's retry: the first attempt meets the outage, which
+            # then ends; the second attempt goes through.
+            bot = FakeBot()
+            real = bot.send_text
+            refusals: list = []
+
+            async def send_text(channel_id, text):
+                try:
+                    await client.http.request(route)
+                except Exception:
+                    refusals.append(1)
+                    set_status("operational")
+                    raise
+                return await real(channel_id, text)
+
+            bot.send_text = send_text  # type: ignore[method-assign]
+            store = DiscordStore(
+                [bot], CHANNEL, max_part_bytes=10, retry_interval=0.0, max_retries=3
+            )
+            set_status("major_outage")
+            assert await store.send_text("hello") > 0
+            assert refusals == [1] and reached == ["/channels/1/messages"]
+        finally:
+            faults.install(None)
+            faults.reset()
