@@ -43,7 +43,16 @@ async def _pump(source: AsyncIterable[bytes], queue: "asyncio.Queue") -> None:
             except Exception as ex:
                 if error is None:
                     error = ex
-    await queue.put(_End(error))
+    try:
+        await queue.put(_End(error))
+    finally:
+        # The error's traceback holds this frame, and the queue (holding the
+        # error, unread when the download was abandoned) is a local here:
+        # let go of both, or they keep each other -- and the source's
+        # buffers -- alive until a full collection.
+        error = None
+        queue = None  # type: ignore[assignment]
+        source = None  # type: ignore[assignment]
 
 
 async def prefetching_chain(
@@ -97,11 +106,19 @@ async def prefetching_chain(
             if isinstance(item, _End):
                 del segments[current]
                 current += 1
-                if item.error is not None:
-                    raise item.error
+                failed: Optional[BaseException] = item.error
+                item = None
+                if failed is not None:
+                    try:
+                        raise failed
+                    finally:
+                        # Raised through this frame: a local still holding
+                        # the error would form a cycle with its traceback.
+                        failed = None
                 continue
 
             yield item
+            item = None
     finally:
         for segment in segments.values():
             segment.task.cancel()

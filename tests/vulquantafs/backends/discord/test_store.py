@@ -570,7 +570,65 @@ class TestUpload:
                 )
             except Forbidden:
                 pass
+            await asyncio.sleep(0.05)
         assert cycles == []
+
+
+class TestRetryLeavesNoCycle:
+    """A kept transient error holds the retry's frame through its traceback,
+    and that frame holds the upload's whole part: the reference must be
+    dropped however the retry ends, or every retried part stays alive
+    until a full garbage collection (memory piling up during an outage)."""
+
+    async def _run(self, store, action):
+        from tests.fakes.cycles import cyclic_frames
+
+        with cyclic_frames("backends/discord/store.py") as cycles:
+            try:
+                await action()
+            except BaseException:
+                pass
+            await asyncio.sleep(0.05)
+        return cycles
+
+    async def test_after_a_retry_that_succeeds(self, store):
+        calls = []
+
+        async def flaky():
+            calls.append(1)
+            if len(calls) < 3:
+                raise RateLimited()
+            return "ok"
+
+        assert await self._run(store, lambda: store._retry("x", flaky)) == []
+        assert len(calls) == 3
+
+    async def test_after_the_last_attempt_fails(self, store):
+        async def always():
+            raise RateLimited()
+
+        assert await self._run(store, lambda: store._retry("x", always)) == []
+
+    async def test_when_cancelled_while_waiting_to_retry(self, bot):
+        slow = DiscordStore(
+            [bot], CHANNEL, max_part_bytes=10, retry_interval=60.0, max_retries=3
+        )
+
+        async def always():
+            raise RateLimited()
+
+        async def cancelled_mid_backoff():
+            task = asyncio.create_task(slow._retry("x", always))
+            await asyncio.sleep(0.01)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+        assert await self._run(slow, cancelled_mid_backoff) == []
+
+    async def test_after_parts_fail_with_fresh_errors(self, store, bot):
+        bot.fail_next["send_file"] = [RateLimited() for _ in range(20)]
+        upload = store.upload(FileMessageFromBuffer.new(buffer=b"x" * 35, name="f"))
+        assert await self._run(store, lambda: upload) == []
 
 
 class TestDownload:

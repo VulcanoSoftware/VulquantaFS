@@ -218,16 +218,25 @@ class StoreFDRepository(IFDRepository):
                     f"primary store ({ex}); an acting store takes the write"
                 )
         last: Optional[Exception] = None
-        for ch in candidates:
-            try:
-                return await self._save_into(ch.store, fd, fr, ch.key, skip=ch.key)
-            except Exception as ex:
-                last = ex
-                logger.warning(
-                    f"Could not write the file descriptor of {fd.name} to the "
-                    f"acting store {ch.key}: {ex}"
-                )
-        raise last or TechnicalError(f"No store accepted the descriptor of {fd.name}")
+        try:
+            for ch in candidates:
+                try:
+                    return await self._save_into(ch.store, fd, fr, ch.key, skip=ch.key)
+                except Exception as ex:
+                    last = ex
+                    logger.warning(
+                        f"Could not write the file descriptor of {fd.name} to the "
+                        f"acting store {ch.key}: {ex}"
+                    )
+            raise last or TechnicalError(
+                f"No store accepted the descriptor of {fd.name}"
+            )
+        finally:
+            # However this ends -- success, failure, or cancelled while waiting --
+            # the kept error's traceback holds this frame: let go of it, or the
+            # two keep each other (and what the frame holds) alive until a full
+            # garbage collection.
+            last = None
 
     async def _save_into(
         self,
@@ -636,7 +645,10 @@ class StoreFDRepository(IFDRepository):
         transient store problem into downloads of empty files.
         """
         message = None
-        failure: Optional[Exception] = None
+        # Only the description of a failure is kept: the error itself would
+        # hold this frame through its traceback (a cycle).
+        failure: Optional[str] = None
+        failure_cause: Optional[str] = None
         acting = (
             self._mirror_group.store_for(fr.store)
             if self._mirror_group is not None
@@ -657,7 +669,7 @@ class StoreFDRepository(IFDRepository):
                     )
                 )[0]
             except Exception as ex:
-                failure = ex
+                failure, failure_cause = str(ex), str(ex) or type(ex).__name__
                 logger.warning(
                     f"Could not read file descriptor {fr.message_id} for "
                     f"{fr.name} from the acting store {fr.store}: {ex}"
@@ -698,7 +710,7 @@ class StoreFDRepository(IFDRepository):
                     )
                 )[0]
         except Exception as ex:
-            failure = ex
+            failure, failure_cause = str(ex), str(ex) or type(ex).__name__
             logger.warning(
                 f"Could not read file descriptor {fr.message_id} for "
                 f"{fr.name} from the primary store: {ex}"
@@ -756,7 +768,7 @@ class StoreFDRepository(IFDRepository):
         if failure is not None:
             raise TechnicalError(
                 f"The file descriptor of {fr.name} could not be read: {failure}",
-                cause=str(failure) or type(failure).__name__,
+                cause=failure_cause,
             )
         return None
 

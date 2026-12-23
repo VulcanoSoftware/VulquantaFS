@@ -431,43 +431,52 @@ class TelegramStore(MessageBroker, IStore):
     ) -> SentFileMessage:
         """Turn an uploaded part into a channel message, retrying until it is."""
         last: Optional[Exception] = None
-        logger.info(
-            "Telegram upload of %s: publishing the %d-byte message",
-            name,
-            size,
-        )
-        for attempt in range(1, MAX_SEND_ATTEMPTS + 1):
-            try:
-                send = uploader.send(self.private_file_channel)
-                # A large message can take longer to publish than an
-                # individual upload chunk. Recovery has no SFTP client
-                # waiting for CLOSE, so let the transport's RPC timeout
-                # apply rather than aborting after the short failover bound.
-                message = await (
-                    send if background else bounded_part(f"the send of {name}", send)
-                )
-                if background:
-                    logger.info(
-                        "Telegram published %s as message %d in channel %s",
-                        name,
-                        message.message_id,
-                        self.private_file_channel,
+        try:
+            logger.info(
+                "Telegram upload of %s: publishing the %d-byte message",
+                name,
+                size,
+            )
+            for attempt in range(1, MAX_SEND_ATTEMPTS + 1):
+                try:
+                    send = uploader.send(self.private_file_channel)
+                    # A large message can take longer to publish than an
+                    # individual upload chunk. Recovery has no SFTP client
+                    # waiting for CLOSE, so let the transport's RPC timeout
+                    # apply rather than aborting after the short failover bound.
+                    message = await (
+                        send
+                        if background
+                        else bounded_part(f"the send of {name}", send)
                     )
-                return SentFileMessage(message_id=message.message_id, size=size)
-            except RpcTimeoutError:
-                raise
-            except Exception as ex:
-                last = ex
-                logger.error(
-                    f"Exception occurred when sending file {name}: {ex}. "
-                    f"Waiting {SEND_RETRY_INTERVAL} seconds before retrying "
-                    f"(attempt {attempt}/{MAX_SEND_ATTEMPTS})."
-                )
-                await asyncio.sleep(SEND_RETRY_INTERVAL)
-        raise TechnicalError(
-            f"Could not send the message of file {name} after "
-            f"{MAX_SEND_ATTEMPTS} attempts: {last}"
-        ) from last
+                    if background:
+                        logger.info(
+                            "Telegram published %s as message %d in channel %s",
+                            name,
+                            message.message_id,
+                            self.private_file_channel,
+                        )
+                    return SentFileMessage(message_id=message.message_id, size=size)
+                except RpcTimeoutError:
+                    raise
+                except Exception as ex:
+                    last = ex
+                    logger.error(
+                        f"Exception occurred when sending file {name}: {ex}. "
+                        f"Waiting {SEND_RETRY_INTERVAL} seconds before retrying "
+                        f"(attempt {attempt}/{MAX_SEND_ATTEMPTS})."
+                    )
+                    await asyncio.sleep(SEND_RETRY_INTERVAL)
+            raise TechnicalError(
+                f"Could not send the message of file {name} after "
+                f"{MAX_SEND_ATTEMPTS} attempts: {last}"
+            ) from last
+        finally:
+            # However this ends -- success, failure, or cancelled while waiting --
+            # the kept error's traceback holds this frame: let go of it, or the
+            # two keep each other (and what the frame holds) alive until a full
+            # garbage collection.
+            last = None
 
     @property
     def read_slots(self) -> int:
@@ -636,33 +645,40 @@ class TelegramStore(MessageBroker, IStore):
         await uploader.upload()
 
         last: Optional[Exception] = None
-        for attempt in range(1, MAX_SEND_ATTEMPTS + 1):
-            try:
-                message = await bounded_part(
-                    f"the edit of the document of message {message_id}",
-                    uploader.client.edit_message_media(
-                        EditMessageMediaReq(
-                            chat=self.private_file_channel,
-                            message_id=message_id,
-                            file=uploader.get_uploaded_file(),
-                        )
-                    ),
-                )
-                return message.message_id
-            except RpcTimeoutError:
-                raise
-            except Exception as ex:
-                last = ex
-                logger.error(
-                    f"Exception occurred when editing document of message "
-                    f"{message_id}: {ex}. Waiting {SEND_RETRY_INTERVAL} seconds "
-                    f"before retrying (attempt {attempt}/{MAX_SEND_ATTEMPTS})."
-                )
-                await asyncio.sleep(SEND_RETRY_INTERVAL)
-        raise TechnicalError(
-            f"Could not edit the document of message {message_id} after "
-            f"{MAX_SEND_ATTEMPTS} attempts: {last}"
-        ) from last
+        try:
+            for attempt in range(1, MAX_SEND_ATTEMPTS + 1):
+                try:
+                    message = await bounded_part(
+                        f"the edit of the document of message {message_id}",
+                        uploader.client.edit_message_media(
+                            EditMessageMediaReq(
+                                chat=self.private_file_channel,
+                                message_id=message_id,
+                                file=uploader.get_uploaded_file(),
+                            )
+                        ),
+                    )
+                    return message.message_id
+                except RpcTimeoutError:
+                    raise
+                except Exception as ex:
+                    last = ex
+                    logger.error(
+                        f"Exception occurred when editing document of message "
+                        f"{message_id}: {ex}. Waiting {SEND_RETRY_INTERVAL} seconds "
+                        f"before retrying (attempt {attempt}/{MAX_SEND_ATTEMPTS})."
+                    )
+                    await asyncio.sleep(SEND_RETRY_INTERVAL)
+            raise TechnicalError(
+                f"Could not edit the document of message {message_id} after "
+                f"{MAX_SEND_ATTEMPTS} attempts: {last}"
+            ) from last
+        finally:
+            # However this ends -- success, failure, or cancelled while waiting --
+            # the kept error's traceback holds this frame: let go of it, or the
+            # two keep each other (and what the frame holds) alive until a full
+            # garbage collection.
+            last = None
 
     @property
     def deletes_on_remove(self) -> bool:

@@ -491,6 +491,56 @@ class TestWritePath:
                 )
             except TechnicalError:
                 pass
+            await asyncio.sleep(0.05)
+        assert cycles == []
+
+    async def test_a_skipped_primary_and_a_failed_mirror_leave_no_cycle(self):
+        """The primary is skipped (breaker open, the tee'd mirror live) and
+        the mirror fails: the mirror's error is raised, and no local of the
+        tee may keep holding it."""
+        from tests.fakes.cycles import cyclic_frames
+
+        tg, dc = telegram_like(), discord_like()
+        dc.fail = {"upload"}
+        stack = Stack(tg, dc)
+        stack.mirror_group.mark_primary_dead()
+
+        async def source():
+            yield DATA
+
+        with cyclic_frames("vulquantafs/core/") as cycles:
+            try:
+                await stack.fc_repo.save(
+                    FileMessageFromStream.new(stream=source(), size=-1, name="a.bin")
+                )
+            except TechnicalError:
+                pass
+            # Let the finished store tasks go, so only a real cycle remains.
+            await asyncio.sleep(0.05)
+        assert "upload" not in tg.calls  # the primary really was skipped
+        assert cycles == []
+
+    async def test_a_download_that_fails_over_leaves_no_cycle_behind(self):
+        """The primary fails and the mirror serves the read; with both down
+        the read fails. Either way the kept error must not hold the
+        download's frames (and chunks) in a cycle."""
+        from tests.fakes.cycles import cyclic_frames
+
+        tg, dc = telegram_like(), discord_like()
+        stack = await Stack(tg, dc).init()
+        await stack.put("a.bin", DATA)
+        tg.fail = {"download_file"}
+        with cyclic_frames("vulquantafs/") as cycles:
+            assert await stack.read("a.bin") == DATA
+            await asyncio.sleep(0.05)
+        assert cycles == []
+        dc.fail = {"download_file"}
+        with cyclic_frames("vulquantafs/") as cycles:
+            try:
+                await stack.read("a.bin")
+            except Exception:
+                pass
+            await asyncio.sleep(0.05)
         assert cycles == []
 
     async def test_disconnect_cancels_the_producer_and_all_store_uploads(self, mocker):

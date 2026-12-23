@@ -63,7 +63,13 @@ class MessageBroker:
             self.__requests.append(Request(ids, future))
             if self.__task is None:
                 self.__task = loop.create_task(self.__collect())
-        return await future
+        try:
+            return await future
+        finally:
+            # A failed future holds its error, and the error raised here
+            # holds this frame through its traceback: drop the future, or
+            # the pair stays alive until a full garbage collection.
+            del future
 
     @property
     def __bots_count(self) -> int:
@@ -152,26 +158,35 @@ class MessageBroker:
     async def __fetch_batch(self, ids: Tuple[int, ...]) -> GetMessagesResp:
         """Send one batch, moving to the next bot on failure."""
         e: Optional[Exception] = None
-        bot = self.tdlib.next_bot
-        for _ in range(self.__bots_count):
-            try:
-                return await asyncio.wait_for(
-                    bot.get_messages(
-                        GetMessagesReq(chat=self.private_file_channel, message_ids=ids)
-                    ),
-                    ATTEMPT_TIMEOUT_S,
-                )
-            except Exception as ex:
-                e = ex
-                name = await self.__bot_name(bot)
-                logger.error(
-                    f"{name} failed to get messages: {ex!r}, retrying with next bot..."
-                )
-                bot = self.tdlib.next_bot
-        if e is None:
-            raise RuntimeError("no bot was available to get messages")
-        logger.error(f"All bots failed to get messages: {e}")
-        raise e
+        try:
+            bot = self.tdlib.next_bot
+            for _ in range(self.__bots_count):
+                try:
+                    return await asyncio.wait_for(
+                        bot.get_messages(
+                            GetMessagesReq(
+                                chat=self.private_file_channel, message_ids=ids
+                            )
+                        ),
+                        ATTEMPT_TIMEOUT_S,
+                    )
+                except Exception as ex:
+                    e = ex
+                    name = await self.__bot_name(bot)
+                    logger.error(
+                        f"{name} failed to get messages: {ex!r}, retrying with next bot..."
+                    )
+                    bot = self.tdlib.next_bot
+            if e is None:
+                raise RuntimeError("no bot was available to get messages")
+            logger.error(f"All bots failed to get messages: {e}")
+            raise e
+        finally:
+            # However this ends -- success, failure, or cancelled while waiting --
+            # the kept error's traceback holds this frame: let go of it, or the
+            # two keep each other (and what the frame holds) alive until a full
+            # garbage collection.
+            e = None
 
     @staticmethod
     async def __bot_name(bot: ITDLibClient) -> str:

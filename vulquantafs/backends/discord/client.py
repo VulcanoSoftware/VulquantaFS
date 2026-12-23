@@ -464,28 +464,35 @@ async def login_as_bot(
     is left open.
     """
     last: Optional[Exception] = None
-    for attempt in range(1, max_attempts + 1):
-        bot = _new_bot()
-        try:
-            await bot.login(token)
-            await _connect(bot)
-            return bot
-        except Exception as ex:
-            await bot.close()
-            if not is_transient(ex):
-                raise
-            last = ex
-            if attempt == max_attempts:
-                break
-            delay = min(retry_interval * attempt, 60.0)
-            logger.warning(
-                f"Discord login failed ({ex}); "
-                f"attempt {attempt}/{max_attempts}, retrying in {delay:.0f}s"
-            )
-            await asyncio.sleep(delay)
-    raise TechnicalError(
-        f"Discord login failed after {max_attempts} attempts: {last}"
-    ) from last
+    try:
+        for attempt in range(1, max_attempts + 1):
+            bot = _new_bot()
+            try:
+                await bot.login(token)
+                await _connect(bot)
+                return bot
+            except Exception as ex:
+                await bot.close()
+                if not is_transient(ex):
+                    raise
+                last = ex
+                if attempt == max_attempts:
+                    break
+                delay = min(retry_interval * attempt, 60.0)
+                logger.warning(
+                    f"Discord login failed ({ex}); "
+                    f"attempt {attempt}/{max_attempts}, retrying in {delay:.0f}s"
+                )
+                await asyncio.sleep(delay)
+        raise TechnicalError(
+            f"Discord login failed after {max_attempts} attempts: {last}"
+        ) from last
+    finally:
+        # However this ends -- success, failure, or cancelled while waiting --
+        # the kept error's traceback holds this frame: let go of it, or the
+        # two keep each other (and what the frame holds) alive until a full
+        # garbage collection.
+        last = None
 
 
 # Set while a deletion runs: the simulated outage was applied to the

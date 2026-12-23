@@ -303,16 +303,16 @@ class StoreFileContentRepository(IFileContentRepository):
         error: Exception = TechnicalError("No data store uploaded the complete stream")
         if isinstance(sent, Exception):
             error = sent
-        elif sent is None:
-            for outcome in mirrors.values():
-                if isinstance(outcome, Exception):
-                    error = outcome
-                break
+        elif sent is None and isinstance(
+            first := next(iter(mirrors.values()), None), Exception
+        ):
+            error = first
         # The error's traceback runs through this frame. Drop every local
         # that holds it or another store's error first: otherwise frame and
         # error keep each other -- and the failed uploads' buffers -- alive
         # until a full garbage collection, which large byte buffers alone
         # never trigger (one failed upload left ~10 MB behind this way).
+        first = None
         del result, mirrors, sent, tee
         try:
             raise error
@@ -575,61 +575,72 @@ class StoreFileContentRepository(IFileContentRepository):
         sources = layout.candidates[part_idx]
         served = 0
         last_ex: Optional[Exception] = None
-        for idx, (store, mid) in enumerate(sources):
-            if store.key in stalled:
-                continue
-            can_fail_over = has_other_layout or any(
-                other.key not in stalled for other, _ in sources[idx + 1 :]
-            )
-            deadline = PIECE_FAILOVER_TIMEOUT_S if can_fail_over else None
-            if (
-                store is self._store
-                and self._mirror_group is not None
-                and self._mirror_group.primary_dead()
-            ):
-                # The breaker has taken this store away. No failover is
-                # possible when this is the only copy, but even with one
-                # waiting the full failover window on a store the breaker
-                # already condemns stacks the read past the 20 s a client
-                # gives a silent transfer: the field test showed one file
-                # spend 8 s on the parts check and then 10 s here, and
-                # FileZilla dropped the transfer in between. Bound the
-                # read the same either way; the failover starts at once.
-                deadline = (
-                    min(deadline, DEAD_STORE_READ_TIMEOUT_S)
-                    if deadline is not None
-                    else DEAD_STORE_READ_TIMEOUT_S
+        try:
+            for idx, (store, mid) in enumerate(sources):
+                if store.key in stalled:
+                    continue
+                can_fail_over = has_other_layout or any(
+                    other.key not in stalled for other, _ in sources[idx + 1 :]
                 )
-            try:
-                async with asyncio.timeout(deadline):
-                    resp = await store.download_file(mid, begin + served, end)
+                deadline = PIECE_FAILOVER_TIMEOUT_S if can_fail_over else None
+                if (
+                    store is self._store
+                    and self._mirror_group is not None
+                    and self._mirror_group.primary_dead()
+                ):
+                    # The breaker has taken this store away. No failover is
+                    # possible when this is the only copy, but even with one
+                    # waiting the full failover window on a store the breaker
+                    # already condemns stacks the read past the 20 s a client
+                    # gives a silent transfer: the field test showed one file
+                    # spend 8 s on the parts check and then 10 s here, and
+                    # FileZilla dropped the transfer in between. Bound the
+                    # read the same either way; the failover starts at once.
+                    deadline = (
+                        min(deadline, DEAD_STORE_READ_TIMEOUT_S)
+                        if deadline is not None
+                        else DEAD_STORE_READ_TIMEOUT_S
+                    )
                 try:
-                    while True:
-                        async with asyncio.timeout(deadline):
-                            chunk = await anext(resp.chunks, None)
-                        if chunk is None:
-                            break
-                        yield chunk
-                        served += len(chunk)
-                finally:
-                    await aclose_content(resp.chunks)
-                return
-            except Exception as ex:
-                if isinstance(ex, TimeoutError) and can_fail_over:
-                    stalled.add(store.key)
-                last_ex = ex
-                if store is self._store and self._mirror_group and is_store_outage(ex):
-                    self._mirror_group.mark_primary_dead()
-                logger.warning(
-                    f"Downloading part {part_idx} (message {mid}) of layout "
-                    f"'{layout.label}' from store {store.key} failed: "
-                    f"{str(ex) or type(ex).__name__}"
-                )
-        if last_ex:
-            raise last_ex
-        raise TechnicalError(
-            f"No download source available for part {part_idx} ({layout.label})"
-        )
+                    async with asyncio.timeout(deadline):
+                        resp = await store.download_file(mid, begin + served, end)
+                    try:
+                        while True:
+                            async with asyncio.timeout(deadline):
+                                chunk = await anext(resp.chunks, None)
+                            if chunk is None:
+                                break
+                            yield chunk
+                            served += len(chunk)
+                    finally:
+                        await aclose_content(resp.chunks)
+                    return
+                except Exception as ex:
+                    if isinstance(ex, TimeoutError) and can_fail_over:
+                        stalled.add(store.key)
+                    last_ex = ex
+                    if (
+                        store is self._store
+                        and self._mirror_group
+                        and is_store_outage(ex)
+                    ):
+                        self._mirror_group.mark_primary_dead()
+                    logger.warning(
+                        f"Downloading part {part_idx} (message {mid}) of layout "
+                        f"'{layout.label}' from store {store.key} failed: "
+                        f"{str(ex) or type(ex).__name__}"
+                    )
+            if last_ex:
+                raise last_ex
+            raise TechnicalError(
+                f"No download source available for part {part_idx} ({layout.label})"
+            )
+        finally:
+            # However this ends -- success, failure, or cancelled while waiting --
+            # the kept error's traceback holds this frame: let go of it, or the
+            # two keep each other (and what the frame holds) alive until a full
+            # garbage collection.
+            last_ex = None
 
     def _stream_layout(
         self,
@@ -774,33 +785,40 @@ class StoreFileContentRepository(IFileContentRepository):
         async def stream() -> AsyncIterator[bytes]:
             served = 0
             last_ex: Optional[Exception] = None
-            stalled: set[str] = set()
-            for i, layout in enumerate(layouts):
-                if begin + served > last:
-                    return
-                content = self._stream_layout(
-                    layout,
-                    version_id,
-                    begin + served,
-                    end,
-                    stalled,
-                    i + 1 < len(layouts),
-                )
-                try:
-                    async for chunk in content:
-                        yield chunk
-                        served += len(chunk)
-                    return
-                except Exception as ex:
-                    last_ex = ex
-                    logger.warning(
-                        f"Layout '{layout.label}' of {name}@{version_id} failed after "
-                        f"{served} bytes: {ex}; trying the next one"
+            try:
+                stalled: set[str] = set()
+                for i, layout in enumerate(layouts):
+                    if begin + served > last:
+                        return
+                    content = self._stream_layout(
+                        layout,
+                        version_id,
+                        begin + served,
+                        end,
+                        stalled,
+                        i + 1 < len(layouts),
                     )
-                finally:
-                    await aclose_content(content)
-            if last_ex:
-                raise last_ex
+                    try:
+                        async for chunk in content:
+                            yield chunk
+                            served += len(chunk)
+                        return
+                    except Exception as ex:
+                        last_ex = ex
+                        logger.warning(
+                            f"Layout '{layout.label}' of {name}@{version_id} failed after "
+                            f"{served} bytes: {ex}; trying the next one"
+                        )
+                    finally:
+                        await aclose_content(content)
+                if last_ex:
+                    raise last_ex
+            finally:
+                # However this ends -- success, failure, or cancelled while waiting --
+                # the kept error's traceback holds this frame: let go of it, or the
+                # two keep each other (and what the frame holds) alive until a full
+                # garbage collection.
+                last_ex = None
 
         return stream()
 

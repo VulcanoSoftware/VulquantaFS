@@ -196,6 +196,47 @@ class WedgedBot(FakeBot):
         return await super().get_messages(req)
 
 
+class _FreshFailure(FakeBot):
+    """Raises a new error each time, as a real client does (a shared
+    instance gets its traceback replaced and hides the cycle)."""
+
+    async def get_messages(self, req) -> GetMessagesResp:
+        self.batches.append(tuple(sorted(req.message_ids)))
+        raise RuntimeError("down")
+
+
+class TestNoCycleAfterFailure:
+    """A kept bot error holds the batch's frame through its traceback: it
+    must be dropped once another bot answers, and after the last one
+    fails, or the pair waits for a full garbage collection."""
+
+    @pytest.mark.asyncio
+    async def test_after_the_next_bot_answers(self):
+        from tests.fakes.cycles import cyclic_frames
+
+        broker = _broker(_FreshFailure("a"), FakeBot("b"))
+        with cyclic_frames("backends/telegram/broker.py") as cycles:
+            await broker.get_messages([7])
+            await asyncio.sleep(0.1)
+        assert cycles == []
+
+    @pytest.mark.asyncio
+    async def test_after_every_bot_failed(self):
+        from tests.fakes.cycles import cyclic_frames
+
+        broker = _broker(
+            _FreshFailure("a"),
+            _FreshFailure("b"),
+        )
+        with cyclic_frames("backends/telegram/broker.py") as cycles:
+            try:
+                await broker.get_messages([8])
+            except Exception:
+                pass
+            await asyncio.sleep(0.1)
+        assert cycles == []
+
+
 class TestSilentSender:
     """A silent sender must hold the single collector task no longer
 

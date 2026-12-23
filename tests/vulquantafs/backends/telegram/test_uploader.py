@@ -1097,3 +1097,47 @@ class TestStreamedUploadFailurePropagation:
             for worker in workers:
                 worker.cancel()
             await asyncio.gather(upload, *workers, return_exceptions=True)
+
+
+class TestStreamedFailureLeavesNoCycle:
+    """A worker's error is kept for the caller and in its task; its
+    traceback holds the worker's frame and the uploader. Those references
+    must go when the upload ends, or every failed upload's parts stay alive
+    until a full garbage collection (a simulated Telegram outage)."""
+
+    @pytest.mark.parametrize("fail_after", [0, 3])
+    async def test_failed_streamed_upload(self, mocker, fail_after):
+        from tests.fakes.cycles import cyclic_frames
+        from vulquantafs.backends.telegram import uploader as uploader_module
+
+        # Real (tiny) waits: the workers must interleave as they do live.
+        mocker.patch.object(uploader_module, "RETRY_BASE_DELAY", 0.001)
+
+        calls = []
+
+        async def save(*args, **kwargs):
+            calls.append(1)
+            if len(calls) > fail_after:
+                raise RuntimeError("telegram is unavailable (simulated)")
+            return SaveFilePartResp(success=True)
+
+        client = mocker.AsyncMock(spec=ITDLibClient)
+        client.save_big_file_part = mocker.AsyncMock(side_effect=save)
+        client.save_file_part = mocker.AsyncMock(side_effect=save)
+
+        async def source():
+            for _ in range(64):
+                yield b"y" * 65536
+
+        with cyclic_frames("backends/telegram/uploader.py") as cycles:
+            uploader = FileUploader(
+                client=client,
+                file_msg=FileMessageFromStream.new(stream=source(), size=-1, name="g"),
+            )
+            try:
+                await uploader.upload()
+            except Exception:
+                pass
+            # Let cancelled workers finish unwinding inside the measurement.
+            await asyncio.sleep(0.3)
+        assert cycles == []

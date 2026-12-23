@@ -150,23 +150,31 @@ class DiscordStore(IStore):
     async def _retry(self, what: str, action):
         """Run ``action()`` again on transient failures, with backoff."""
         last: Optional[Exception] = None
-        for attempt in range(1, self._max_retries + 1):
-            try:
-                return await action()
-            except Exception as ex:
-                if not is_transient(ex):
-                    raise
-                last = ex
-                delay = min(self._retry_interval * attempt, 60.0)
-                logger.warning(
-                    f"{what} in Discord store {self.key} failed ({ex}); "
-                    f"attempt {attempt}/{self._max_retries}, retrying in {delay:.0f}s"
-                )
-                await asyncio.sleep(delay)
-        raise TechnicalError(
-            f"{what} in Discord store {self.key} failed after "
-            f"{self._max_retries} attempts: {last}"
-        ) from last
+        try:
+            for attempt in range(1, self._max_retries + 1):
+                try:
+                    return await action()
+                except Exception as ex:
+                    if not is_transient(ex):
+                        raise
+                    last = ex
+                    delay = min(self._retry_interval * attempt, 60.0)
+                    logger.warning(
+                        f"{what} in Discord store {self.key} failed ({ex}); "
+                        f"attempt {attempt}/{self._max_retries}, retrying in "
+                        f"{delay:.0f}s"
+                    )
+                    await asyncio.sleep(delay)
+            raise TechnicalError(
+                f"{what} in Discord store {self.key} failed after "
+                f"{self._max_retries} attempts: {last}"
+            ) from last
+        finally:
+            # However this ends (success, failure, cancelled mid-backoff):
+            # the kept error's traceback holds this frame and with it
+            # ``action`` -- an upload's whole part. Without letting go, the
+            # pair stays alive until a full garbage collection.
+            last = None
 
     # -- who sent what -----------------------------------------------------
 
