@@ -271,7 +271,13 @@ class MirrorGroup:
                 continue
             try:
                 if sizes is None or len(sizes) != len(message_ids):
+                    # Reads the source: a failure here says nothing about
+                    # the mirror, so it does not start the mirror's cooldown.
                     sizes = await self._part_sizes(source, message_ids)
+            except Exception as ex:
+                self._handle_write_error(ch.key, "content parts", ex)
+                continue
+            try:
                 if self._fits_aligned(ch.store, source, sizes):
                     res.mirrors[ch.key] = await self._copy_to(
                         ch, source, message_ids, sizes, cache, name
@@ -283,6 +289,9 @@ class MirrorGroup:
                 self._fd_mirror_dead_until.pop(ch.key, None)
                 self.mark_store_alive(ch.key)
             except Exception as ex:
+                # A failed copy into the mirror: no acting store for the
+                # next writes either, like a failed acting upload.
+                self.mark_store_dead(ch.key)
                 self._handle_write_error(ch.key, "content parts", ex)
         return res
 
@@ -383,7 +392,11 @@ class MirrorGroup:
         a replica, independent of the primary (write-back distribution)."""
         from vulquantafs.core.local_cache import FileMessageFromCache
 
-        sent = await target.store.upload(FileMessageFromCache.new(local, name))
+        try:
+            sent = await target.store.upload(FileMessageFromCache.new(local, name))
+        except Exception:
+            self.mark_store_dead(target.key)
+            raise
         self.mark_store_alive(target.key)
         return Replica(
             message_ids=[m.message_id for m in sent],

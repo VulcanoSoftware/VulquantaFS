@@ -953,6 +953,21 @@ class TestWriteFailover:
         stream = await client.file_api.retrieve(fr, 0, -1, "a.txt")
         assert b"".join([chunk async for chunk in stream]) == b"data"
 
+    async def test_a_failed_replication_upload_starts_the_cooldown(self):
+        client, tg, dc, _ = await make_client()
+        group = client.mirror_group
+        assert group is not None
+        await client.file_api.upload(
+            tree(client), FileMessageFromBuffer.new(buffer=b"data", name="a.txt")
+        )
+        fr = tree(client).find_file("a.txt")
+        version = (await client.file_api.desc(fr)).get_latest_version()
+        dc.fail = set(PRIMARY_DOWN)
+
+        await group.mirror_parts(version.message_ids, None)
+
+        assert group.store_dead(dc.key)
+
     async def test_a_failed_content_upload_does_not_block_descriptor_failover(self):
         client, tg, dc, _ = await make_client()
         group = client.mirror_group

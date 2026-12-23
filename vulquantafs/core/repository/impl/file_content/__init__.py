@@ -234,9 +234,14 @@ class StoreFileContentRepository(IFileContentRepository):
             group.mark_primary_alive()
             return sent
 
-        # Skip a dead primary only while a mirror may still take the write:
-        # with every mirror down too, the primary is the one chance left.
-        skip_primary = group.primary_dead() and bool(group.acting_candidates())
+        # Skip a dead primary only while a tee'd mirror may still take the
+        # write: with every one of them cooling down too, the primary is the
+        # one chance left. Mirrors outside the tee get no stream (they are
+        # copied from the primary afterwards), so they cannot save it.
+        teed = set(tee.store_keys)
+        skip_primary = group.primary_dead() and any(
+            ch.key in teed for ch in group.acting_candidates()
+        )
         result = await tee.run(
             self._store.key,
             None if skip_primary else primary,

@@ -453,6 +453,23 @@ class TestWritePath:
         assert all(part.store == dc.key for part in sent)
         assert b"".join(dc.document_of(part.message_id) for part in sent) == DATA
 
+    async def test_a_live_mirror_outside_the_tee_does_not_skip_the_primary(self):
+        """The tee'd mirror is cooling down; the server-side-copy mirror is
+        live but gets no stream, so it cannot take the write: the primary
+        (perhaps back already) is tried rather than skipped."""
+        tg, spare, dc = telegram_like(), telegram_spare(), discord_like()
+        stack = Stack(tg, spare, dc)
+        group = stack.mirror_group
+        assert [ch.key for ch in group.tee_targets()] == [dc.key]
+        group.mark_primary_dead()
+        group.mark_store_dead(dc.key)
+
+        sent = await stack.fc_repo.save(FileMessageFromBuffer.new(DATA, "a.bin"))
+
+        assert "upload" in tg.calls
+        assert all(part.store in (None, "", tg.key) for part in sent)
+        assert not group.primary_dead()
+
     async def test_disconnect_cancels_the_producer_and_all_store_uploads(self, mocker):
         tg, dc = telegram_like(), discord_like()
         stack = Stack(tg, dc)
