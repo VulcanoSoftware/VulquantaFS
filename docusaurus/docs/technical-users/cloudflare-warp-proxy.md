@@ -85,33 +85,41 @@ This writes `wgcf-account.toml` (the registration) and `wgcf-profile.conf` (the 
 
 ### 4. Configure the proxy
 
+This also makes a random password and prints it. You need it in the steps below.
+
 ```bash
-cat > /etc/wireproxy/wireproxy.conf <<'CONF'
+PROXY_PASSWORD="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
+cat > /etc/wireproxy/wireproxy.conf <<CONF
 WGConfig = /etc/wireproxy/wgcf-profile.conf
 
 [Socks5]
 BindAddress = 0.0.0.0:40000
-# Username = vulquantafs
-# Password = a-long-random-password
+Username = vulquantafs
+Password = $PROXY_PASSWORD
 CONF
 wireproxy -n -c /etc/wireproxy/wireproxy.conf
+echo "Proxy password: $PROXY_PASSWORD"
 ```
 
-The last command has to print `Config OK`.
+The check has to print `Config OK`. The password stays readable in `/etc/wireproxy/wireproxy.conf`.
 
-:::warning Do not leave the port open
-`0.0.0.0` makes the proxy reachable for Docker containers, but also for everyone who can reach your server. Without a password, strangers can send traffic through it. Set `Username` and `Password`, close port 40000 in your firewall for everything except Docker, or do both. Never forward the port in your router. If VulquantaFS does not run in Docker, use `127.0.0.1:40000` instead.
+:::warning Keep the password
+`0.0.0.0` makes the proxy reachable for Docker containers, but also for everyone who can reach your server. The password keeps strangers from sending traffic through it. SOCKS5 does not encrypt the password, so never forward port 40000 in your router. If VulquantaFS does not run in Docker, use `127.0.0.1:40000` instead.
 :::
 
-With `ufw` active, this lets in only containers on Docker's default network. The rules go to the top of the list, so an older rule for the port cannot overrule them:
+A firewall is a good second lock. With `ufw`, first remove every older rule for the port, then let in only containers on Docker's default network:
 
 ```bash
+ufw status numbered          # look for lines with 40000
+# ufw delete NUMBER          # once per line; the numbers shift each time
 ufw prepend deny 40000/tcp
 ufw prepend allow in on docker0 to any port 40000 proto tcp
 ufw status numbered
 ```
 
-The list has to show the `docker0` rule above the `DENY` rule. A Compose project has its own network, with an interface named `br-` and the first 12 characters of the network ID from `docker network ls`; use that name instead of `docker0`. The name changes when the network is created again.
+Afterwards the `docker0` rule and the `DENY` rules have to be the only ones for port 40000, with `docker0` on top. A Compose project has its own network, with an interface named `br-` and the first 12 characters of the network ID from `docker network ls`; use that name instead of `docker0`. The name changes when the network is created again.
+
+To be sure, try the address of the server from another device: `curl -m 5 -x socks5h://SERVER:40000 https://www.cloudflare.com/cdn-cgi/trace` must fail there.
 
 ### 5. Start it at boot
 
@@ -149,10 +157,10 @@ systemctl enable --now wireproxy
 
 ### 6. Test it
 
-If you set a password, put `user:password@` in front of the address.
+In a new shell, first set `PROXY_PASSWORD` to the password from step 4.
 
 ```bash
-curl -x socks5h://127.0.0.1:40000 https://www.cloudflare.com/cdn-cgi/trace
+curl -x "socks5h://vulquantafs:$PROXY_PASSWORD@127.0.0.1:40000" https://www.cloudflare.com/cdn-cgi/trace
 ```
 
 `warp=on` means that the tunnel works. `ip=` shows the address other services see.
@@ -162,7 +170,7 @@ curl -x socks5h://127.0.0.1:40000 https://www.cloudflare.com/cdn-cgi/trace
 ```bash
 URL='https://speed.cloudflare.com/__down?bytes=50000000'
 curl -o /dev/null -w 'direct: %{speed_download} bytes/s\n' "$URL"
-curl -o /dev/null -w 'WARP:   %{speed_download} bytes/s\n' -x socks5h://127.0.0.1:40000 "$URL"
+curl -o /dev/null -w 'WARP:   %{speed_download} bytes/s\n' -x "socks5h://vulquantafs:$PROXY_PASSWORD@127.0.0.1:40000" "$URL"
 ```
 
 Multiply by 8 for bits. Run it a few times, because single results differ a lot.
@@ -173,14 +181,14 @@ Multiply by 8 for bits. Run it a few times, because single results differ a lot.
 network:
   proxies:
     telegram:
-      url: socks5h://host.docker.internal:40000
+      url: socks5h://vulquantafs:PASSWORD@host.docker.internal:40000
       kill_switch: true
     discord:
-      url: socks5h://host.docker.internal:40000
+      url: socks5h://vulquantafs:PASSWORD@host.docker.internal:40000
       kill_switch: true
 ```
 
-- With a password: `socks5h://vulquantafs:a-long-random-password@host.docker.internal:40000`.
+- Replace `PASSWORD` with the one from step 4.
 - On Linux the container needs `--add-host=host.docker.internal:host-gateway`, see [A proxy on the Docker host](./proxies.md#a-proxy-on-the-docker-host). Outside Docker, use `127.0.0.1`.
 - `socks5h` (with the `h`) also sends the DNS lookups through the tunnel.
 - With `kill_switch: true` VulquantaFS refuses to start when the proxy is unreachable, instead of connecting directly.
