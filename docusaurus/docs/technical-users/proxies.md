@@ -8,6 +8,8 @@ description: Route Telegram, Discord, GitHub and GitLab traffic through per-serv
 
 Each outgoing service can use its own proxy. Without a `network:` block nothing changes.
 
+No proxy yet? [Free proxy with Cloudflare WARP](./cloudflare-warp-proxy.md) sets one up from scratch.
+
 ```yaml
 network:
   enabled: true            # master switch, default true
