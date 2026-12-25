@@ -103,12 +103,15 @@ The last command has to print `Config OK`.
 `0.0.0.0` makes the proxy reachable for Docker containers, but also for everyone who can reach your server. Without a password, strangers can send traffic through it. Set `Username` and `Password`, close port 40000 in your firewall for everything except Docker, or do both. Never forward the port in your router. If VulquantaFS does not run in Docker, use `127.0.0.1:40000` instead.
 :::
 
-With `ufw` active, this lets in only Docker's usual address range:
+With `ufw` active, this lets in only containers on Docker's default network. The rules go to the top of the list, so an older rule for the port cannot overrule them:
 
 ```bash
-ufw allow from 172.16.0.0/12 to any port 40000 proto tcp
-ufw deny 40000/tcp
+ufw prepend deny 40000/tcp
+ufw prepend allow in on docker0 to any port 40000 proto tcp
+ufw status numbered
 ```
+
+The list has to show the `docker0` rule above the `DENY` rule. A Compose project has its own network, with an interface named `br-` and the first 12 characters of the network ID from `docker network ls`; use that name instead of `docker0`. The name changes when the network is created again.
 
 ### 5. Start it at boot
 
