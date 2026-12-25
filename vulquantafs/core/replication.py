@@ -548,10 +548,29 @@ class ReplicationWorker:
         if self._client.metadata_api:
             self._client.metadata_api.request_push()
 
-    def _is_large(self, path: str) -> bool:
+    def _is_large(self, path: str) -> Optional[bool]:
+        """Whether ``path`` belongs in the lane for large files; ``None``
+        when the tree does not know its size (``stat_in_metadata`` off)."""
         fr = find_file(self._client.dir_api.root, path)
-        stat = fr.stat if fr is not None else None
-        return stat is not None and stat.size >= LARGE_FILE_BYTES
+        if fr is None:
+            return False
+        return None if fr.stat is None else fr.stat.size >= LARGE_FILE_BYTES
+
+    async def _process_unless_large(self, path: str) -> Optional[bool]:
+        """Process a file of unknown size; ``None``, with nothing done, when
+        its descriptor says that it is a large one."""
+        fr = find_file(self._client.dir_api.root, path)
+        fd_repo = self._client.fd_repo
+        if fr is not None and fd_repo is not None:
+            try:
+                fd = await fd_repo.get(fr, include_all_versions=True, validate=False)  # type: ignore[call-arg]
+                sizes = [version.size for version in fd.get_versions()]
+            except Exception:
+                # The replication itself runs into the same and reports it.
+                sizes = []
+            if max(sizes, default=0) >= LARGE_FILE_BYTES:
+                return None
+        return await self.process_one(path)
 
     async def run_once(self) -> int:
         """Process everything that is ready, files queued meanwhile
@@ -565,12 +584,13 @@ class ReplicationWorker:
         wakeup.clear()
         waiting: Deque[str] = deque(i.path for i in self._queue.ready(self.name))
         large: Deque[str] = deque()
-        running: Dict["asyncio.Task[bool]", str] = {}
-        large_running: Set["asyncio.Task[bool]"] = set()
+        running: Dict["asyncio.Task[Optional[bool]]", str] = {}
+        large_running: Set["asyncio.Task[Optional[bool]]"] = set()
         done = 0
 
-        def start(path: str) -> "asyncio.Task[bool]":
-            task = asyncio.create_task(self.process_one(path))
+        def start(path: str, measure: bool = False) -> "asyncio.Task[Optional[bool]]":
+            work = self._process_unless_large if measure else self.process_one
+            task: "asyncio.Task[Optional[bool]]" = asyncio.create_task(work(path))
             running[task] = path
             return task
 
@@ -585,8 +605,9 @@ class ReplicationWorker:
                 )
                 while waiting and len(running) - len(large_running) < limit:
                     path = waiting.popleft()
-                    if not self._is_large(path):
-                        start(path)
+                    is_large = self._is_large(path)
+                    if not is_large:
+                        start(path, measure=is_large is None)
                     elif len(large_running) < LARGE_CONCURRENCY:
                         large_running.add(start(path))
                     else:
@@ -603,9 +624,12 @@ class ReplicationWorker:
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 for task in finished:
-                    del running[task]
+                    path = running.pop(task)
                     large_running.discard(task)
-                    done += task.result()
+                    if (result := task.result()) is None:
+                        large.append(path)
+                    else:
+                        done += result
                 if wakeup.is_set() and not waiting:
                     wakeup.clear()
                     known = {*large, *running.values()}

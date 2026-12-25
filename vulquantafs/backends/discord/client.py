@@ -599,7 +599,8 @@ async def _keep_connected(bot: discord.Client) -> None:
                 raise
             if time.monotonic() - opened > GATEWAY_RETRY_MAX_S:
                 failures = 0
-            failures += 1
+            # Capped: the power below would outgrow a float in a long outage.
+            failures = min(failures + 1, 16)
             delay = min(GATEWAY_RETRY_BASE_S * 2 ** (failures - 1), GATEWAY_RETRY_MAX_S)
             logger.warning(
                 "The Discord gateway session broke (%s: %s); opening it again "

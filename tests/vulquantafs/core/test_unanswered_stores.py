@@ -202,6 +202,21 @@ class TestSlowMirror:
         assert branch.too_slow
         assert "going on without it" in caplog.text
 
+    async def test_two_blocking_mirrors_share_one_allowance(self, monkeypatch):
+        """One after the other they kept the client waiting twice as long."""
+        monkeypatch.setattr(tee_module, "STALL_LIMIT_S", 0.5)
+        branches = [TeeBranch(key, 4096) for key in ("dc", "dc2")]
+        source = FileMessageFromStream.new(_bytes(b"z" * 40_000), name="big")
+        tee = TeeUpload(
+            TeeFileMessage.wrap(source, branches),
+            {"dc": self._stuck, "dc2": self._stuck},
+        )
+        result = await asyncio.wait_for(
+            tee.run("tg", self._primary, 4096, grace_s=5.0), 0.9
+        )
+        assert cast(list, result.primary)[0].size == 40_000
+        assert all(branch.too_slow for branch in branches)
+
     async def test_strict_mirroring_waits(self):
         tee, _ = self._tee(self._stuck)
         with pytest.raises(asyncio.TimeoutError):
@@ -302,7 +317,9 @@ class TestReplicationPool:
             queue.enqueue("fs", f"/{name}")
         dir_api = type("D", (), {"root": root})()
         client = type(
-            "C", (), {"name": "fs", "metadata_api": None, "dir_api": dir_api}
+            "C",
+            (),
+            {"name": "fs", "metadata_api": None, "fd_repo": None, "dir_api": dir_api},
         )()
         return ReplicationWorker(client, queue)
 
@@ -334,6 +351,37 @@ class TestReplicationPool:
         gate.set()
         assert await asyncio.wait_for(run, 2) == 5
         assert done[-2:] == ["/big", "/big2"]
+
+    async def test_a_large_file_is_recognised_without_stats(
+        self, tmp_path, monkeypatch
+    ):
+        """``stat_in_metadata`` is off by default: only the descriptor knows."""
+        monkeypatch.setattr("vulquantafs.core.replication.HEAL_CONCURRENCY", 1)
+        sizes = {"big": 10 << 30, "big2": 10 << 30, "a": 1}
+        worker = self._worker(tmp_path, sizes)
+
+        class Repo:
+            async def get(self, fr, **kwargs):
+                version = type("V", (), {"size": sizes[fr.name]})()
+                return type("F", (), {"get_versions": lambda self: [version]})()
+
+        worker._client.fd_repo = Repo()  # type: ignore[assignment]
+        for ref in worker._client.dir_api.root.find_files():
+            ref.stat = None
+        gate, started = asyncio.Event(), []
+
+        async def process(path):
+            started.append(path)
+            if path != "/a":
+                await gate.wait()
+            return True
+
+        worker.process_one = process  # type: ignore[method-assign]
+        run = asyncio.create_task(worker.run_once())
+        await asyncio.sleep(0.05)
+        assert started == ["/big", "/a"]
+        gate.set()
+        assert await asyncio.wait_for(run, 5) == 3
 
     async def test_it_steps_back_while_clients_transfer(self, tmp_path):
         worker = self._worker(tmp_path, {f"f{i}": 1 for i in range(6)})

@@ -102,18 +102,22 @@ class TeeBranch:
         return self._hungry and not self._detached
 
     async def feed(
-        self, data: bytes, on_stall: Optional[Callable[["TeeBranch"], bool]] = None
+        self,
+        data: bytes,
+        on_stall: Optional[Callable[["TeeBranch"], bool]] = None,
+        since: Optional[float] = None,
     ) -> None:
         """Queue ``data``; waits while the branch is full.
 
         A chunk larger than the whole capacity is admitted into an empty
         branch, so a producer with big reads never deadlocks. ``on_stall``
         is asked, once the consumer took nothing for ``STALL_LIMIT_S``,
-        whether to drop the branch rather than wait on.
+        whether to drop the branch rather than wait on. ``since`` is when
+        the client started waiting, if that was before this call.
         """
         if not data or self._detached:
             return
-        waiting_since = time.monotonic()
+        waiting_since = time.monotonic() if since is None else since
         async with self._changed:
             while (
                 self._buffered
@@ -185,6 +189,8 @@ class TeeFileMessage(UploadableFileMessage):
     _fed: int = field(init=False, default=0)
     # Decides about a branch that holds up the stream; ``None``: wait for it.
     on_stall: Optional[Callable[[TeeBranch], bool]] = field(init=False, default=None)
+    # How long the previous read was held up by a branch that was dropped.
+    _held_up: float = field(init=False, default=0.0)
 
     @classmethod
     def wrap(
@@ -217,8 +223,14 @@ class TeeFileMessage(UploadableFileMessage):
         data = await self.inner.read(length)
         if data:
             self._fed += len(data)
+            # One allowance for all branches together, and for the read after
+            # a dropped one: the client waits for the sum, not for each.
+            since = time.monotonic() - self._held_up
+            slow = sum(branch.too_slow for branch in self.branches)
             for branch in self.branches:
-                await branch.feed(data, self.on_stall)
+                await branch.feed(data, self.on_stall, since)
+            dropped = sum(branch.too_slow for branch in self.branches) > slow
+            self._held_up = time.monotonic() - since if dropped else 0.0
         if not data or (self._total >= 0 and self._fed >= self._total):
             await self.finish()
         return data
