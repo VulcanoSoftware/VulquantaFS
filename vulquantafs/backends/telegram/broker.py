@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from functools import reduce
 from typing import Dict, List, Optional, Set, Tuple
 
+from vulquantafs.errors import is_unreachable
 from vulquantafs.reqres import GetMessagesReq, GetMessagesResp, MessageResp
 from vulquantafs.utils.message_cache import channel_cache
 
@@ -143,10 +144,17 @@ class MessageBroker:
             result = [
                 None if mid in foreign else messages_map.get(mid) for mid in r.ids
             ]
-            # A request is only failed when nothing it asked for came back;
-            # one unusable id must not hide the messages next to it.
-            error = next((failures[mid] for mid in r.ids if mid in failures), None)
-            if error is not None and not any(msg is not None for msg in result):
+            # A refused id is reported as missing next to the messages that
+            # did come back: one unusable id must not hide the others. An id
+            # Telegram gave no answer about is not missing, though. Reporting
+            # it so (because the message cache still held its neighbours)
+            # declared a 10 GB file gone for the length of an outage, so any
+            # unanswered id fails the request.
+            errors = [failures[mid] for mid in r.ids if mid in failures]
+            error = next(filter(is_unreachable, errors), None)
+            if error is None and errors and not any(msg is not None for msg in result):
+                error = errors[0]
+            if error is not None:
                 r.future.set_exception(error)
             else:
                 r.future.set_result(result)
@@ -205,7 +213,9 @@ class MessageBroker:
         is down still costs one request per batch. Only when every bot
         refuses the batch is it split and each half tried on its own: a
         single id the channel rejects then fails just the requests that
-        asked for it instead of every request in the window.
+        asked for it instead of every request in the window. When Telegram
+        cannot be reached, halves would fare no better: only what the
+        message cache holds is served.
         """
         if not ids:
             return {}, {}
@@ -215,6 +225,10 @@ class MessageBroker:
         except Exception as ex:
             if len(ordered) == 1:
                 return {}, {ordered[0]: ex}
+            if is_unreachable(ex):
+                cached = channel_cache(self.private_file_channel).id.gets(ordered)
+                known = {msg.message_id: msg for msg in cached if msg is not None}
+                return known, {mid: ex for mid in ordered if mid not in known}
             middle = len(ordered) // 2
             found: Dict[int, MessageResp] = {}
             failed: Dict[int, Exception] = {}

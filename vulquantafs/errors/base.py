@@ -67,6 +67,24 @@ class AggregatedError(Exception):
         super().__init__("\n".join(str(e) for e in errors))
 
 
+def is_unreachable(ex: BaseException) -> bool:
+    """Whether ``ex`` says that the store gave no answer at all.
+
+    Narrower than :func:`is_store_outage`: a timeout or a broken connection,
+    not a refusal. What was asked for may well exist, so it must never be
+    reported as missing on the strength of such an error.
+    """
+    seen: set = set()
+    current: Optional[BaseException] = ex
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, (RpcTimeoutError, OSError, EOFError)):
+            # OSError covers TimeoutError and ConnectionError.
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
 def is_store_outage(ex: BaseException) -> bool:
     """Whether ``ex`` says the store is unreachable, not that a request failed.
 

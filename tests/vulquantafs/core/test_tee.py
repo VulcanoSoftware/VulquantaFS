@@ -974,7 +974,8 @@ class TestHealThroughput:
             await worker.run_once()
 
     def client_of_stack_only(self) -> object:
-        return type("C", (), {"name": "fs", "metadata_api": None})()
+        dir_api = type("D", (), {"root": TGFSDirectory.root_dir()})()
+        return type("C", (), {"name": "fs", "metadata_api": None, "dir_api": dir_api})()
 
 
 class TestPrimaryGrace:
@@ -1008,7 +1009,7 @@ class TestPrimaryGrace:
             await asyncio.sleep(primary_delay)
             return []
 
-        return await tee.run("tg", primary, 4096, primary_grace_s=grace)
+        return await tee.run("tg", primary, 4096, grace_s=grace)
 
     async def test_a_slow_primary_is_cut_after_the_grace(self):
         result = await asyncio.wait_for(self._run(5.0, 0.05), 2)
@@ -1056,9 +1057,7 @@ class TestPrimaryGraceTwoMirrors:
             await asyncio.sleep(30)
             return []
 
-        result = await asyncio.wait_for(
-            tee.run("tg", primary, 4096, primary_grace_s=0.05), 2
-        )
+        result = await asyncio.wait_for(tee.run("tg", primary, 4096, grace_s=0.05), 2)
         assert isinstance(result.primary, TechnicalError)
         assert isinstance(result.mirrors["dc"], Replica)
         assert isinstance(result.mirrors["dc2"], TechnicalError)

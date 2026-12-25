@@ -504,7 +504,9 @@ class TestWriteFailover:
         config = Config.from_dict(raw)
         mocker.patch.object(TransferConfig, "tee_buffer_bytes", 4096)
         mocker.patch.object(TransferConfig, "parallel_download_threshold_bytes", 8192)
-        mocker.patch("vulquantafs.backends.discord.store.LIVE_PART_TIMEOUT_S", 0.15)
+        mocker.patch("vulquantafs.core.tee.STALL_LIMIT_S", 0.15)
+        mocker.patch("vulquantafs.core.tee.STALL_CHECK_S", 0.02)
+        mocker.patch("vulquantafs.core.repository.impl.file_content.TEE_GRACE_S", 0.15)
         mocker.patch("vulquantafs.core.multisource.PIECE_FAILOVER_TIMEOUT_S", 0.15)
         mocker.patch(
             "vulquantafs.core.repository.impl.file_content.PIECE_FAILOVER_TIMEOUT_S",

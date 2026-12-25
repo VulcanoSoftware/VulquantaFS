@@ -534,3 +534,50 @@ class TestSimulatedOutageError:
         finally:
             faults.install(None)
             faults.reset()
+
+
+class TestGatewayReconnect:
+    """discord.py gives up on errors it does not know, like a proxy that
+    refused the connection for a moment; every bot stayed offline then."""
+
+    class _Bot:
+        def __init__(self, outcomes, ready=True):
+            self.outcomes = list(outcomes)
+            self.ready = ready
+            self.connects = 0
+
+        def is_ready(self):
+            return self.ready
+
+        def is_closed(self):
+            return False
+
+        async def connect(self):
+            self.connects += 1
+            if (outcome := self.outcomes.pop(0)) is not None:
+                raise outcome
+
+    async def _run(self, bot, monkeypatch):
+        from vulquantafs.backends.discord import client
+
+        monkeypatch.setattr(client, "GATEWAY_RETRY_BASE_S", 0.0)
+        await asyncio.wait_for(client._keep_connected(bot), 2)
+
+    async def test_a_broken_session_is_opened_again(self, monkeypatch):
+        from vulquantafs import netproxy
+
+        proxy_error = netproxy.client_errors()[0]("proxy refused")
+        bot = self._Bot([proxy_error, asyncio.IncompleteReadError(b"", 2), None])
+        await self._run(bot, monkeypatch)
+        assert bot.connects == 3
+
+    async def test_a_fatal_error_is_not_repeated(self, monkeypatch):
+        bot = self._Bot([ValueError("bad intents")])
+        with pytest.raises(ValueError):
+            await self._run(bot, monkeypatch)
+
+    async def test_the_login_decides_before_the_first_session(self, monkeypatch):
+        bot = self._Bot([ConnectionError("refused")], ready=False)
+        with pytest.raises(ConnectionError):
+            await self._run(bot, monkeypatch)
+        assert bot.connects == 1

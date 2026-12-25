@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import time
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -88,6 +89,11 @@ def _to_message_resp(message: discord.Message) -> MessageResp:
 SIMULATED_OUTAGE_ERROR = aiohttp.ClientOSError
 
 
+# Pause before a broken gateway session is opened again, doubling per failure.
+GATEWAY_RETRY_BASE_S = 5.0
+GATEWAY_RETRY_MAX_S = 300.0
+
+
 def is_transient(ex: Exception) -> bool:
     """Whether a retry of the failed request is likely to succeed.
 
@@ -107,7 +113,19 @@ def is_transient(ex: Exception) -> bool:
         if 400 <= status < 500:
             return False
     return isinstance(
-        ex, (asyncio.TimeoutError, ConnectionError, IOError, *netproxy.client_errors())
+        ex,
+        (
+            asyncio.TimeoutError,
+            ConnectionError,
+            IOError,
+            # A connection that broke halfway is no OSError in aiohttp
+            # ("Server disconnected"): left out, one dropped connection threw
+            # away a replication that had been running for over an hour.
+            aiohttp.ClientConnectionError,
+            aiohttp.ClientPayloadError,
+            EOFError,
+            *netproxy.client_errors(),
+        ),
     )
 
 
@@ -560,13 +578,46 @@ def _new_bot() -> discord.Client:
     return bot
 
 
+async def _keep_connected(bot: discord.Client) -> None:
+    """Run the gateway session, opening it again when it breaks for good.
+
+    discord.py reconnects by itself, but only after the errors it knows. A
+    proxy that refuses the connection for a moment raises one it does not,
+    which ended the session of every bot until the next restart.
+    """
+    was_ready = False
+    failures = 0
+    while True:
+        opened = time.monotonic()
+        try:
+            await bot.connect()
+            return
+        except Exception as ex:
+            was_ready = was_ready or bot.is_ready()
+            # Before the first session the login's own retries decide.
+            if not was_ready or bot.is_closed() or not is_transient(ex):
+                raise
+            if time.monotonic() - opened > GATEWAY_RETRY_MAX_S:
+                failures = 0
+            failures += 1
+            delay = min(GATEWAY_RETRY_BASE_S * 2 ** (failures - 1), GATEWAY_RETRY_MAX_S)
+            logger.warning(
+                "The Discord gateway session broke (%s: %s); opening it again "
+                "in %.0fs",
+                type(ex).__name__,
+                ex,
+                delay,
+            )
+        await asyncio.sleep(delay)
+
+
 async def _connect(bot: discord.Client) -> None:
     """Open the gateway session in the background and wait until it is ready.
 
     ``wait_until_ready`` alone would hang forever if the connection
     fails, so the connect task is watched as well and its error raised.
     """
-    connect = asyncio.get_running_loop().create_task(bot.connect())
+    connect = asyncio.get_running_loop().create_task(_keep_connected(bot))
     ready = asyncio.ensure_future(bot.wait_until_ready())
     done, _ = await asyncio.wait({connect, ready}, return_when=asyncio.FIRST_COMPLETED)
     if connect in done and not ready.done():

@@ -5,6 +5,7 @@ import asyncio
 from typing import AsyncIterator, Dict, List, Optional
 from unittest.mock import AsyncMock
 
+import aiohttp
 import discord
 import pytest
 
@@ -22,6 +23,7 @@ from vulquantafs.reqres import (
     FileMessageFromStream,
     MessageResp,
 )
+from vulquantafs.utils import priority
 from vulquantafs.utils.message_cache import channel_cache
 
 CHANNEL = 4242
@@ -498,46 +500,44 @@ class TestUpload:
         # Slots (3) + the part being read + a little slack; the file is 3072 MiB.
         assert peak < 16 * part
 
-    async def test_live_upload_fails_over_when_a_background_send_holds_the_slot(
-        self, bot, mocker
-    ):
-        mocker.patch(
-            "vulquantafs.backends.discord.store.LIVE_PART_TIMEOUT_S", 0.05, create=True
-        )
+    async def test_a_client_finds_a_slot_beside_a_background_copy(self, bot, mocker):
+        """A large file being replicated held every slot, and each upload of
+        a client waited until it was given up on."""
         real = bot.send_file
-        entered = asyncio.Event()
         resume = asyncio.Event()
         store = DiscordStore(
-            [bot], CHANNEL, max_part_bytes=10, max_concurrent_uploads=1
+            [bot], CHANNEL, max_part_bytes=10, max_concurrent_uploads=4
         )
+        held = 0
 
         async def send(channel_id, data, name, caption=""):
+            nonlocal held
             if name.endswith("background"):
-                entered.set()
+                held += 1
                 await resume.wait()
             return await real(channel_id, data, name, caption)
 
         mocker.patch.object(bot, "send_file", side_effect=send)
-
-        async def source():
-            yield b"new part"
-
-        background = asyncio.create_task(
-            store.upload(FileMessageFromBuffer.new(b"old part", "background"))
-        )
+        with priority.background():
+            background = asyncio.create_task(
+                store.upload(FileMessageFromBuffer.new(b"x" * 100, "background"))
+            )
         try:
-            await asyncio.wait_for(entered.wait(), 1)
-            mirrored = FileMessageFromStream.new(source(), name="live")
-            mirrored.failover = True
-            with pytest.raises(TechnicalError, match="no free upload slot"):
-                await asyncio.wait_for(store.upload(mirrored), 1)
+            await asyncio.sleep(0.01)
+            assert held == 2
+            live = FileMessageFromBuffer.new(b"new part", "live")
+            assert len(await asyncio.wait_for(store.upload(live), 1)) == 1
             assert not background.done()
         finally:
             resume.set()
             sent = await asyncio.wait_for(background, 1)
-        assert len(sent) == 1
-        retried = await store.upload(FileMessageFromStream.new(source(), name="live"))
-        assert len(retried) == 1
+        assert len(sent) == 10
+
+    async def test_a_continued_copy_numbers_its_parts_on(self, store, bot):
+        message = FileMessageFromBuffer.new(b"x" * 20, "f")
+        message.first_part = 21
+        sent = await store.upload(message)
+        assert bot.messages[sent[0].message_id]["name"] == "[part21]f"
 
     async def test_transient_failures_are_retried(self, store, bot):
         bot.fail_next["send_file"] = [RateLimited(), RateLimited()]
@@ -732,6 +732,10 @@ class TestTransientClassification:
         assert is_transient(RateLimited())
         assert not is_transient(Forbidden())
         assert is_transient(ConnectionError())
+        # What aiohttp raises for a connection that broke halfway.
+        assert is_transient(aiohttp.ServerDisconnectedError())
+        assert is_transient(aiohttp.ClientPayloadError())
+        assert is_transient(asyncio.IncompleteReadError(b"", 4))
         assert not is_transient(ValueError())
 
 

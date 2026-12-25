@@ -9,7 +9,11 @@ from vulquantafs.core.local_cache import (
     StagedFileMessage,
     version_cache_for,
 )
-from vulquantafs.core.mirror import MirrorGroup, MirrorStore
+from vulquantafs.core.mirror import (
+    PRIMARY_SLOW_SECONDS,
+    MirrorGroup,
+    MirrorStore,
+)
 from vulquantafs.core.model import TGFSFileVersion
 from vulquantafs.core.multisource import (
     PIECE_FAILOVER_TIMEOUT_S,
@@ -27,6 +31,7 @@ from vulquantafs.reqres import (
     UploadableFileMessage,
     aclose_content,
 )
+from vulquantafs.utils import priority
 from vulquantafs.utils.prefetching_chain import prefetching_chain
 
 logger = logging.getLogger(__name__)
@@ -41,7 +46,7 @@ LIVE_TEE_BUFFER_BYTES = 1024 * 1024
 # on the mirror instead: SFTP clients give up on an unanswered CLOSE after
 # about 20 s (FileZilla's default), and the replication queue brings the
 # version to the primary later.
-TEE_PRIMARY_GRACE_S = 10.0
+TEE_GRACE_S = 10.0
 
 # How many parts of one file are fetched at a time. Each part may itself
 # be split across bots, so this multiplies with the per-message
@@ -134,6 +139,10 @@ class StoreFileContentRepository(IFileContentRepository):
         return self._cache
 
     async def save(self, file_msg: UploadableFileMessage) -> List[SentFileMessage]:
+        with priority.transfer():
+            return await self._save(file_msg)
+
+    async def _save(self, file_msg: UploadableFileMessage) -> List[SentFileMessage]:
         group = self._mirror_group
         if self._tee_mirroring and group is not None:
             capacity = self._tee_buffer
@@ -246,7 +255,7 @@ class StoreFileContentRepository(IFileContentRepository):
             self._store.key,
             None if skip_primary else primary,
             capacity,
-            primary_grace_s=None if group.strict else TEE_PRIMARY_GRACE_S,
+            grace_s=None if group.strict else TEE_GRACE_S,
         )
         total = result.size
         mirrors = {
@@ -289,9 +298,13 @@ class StoreFileContentRepository(IFileContentRepository):
         if complete:
             key = next(iter(complete))
             copy = complete.pop(key)
-            # The rest of the descriptor write must also skip the failed
-            # primary, even when the transfer outlasted the breaker window.
-            group.mark_primary_dead()
+            # The descriptor that follows must skip the primary this upload
+            # just lost, even when the transfer outlasted the breaker window.
+            # One that was skipped from the start gets no new window: every
+            # upload would prolong it, and with a steady stream of files the
+            # primary stayed out of use for hours after it had recovered.
+            if not skip_primary and not group.primary_dead():
+                group.mark_primary_dead(PRIMARY_SLOW_SECONDS)
             logger.warning("Upload of %s completed on acting store %s", name, key)
             sent = [
                 SentFileMessage(message_id=mid, size=size, store=key)
@@ -624,7 +637,12 @@ class StoreFileContentRepository(IFileContentRepository):
                         and self._mirror_group
                         and is_store_outage(ex)
                     ):
-                        self._mirror_group.mark_primary_dead()
+                        if isinstance(ex, TimeoutError):
+                            # Slow for this one read: it moves on to the next
+                            # copy, the other transfers keep the primary.
+                            self._mirror_group.note_primary_silent()
+                        else:
+                            self._mirror_group.mark_primary_dead()
                     logger.warning(
                         f"Downloading part {part_idx} (message {mid}) of layout "
                         f"'{layout.label}' from store {store.key} failed: "

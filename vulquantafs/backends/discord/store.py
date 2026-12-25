@@ -37,7 +37,7 @@ from typing import (
 from lru import LRU  # type: ignore
 
 from vulquantafs.backends.base import IStore, StoreCapabilities, make_store_key
-from vulquantafs.errors import MessageNotFound, RpcTimeoutError, TechnicalError
+from vulquantafs.errors import MessageNotFound, TechnicalError
 from vulquantafs.reqres import (
     DownloadFileResp,
     FileMessageFromStream,
@@ -47,6 +47,7 @@ from vulquantafs.reqres import (
     UploadableFileMessage,
     aclose_content,
 )
+from vulquantafs.utils import priority
 from vulquantafs.utils.message_cache import channel_cache
 
 from .client import DiscordBotAPI, SentMessage, is_transient
@@ -75,10 +76,6 @@ READ_CHUNK = 1024 * 1024
 # Discord attachments have been accepted. Bound that tail per file,
 # without shrinking the bot pool available to other files.
 LIVE_PARTS_IN_FLIGHT = 2
-# A silent Discord HTTP request (including the library's retries) must not
-# hold a mirrored live upload past FileZilla's 20s inactivity timeout.
-# Standalone uploads and background copies keep the normal retry policy.
-LIVE_PART_TIMEOUT_S = 12.0
 
 # Discord's error code for an edit of a message another user sent.
 CANNOT_EDIT_FOREIGN_MESSAGE = 50005
@@ -120,7 +117,7 @@ class DiscordStore(IStore):
         self._delete_on_remove = delete_on_remove
         self._max_retries = max_retries
         self._retry_interval = retry_interval
-        self._upload_slots = asyncio.Semaphore(max_concurrent_uploads)
+        self._upload_slots = priority.PrioritySlots(max_concurrent_uploads)
         self._download_slots = asyncio.Semaphore(max_concurrent_downloads)
         self._max_concurrent_downloads = max_concurrent_downloads
         # Message id -> the bot that sent it, for edits (see the module doc).
@@ -360,7 +357,7 @@ class DiscordStore(IStore):
         return SentFileMessage(message_id=sent.message_id, size=len(data))
 
     async def _send_part_with_slot(
-        self, data: bytes, name: str, unstarted: List[int], live: bool
+        self, data: bytes, name: str, unstarted: List[int], background: bool
     ) -> SentFileMessage:
         """Send one part with the upload slot ``upload`` acquired for it and
         release the slot afterwards. ``unstarted`` counts the tasks that
@@ -368,18 +365,9 @@ class DiscordStore(IStore):
         step never reaches its ``finally``, so ``upload`` releases for it."""
         unstarted[0] -= 1
         try:
-            if not live:
-                return await self._send_part(data, name)
-            try:
-                async with asyncio.timeout(LIVE_PART_TIMEOUT_S):
-                    return await self._send_part(data, name)
-            except TimeoutError as ex:
-                raise RpcTimeoutError(
-                    f"Discord store {self.key} did not confirm {name} "
-                    f"within {LIVE_PART_TIMEOUT_S:g}s"
-                ) from ex
+            return await self._send_part(data, name)
         finally:
-            self._upload_slots.release()
+            self._upload_slots.release(background)
 
     async def upload(self, file_msg: UploadableFileMessage) -> List[SentFileMessage]:
         """Send ``file_msg`` as parts of at most ``max_part_bytes``.
@@ -389,14 +377,16 @@ class DiscordStore(IStore):
         read only once a slot is free for it, so at most
         ``max_concurrent_uploads`` parts are in memory. A live stream also
         limits its per-file backlog so a late client CLOSE doesn't wait
-        for an entire bot pool's worth of bytes.
+        for an entire bot pool's worth of bytes. How long a slow upload may
+        hold up a client that is served by another store as well is the
+        tee's business: only it knows how the others are doing.
         """
         await file_msg.open()
         file_name = file_msg.file_name()
         size = file_msg.get_size()
         tasks: List[asyncio.Task[SentFileMessage]] = []
         unstarted = [0]
-        live = size < 0 and file_msg.failover and not file_msg.background
+        background = file_msg.background or priority.in_background()
         try:
             index = 0
             remaining = size
@@ -406,21 +396,14 @@ class DiscordStore(IStore):
                 limit = self._max_part_bytes
                 if size >= 0:
                     limit = min(limit, remaining)
-                try:
-                    async with asyncio.timeout(LIVE_PART_TIMEOUT_S if live else None):
-                        await self._upload_slots.acquire()
-                except TimeoutError as ex:
-                    raise RpcTimeoutError(
-                        f"Discord store {self.key} has no free upload slot "
-                        f"after {LIVE_PART_TIMEOUT_S:g}s for {file_name}"
-                    ) from ex
+                await self._upload_slots.acquire(background)
                 try:
                     data = await self._read_part(file_msg, limit) if limit > 0 else b""
                 except BaseException:
-                    self._upload_slots.release()
+                    self._upload_slots.release(background)
                     raise
                 if not data and index > 0:
-                    self._upload_slots.release()
+                    self._upload_slots.release(background)
                     break
                 index += 1
                 unstarted[0] += 1
@@ -428,9 +411,9 @@ class DiscordStore(IStore):
                     asyncio.create_task(
                         self._send_part_with_slot(
                             data,
-                            f"[part{index}]{file_name}",
+                            f"[part{file_msg.first_part + index - 1}]{file_name}",
                             unstarted,
-                            live=live,
+                            background,
                         )
                     )
                 )
@@ -462,7 +445,7 @@ class DiscordStore(IStore):
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             for _ in range(unstarted[0]):
-                self._upload_slots.release()
+                self._upload_slots.release(background)
             # The error raised from here runs through this frame, and a task
             # in ``tasks`` holds it (or a sibling's): drop them, or the cycle
             # keeps every buffered part alive until a full collection.

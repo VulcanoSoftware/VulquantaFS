@@ -325,3 +325,39 @@ class TestPoisonedBatch:
 
         assert result[0] is not None and result[0].message_id == 7
         assert result[1] is None
+
+
+class TestUnreachable:
+    """During an outage the message cache still answers for some ids. The
+    others are unanswered, not gone: reported as missing, a 10 GB file was
+    declared lost for as long as Telegram was away."""
+
+    @pytest.mark.asyncio
+    async def test_a_partly_cached_request_fails_as_a_whole(self):
+        channel_cache(4242).id[1] = _message(1)
+
+        class Offline(FakeBot):
+            """Like the real client: ids in the cache need no network."""
+
+            async def get_messages(self, req) -> GetMessagesResp:
+                if set(req.message_ids) <= {1}:
+                    return await super().get_messages(req)
+                raise TimeoutError("silent")
+
+        broker = _broker(Offline())
+        with pytest.raises(TimeoutError):
+            await broker.get_messages([1, 2])
+
+    @pytest.mark.asyncio
+    async def test_a_refused_id_is_still_reported_missing(self):
+        broker = _broker(FakeBot(reject=[2]))
+        found = await broker.get_messages([1, 2])
+        assert found[0] is not None and found[1] is None
+
+    @pytest.mark.asyncio
+    async def test_an_unreachable_store_is_not_asked_id_by_id(self):
+        bot = FakeBot(fail=ConnectionError("refused"))
+        broker = _broker(bot)
+        with pytest.raises(ConnectionError):
+            await broker.get_messages(list(range(1, 65)))
+        assert set(bot.batches) == {tuple(range(1, 65))}

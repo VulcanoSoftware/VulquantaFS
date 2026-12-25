@@ -550,7 +550,7 @@ class TelegramStore(MessageBroker, IStore):
         sends: List[asyncio.Task[SentFileMessage]] = []
         try:
             for i, part in enumerate(parts):
-                file_msg.name = f"[part{i + 1}]{file_name}"
+                file_msg.name = f"[part{file_msg.first_part + i}]{file_name}"
                 file_msg.size = part
                 uploader, uploaded = await self._upload_part(
                     file_msg, use_account_api=premium_upload

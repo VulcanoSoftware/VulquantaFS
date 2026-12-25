@@ -21,7 +21,10 @@ The pieces:
   stream's own EOF when it is not, never by ``close``: the Telegram
   uploader closes the message after every part.
 * :class:`TeeUpload` coordinates the producer and store tasks, then
-  returns each store's outcome.
+  returns each store's outcome. It also lets go of a store that holds up
+  the client while another one keeps pace: the client gives up after some
+  20 seconds without an acknowledgement, and a copy the slow store misses
+  can be made afterwards.
 
 Encryption sits above the repository, so the branches carry exactly
 what the primary receives: ciphertext when encryption is on.
@@ -31,9 +34,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, AsyncGenerator, Awaitable, Callable, Deque, Dict, List
+from typing import (
+    Any,
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Deque,
+    Dict,
+    List,
+    Optional,
+)
 
 from vulquantafs.errors import TechnicalError
 from vulquantafs.reqres import (
@@ -50,6 +63,12 @@ logger = logging.getLogger(__name__)
 # those extra buffers small on live streams as well as bounding the branch.
 LIVE_FEED_CHUNK_BYTES = 64 * 1024
 
+# How long a store may take no bytes, with its buffer full, while another
+# store is waiting for more. Below the client's 20 seconds of patience.
+STALL_LIMIT_S = 15.0
+# How often a blocked producer looks whether another store is waiting.
+STALL_CHECK_S = 0.5
+
 
 class TeeBranch:
     """A bounded byte queue between the source and one store."""
@@ -62,7 +81,12 @@ class TeeBranch:
         self._eof = False
         self._detached = False
         self._changed = asyncio.Condition()
-        self.has_alternative = False
+        # Whether the consumer is waiting for bytes at this moment.
+        self._hungry = False
+        self._last_taken = time.monotonic()
+        # Set once the tee gave up on this branch for being too slow; that is
+        # not a failure of the store.
+        self.too_slow = False
 
     @property
     def buffered(self) -> int:
@@ -72,21 +96,40 @@ class TeeBranch:
     def detached(self) -> bool:
         return self._detached
 
-    async def feed(self, data: bytes) -> None:
+    @property
+    def hungry(self) -> bool:
+        """Whether the store asked for bytes and the branch has none."""
+        return self._hungry and not self._detached
+
+    async def feed(
+        self, data: bytes, on_stall: Optional[Callable[["TeeBranch"], bool]] = None
+    ) -> None:
         """Queue ``data``; waits while the branch is full.
 
         A chunk larger than the whole capacity is admitted into an empty
-        branch, so a producer with big reads never deadlocks.
+        branch, so a producer with big reads never deadlocks. ``on_stall``
+        is asked, once the consumer took nothing for ``STALL_LIMIT_S``,
+        whether to drop the branch rather than wait on.
         """
         if not data or self._detached:
             return
+        waiting_since = time.monotonic()
         async with self._changed:
             while (
                 self._buffered
                 and self._buffered + len(data) > self._capacity
                 and not self._detached
             ):
-                await self._changed.wait()
+                if on_stall is None:
+                    await self._changed.wait()
+                    continue
+                try:
+                    async with asyncio.timeout(STALL_CHECK_S):
+                        await self._changed.wait()
+                except TimeoutError:
+                    idle = time.monotonic() - max(waiting_since, self._last_taken)
+                    if idle >= STALL_LIMIT_S and on_stall(self):
+                        self._drop()
             if self._detached:
                 return
             self._chunks.append(data)
@@ -104,22 +147,30 @@ class TeeBranch:
         """Drop the branch: queued bytes are discarded, a waiting producer
         goes on, a waiting consumer gets an error."""
         async with self._changed:
-            self._detached = True
-            self._chunks.clear()
-            self._buffered = 0
-            self._changed.notify_all()
+            self._drop()
+
+    def _drop(self) -> None:
+        self._detached = True
+        self._chunks.clear()
+        self._buffered = 0
+        self._changed.notify_all()
 
     async def stream(self) -> AsyncGenerator[bytes, None]:
         while True:
             async with self._changed:
-                while not self._chunks and not self._eof and not self._detached:
-                    await self._changed.wait()
+                self._hungry = True
+                try:
+                    while not self._chunks and not self._eof and not self._detached:
+                        await self._changed.wait()
+                finally:
+                    self._hungry = False
                 if self._detached:
                     raise TechnicalError(f"tee branch {self.key} was detached")
                 if not self._chunks:
                     return
                 data = self._chunks.popleft()
                 self._buffered -= len(data)
+                self._last_taken = time.monotonic()
                 self._changed.notify_all()
             yield data
 
@@ -132,6 +183,8 @@ class TeeFileMessage(UploadableFileMessage):
     branches: List[TeeBranch] = field(init=False)
     _total: int = field(init=False)
     _fed: int = field(init=False, default=0)
+    # Decides about a branch that holds up the stream; ``None``: wait for it.
+    on_stall: Optional[Callable[[TeeBranch], bool]] = field(init=False, default=None)
 
     @classmethod
     def wrap(
@@ -165,7 +218,7 @@ class TeeFileMessage(UploadableFileMessage):
         if data:
             self._fed += len(data)
             for branch in self.branches:
-                await branch.feed(data)
+                await branch.feed(data, self.on_stall)
         if not data or (self._total >= 0 and self._fed >= self._total):
             await self.finish()
         return data
@@ -231,23 +284,21 @@ class TeeUpload:
         primary_key: str,
         upload_primary: PrimaryUpload | None,
         capacity: int,
-        primary_grace_s: float | None = None,
+        grace_s: float | None = None,
     ) -> TeeResult:
         """Feed all stores independently from a single, forward-only source.
 
-        ``primary_grace_s``: once the whole source is read and a mirror holds
-        a complete copy, the primary gets this much longer; a primary still
-        busy then is cancelled, so the caller can complete on the mirror.
-        ``None`` waits for the primary however long it takes."""
+        ``grace_s``: once the whole source is read and one store holds a
+        complete copy, the others get this much longer; the ones still busy
+        then are cancelled, so the caller can complete on what is there. A
+        store that blocks the source while another one waits for bytes is
+        cancelled as well. ``None`` waits for every store however long it
+        takes."""
         primary_branch = TeeBranch(primary_key, capacity)
         size = self.message.get_size()
         source_finished = False
         if upload_primary is not None:
             self.message.branches.insert(0, primary_branch)
-        # The mirror tasks start on the next event-loop turn. Tell each
-        # backend whether this upload has another potential data copy.
-        for branch in self.message.branches:
-            branch.has_alternative = len(self.message.branches) > 1
 
         async def primary() -> List[SentFileMessage] | None:
             if upload_primary is None:
@@ -258,7 +309,6 @@ class TeeUpload:
             msg.tags = self.message.tags
             msg.task_tracker = self.message.task_tracker
             msg.version_id = self.message.version_id
-            msg.failover = primary_branch.has_alternative
             try:
                 return await upload_primary(msg)
             finally:
@@ -291,6 +341,27 @@ class TeeUpload:
 
         producer = asyncio.create_task(produce())
         primary_task = asyncio.create_task(primary())
+
+        def give_up(branch: TeeBranch) -> bool:
+            if not any(other.hungry for other in self.message.branches):
+                # Nobody would get on without it.
+                return False
+            logger.warning(
+                "Store %s took no bytes of %s for %.0fs while another store was "
+                "waiting for them (%d bytes in); going on without it, its copy "
+                "follows in the background",
+                branch.key,
+                self.message.file_name(),
+                STALL_LIMIT_S,
+                self.message.fed,
+            )
+            branch.too_slow = True
+            (primary_task if branch is primary_branch else tasks[branch.key]).cancel()
+            return True
+
+        tasks = self._tasks
+        if grace_s is not None:
+            self.message.on_stall = give_up
         consumers = asyncio.gather(
             primary_task, *self._tasks.values(), return_exceptions=True
         )
@@ -300,8 +371,8 @@ class TeeUpload:
             # If every store stopped, don't leave the producer blocked
             # waiting for the client to send more data.
             total = await producer if producer in done or source_finished else None
-            if primary_grace_s is not None and total is not None:
-                await self._bound_primary(primary_task, total, primary_grace_s)
+            if grace_s is not None and total is not None:
+                await self._bound_stragglers(primary_task, total, grace_s, size < 0)
             await consumers
             if primary_task.cancelled():
                 outcome: BaseException | None = TechnicalError(
@@ -326,50 +397,61 @@ class TeeUpload:
             # the tasks, that cycle keeps the branch buffers alive until a
             # full garbage collection. The outcomes were taken above.
             self._tasks = {}
+            self.message.on_stall = None
 
-    async def _bound_primary(
-        self, primary_task: "asyncio.Task[Any]", total: int, grace_s: float
+    async def _bound_stragglers(
+        self,
+        primary_task: "asyncio.Task[Any]",
+        total: int,
+        grace_s: float,
+        live: bool,
     ) -> None:
-        mirrors = list(self._tasks.values())
-        if not mirrors or primary_task.done():
-            return
+        """Stop the stores that keep the caller waiting although another one
+        holds the complete copy.
 
-        def complete(t: "asyncio.Task[Replica]") -> bool:
+        With the primary's copy complete, only a live upload (an SFTP client
+        waiting for its CLOSE) is spared the wait for a late mirror. Any other
+        upload has buffered more by then than a mirror can take in the grace,
+        and stopping it would throw away nearly the whole copy."""
+
+        def complete(t: "asyncio.Task[Any]") -> bool:
             if not t.done() or t.cancelled() or t.exception() is not None:
                 return False
             r = t.result()
+            if t is primary_task:
+                return r is not None and sum(m.size for m in r) == total
             return r.size == total and len(r.message_ids) == len(r.part_sizes)
 
-        # The grace starts as soon as *one* mirror holds the complete copy
-        # (a second, slow mirror does not delay it), or never: the primary
-        # finishing, or every mirror ending without a complete copy, leaves
-        # the usual wait.
-        pending: set = set(mirrors)
-        while not primary_task.done() and not any(complete(t) for t in mirrors):
-            if not pending:
-                return
+        # The grace starts as soon as *one* store holds the complete copy, or
+        # never: every store ending without one leaves the usual wait.
+        stores = [primary_task, *self._tasks.values()]
+        pending: set = {t for t in stores if not t.done()}
+        while pending and not any(complete(t) for t in stores):
             _, pending = await asyncio.wait(
-                pending | {primary_task}, return_when=asyncio.FIRST_COMPLETED
+                pending, return_when=asyncio.FIRST_COMPLETED
             )
-            pending.discard(primary_task)
-        if primary_task.done():
+        if pending and (live or primary_task in pending):
+            _, pending = await asyncio.wait(pending, timeout=grace_s)
+            if not live and primary_task not in pending:
+                return
+        else:
             return
-        done, _ = await asyncio.wait({primary_task}, timeout=grace_s)
-        if done:
+        if not pending:
             return
+        late = [key for key, task in self._tasks.items() if task in pending]
+        if primary_task in pending:
+            late.insert(0, "the primary")
         logger.warning(
-            "Primary store did not finish %s within %.0fs after a mirror held "
-            "the complete copy; completing on the mirror",
+            "%s did not finish %s within %.0fs after another store held the "
+            "complete copy; completing without, the copy follows in the "
+            "background",
+            ", ".join(late),
             self.message.file_name(),
             grace_s,
         )
-        # Completing on the mirror: the primary and every mirror still
-        # running are stopped (the replication queue copies the version into
-        # them later), so nothing holds the caller any longer.
-        late = [primary_task, *(t for t in mirrors if not t.done())]
-        for task in late:
+        for task in pending:
             task.cancel()
-        await asyncio.gather(*late, return_exceptions=True)
+        await asyncio.gather(*pending, return_exceptions=True)
 
     async def collect(self) -> Dict[str, Replica | Exception]:
         """Wait for every mirror; a failed one is returned as its error."""
