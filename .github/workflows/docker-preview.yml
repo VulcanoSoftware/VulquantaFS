@@ -185,12 +185,17 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+
       - name: Push ${{ matrix.name }}
         uses: docker/build-push-action@v7
         with:
           context: .
           file: ./${{ matrix.dockerfile }}
-          platforms: linux/amd64
+          # Same platforms as the release images (docker-publish.yml); the
+          # smoke tests above ran on amd64.
+          platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.prep.outputs.push_tags }}
           # next.config.ts derives the Docker images and the Pages URL shown

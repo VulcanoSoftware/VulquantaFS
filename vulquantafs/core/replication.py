@@ -38,15 +38,18 @@ import logging
 import math
 import os
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from typing import (
     TYPE_CHECKING,
     Awaitable,
     Callable,
+    Deque,
     Dict,
     Iterable,
     List,
     Optional,
+    Set,
 )
 
 from vulquantafs.core.backfill import (
@@ -55,6 +58,7 @@ from vulquantafs.core.backfill import (
     collect_file_refs,
 )
 from vulquantafs.core.model import TGFSDirectory, TGFSFileRef
+from vulquantafs.utils import priority
 
 if TYPE_CHECKING:
     from vulquantafs.core.client import Client
@@ -69,6 +73,14 @@ RETRY_MAX_SECONDS = 15 * 60.0
 # throttle their requests fine when a few replications overlap, and a
 # backlog of tens of thousands of legacy files never drains one by one.
 HEAL_CONCURRENCY = 16
+# The same while clients are transferring: they share the uplink.
+BUSY_HEAL_CONCURRENCY = 2
+# Files from this size on are copied this many at a time, beside the others.
+LARGE_FILE_BYTES = 256 * 1024 * 1024
+LARGE_CONCURRENCY = 1
+# How often the worker looks for new files and at how busy the clients are
+# while its own files are still running.
+POOL_CHECK_S = 2.0
 
 # How many healed files are committed to the metadata in one push: each
 # push writes the whole tree to every metadata store, so a backlog may
@@ -177,7 +189,9 @@ class ReplicationQueue:
         try:
             os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
             with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(data, fh)
+                # Not ``json.dump``: that takes the pure Python encoder, ten
+                # times slower, on the event loop for every queued file.
+                fh.write(json.dumps(data))
             os.replace(tmp, self.path)
             self._last_save = time.monotonic()
             self._unsaved = False
@@ -534,16 +548,100 @@ class ReplicationWorker:
         if self._client.metadata_api:
             self._client.metadata_api.request_push()
 
+    def _is_large(self, path: str) -> Optional[bool]:
+        """Whether ``path`` belongs in the lane for large files; ``None``
+        when the tree does not know its size (``stat_in_metadata`` off)."""
+        fr = find_file(self._client.dir_api.root, path)
+        if fr is None:
+            return False
+        return None if fr.stat is None else fr.stat.size >= LARGE_FILE_BYTES
+
+    async def _process_unless_large(self, path: str) -> Optional[bool]:
+        """Process a file of unknown size; ``None``, with nothing done, when
+        its descriptor says that it is a large one."""
+        fr = find_file(self._client.dir_api.root, path)
+        fd_repo = self._client.fd_repo
+        if fr is not None and fd_repo is not None:
+            try:
+                fd = await fd_repo.get(fr, include_all_versions=True, validate=False)  # type: ignore[call-arg]
+                sizes = [version.size for version in fd.get_versions()]
+            except Exception:
+                # The replication itself runs into the same and reports it.
+                sizes = []
+            if max(sizes, default=0) >= LARGE_FILE_BYTES:
+                return None
+        return await self.process_one(path)
+
     async def run_once(self) -> int:
-        """Process everything that is ready; returns how many were done."""
-        ready = self._queue.ready(self.name)
+        """Process everything that is ready, files queued meanwhile
+        included; returns how many were done.
+
+        Each finished file makes room for the next one. Large files have a
+        lane of their own: copying one can take hours, in which the small
+        ones must not queue up behind it.
+        """
+        wakeup = self._queue.wakeup(self.name)
+        wakeup.clear()
+        waiting: Deque[str] = deque(i.path for i in self._queue.ready(self.name))
+        large: Deque[str] = deque()
+        running: Dict["asyncio.Task[Optional[bool]]", str] = {}
+        large_running: Set["asyncio.Task[Optional[bool]]"] = set()
         done = 0
-        for i in range(0, len(ready), HEAL_CONCURRENCY):
-            chunk = ready[i : i + HEAL_CONCURRENCY]
-            results = await asyncio.gather(
-                *(self.process_one(item.path) for item in chunk)
-            )
-            done += sum(1 for ok in results if ok)
+
+        def start(path: str, measure: bool = False) -> "asyncio.Task[Optional[bool]]":
+            work = self._process_unless_large if measure else self.process_one
+            task: "asyncio.Task[Optional[bool]]" = asyncio.create_task(work(path))
+            running[task] = path
+            return task
+
+        try:
+            while waiting or large or running:
+                while large and len(large_running) < LARGE_CONCURRENCY:
+                    large_running.add(start(large.popleft()))
+                limit = (
+                    min(BUSY_HEAL_CONCURRENCY, HEAL_CONCURRENCY)
+                    if priority.foreground_busy()
+                    else HEAL_CONCURRENCY
+                )
+                while waiting and len(running) - len(large_running) < limit:
+                    path = waiting.popleft()
+                    is_large = self._is_large(path)
+                    if not is_large:
+                        start(path, measure=is_large is None)
+                    elif len(large_running) < LARGE_CONCURRENCY:
+                        large_running.add(start(path))
+                    else:
+                        large.append(path)
+                if not waiting and len(running) == len(large_running):
+                    # Only large files left: don't keep the healed small ones
+                    # out of the metadata until those are through.
+                    await self._flush()
+                if not running:
+                    continue
+                finished, _ = await asyncio.wait(
+                    running,
+                    timeout=POOL_CHECK_S,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for task in finished:
+                    path = running.pop(task)
+                    large_running.discard(task)
+                    if (result := task.result()) is None:
+                        large.append(path)
+                    else:
+                        done += result
+                if wakeup.is_set() and not waiting:
+                    wakeup.clear()
+                    known = {*large, *running.values()}
+                    waiting.extend(
+                        item.path
+                        for item in self._queue.ready(self.name)
+                        if item.path not in known
+                    )
+        finally:
+            for task in running:
+                task.cancel()
+            await asyncio.gather(*running, return_exceptions=True)
         await self._flush()
         return done
 

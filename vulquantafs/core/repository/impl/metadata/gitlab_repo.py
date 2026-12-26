@@ -23,6 +23,7 @@ from urllib.parse import quote
 
 import aiohttp
 
+from vulquantafs import faults, netproxy
 from vulquantafs.config import GitlabRepoConfig
 from vulquantafs.core.model import TGFSMetadata
 from vulquantafs.core.repository.impl.metadata.gitlab_throttle import gate_for
@@ -33,6 +34,7 @@ from vulquantafs.crypto.metadata_blob import (
     is_encrypted_metadata_blob,
 )
 from vulquantafs.errors import MetadataNotInitialized, NoStoredMetadata, TechnicalError
+from vulquantafs.redact import mask_text
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +98,7 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
             self._session = aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS),
                 headers=self._headers(),
+                **netproxy.aiohttp_session_kwargs("gitlab"),
             )
         return self._session
 
@@ -107,6 +110,13 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
     def write_in_cooldown(self) -> bool:
         return self._gate.in_cooldown()
 
+    @staticmethod
+    def _proxy_kwargs() -> dict:
+        # Only an https:// proxy is a per-request setting; the others live in
+        # the session's connector.
+        proxy = netproxy.aiohttp_request_proxy("gitlab")
+        return {"proxy": proxy} if proxy else {}
+
     async def _request(
         self, method: str, url: str, *, json_body: Optional[dict] = None
     ) -> Optional[dict]:
@@ -115,7 +125,17 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
         ticket = await self._gate.acquire_async()
         answered = False
         try:
-            async with session.request(method, url, json=json_body) as resp:
+            # A simulated GitLab outage: the request fails like an
+            # unreachable server (and is handled as such below).
+            await faults.gate(
+                "gitlab", f"{method} request", aiohttp.ClientConnectionError
+            )
+            async with session.request(
+                method,
+                url,
+                json=json_body,
+                **self._proxy_kwargs(),
+            ) as resp:
                 limited = self._gate.finish(ticket, resp.status, resp.headers)
                 answered = True
                 if limited is not None:
@@ -129,8 +149,14 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
                         f"returned {resp.status}: {body[:500]}"
                     )
                 return json.loads(body) if body else {}
-        except aiohttp.ClientError as ex:
-            raise TechnicalError(f"GitLab API request failed: {ex}") from ex
+        except _request_errors() as ex:
+            # A failing proxy is a failed request like any other: it never
+            # turns into a direct connection.
+            # aiohttp puts the proxy URL, password included, in the error
+            # text of an https proxy; mask it before it reaches a log.
+            raise TechnicalError(
+                f"GitLab API request failed: {mask_text(str(ex))}"
+            ) from None
         except json.JSONDecodeError as ex:
             raise TechnicalError(f"GitLab API returned invalid JSON: {ex}") from ex
         finally:
@@ -266,3 +292,7 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
                 self._blob_key, committed, legacy_key=self._legacy_blob_key
             )
         return base64.b64decode(committed)
+
+
+def _request_errors() -> tuple[type[BaseException], ...]:
+    return (aiohttp.ClientError, *netproxy.client_errors())

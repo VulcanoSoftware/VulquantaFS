@@ -3,6 +3,7 @@ from .base import (
     RpcTimeoutError,
     TechnicalError,
     is_store_outage,
+    is_unreachable,
 )
 from .path import (
     DirectoryIsNotEmpty,
@@ -29,6 +30,7 @@ __all__ = [
     "TechnicalError",
     "PendingCommitError",
     "is_store_outage",
+    "is_unreachable",
     "RpcTimeoutError",
     "DirectoryIsNotEmpty",
     "FileOrDirectoryAlreadyExists",

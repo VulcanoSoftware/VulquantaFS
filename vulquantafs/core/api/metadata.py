@@ -394,11 +394,13 @@ class MetaDataApi:
             raise
 
     async def __finish_push(self, snapshot: int) -> None:
-        error = None
+        # Only the message: the error itself would hold this frame through
+        # its traceback (a cycle until a full garbage collection).
+        error: Optional[str] = None
         try:
             await self.__write()
         except Exception as ex:
-            error = ex
+            error = str(ex)
             logger.error("Pushing the metadata failed: %s", ex)
         self.__pushed = snapshot
         for target, future in self.__required.items():
@@ -406,7 +408,7 @@ class MetaDataApi:
                 if error is None:
                     future.set_result(None)
                 else:
-                    future.set_exception(TechnicalError(str(error)))
+                    future.set_exception(TechnicalError(error))
         async with self.__condition:
             self.__condition.notify_all()
 

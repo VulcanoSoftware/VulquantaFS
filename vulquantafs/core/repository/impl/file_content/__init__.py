@@ -9,7 +9,11 @@ from vulquantafs.core.local_cache import (
     StagedFileMessage,
     version_cache_for,
 )
-from vulquantafs.core.mirror import MirrorGroup, MirrorStore
+from vulquantafs.core.mirror import (
+    PRIMARY_SLOW_SECONDS,
+    MirrorGroup,
+    MirrorStore,
+)
 from vulquantafs.core.model import TGFSFileVersion
 from vulquantafs.core.multisource import (
     PIECE_FAILOVER_TIMEOUT_S,
@@ -27,14 +31,22 @@ from vulquantafs.reqres import (
     UploadableFileMessage,
     aclose_content,
 )
+from vulquantafs.utils import priority
 from vulquantafs.utils.prefetching_chain import prefetching_chain
 
 logger = logging.getLogger(__name__)
+
 
 # Live streams report EOF only at CLOSE. Keep the bytes between the client
 # and the store uploaders small, so CLOSE does not inherit a full batch of
 # re-uploads after the last WRITE has already been acknowledged.
 LIVE_TEE_BUFFER_BYTES = 1024 * 1024
+# A tee'd upload whose mirror copy is complete waits this long for a slow
+# primary (a Telegram flood wait, a silent connection) before it completes
+# on the mirror instead: SFTP clients give up on an unanswered CLOSE after
+# about 20 s (FileZilla's default), and the replication queue brings the
+# version to the primary later.
+TEE_GRACE_S = 10.0
 
 # How many parts of one file are fetched at a time. Each part may itself
 # be split across bots, so this multiplies with the per-message
@@ -127,6 +139,10 @@ class StoreFileContentRepository(IFileContentRepository):
         return self._cache
 
     async def save(self, file_msg: UploadableFileMessage) -> List[SentFileMessage]:
+        with priority.transfer():
+            return await self._save(file_msg)
+
+    async def _save(self, file_msg: UploadableFileMessage) -> List[SentFileMessage]:
         group = self._mirror_group
         if self._tee_mirroring and group is not None:
             capacity = self._tee_buffer
@@ -142,15 +158,11 @@ class StoreFileContentRepository(IFileContentRepository):
         # must be decided up front. The write lands there as the version's
         # own content; everything else it misses (the primary's copy, the
         # other mirrors) the replication queue brings back later.
-        candidates = (
-            self._mirror_group.acting_candidates()
-            if self._mirror_group is not None
-            and self._mirror_group.primary_dead()
-            and self._mirror_group.acting_candidates()
-            else []
-        )
-        if candidates:
-            return await self._save_acting(candidates, file_msg)
+        group = self._mirror_group
+        if group is not None and group.primary_dead():
+            acting = group.acting_store()
+            if acting is not None:
+                return await self._save_acting(acting, file_msg)
 
         # Stage the bytes on disk while they stream to the primary, so the
         # mirrors read the version from here instead of from the primary.
@@ -175,6 +187,9 @@ class StoreFileContentRepository(IFileContentRepository):
 
         try:
             res = await self._store.upload(file_msg)
+            if self._mirror_group is not None:
+                # A write into the primary just succeeded: drop the breaker.
+                self._mirror_group.mark_primary_alive()
         except BaseException:
             if writer is not None:
                 await writer.abort()
@@ -214,7 +229,7 @@ class StoreFileContentRepository(IFileContentRepository):
     ) -> List[SentFileMessage]:
         async def primary(msg: UploadableFileMessage) -> List[SentFileMessage]:
             try:
-                return await self._store.upload(msg)
+                sent = await self._store.upload(msg)
             except Exception as ex:
                 group.mark_primary_dead()
                 logger.warning(
@@ -224,11 +239,23 @@ class StoreFileContentRepository(IFileContentRepository):
                     ex,
                 )
                 raise
+            # A write into the primary just succeeded: drop the breaker.
+            group.mark_primary_alive()
+            return sent
 
+        # Skip a dead primary only while a tee'd mirror may still take the
+        # write: with every one of them cooling down too, the primary is the
+        # one chance left. Mirrors outside the tee get no stream (they are
+        # copied from the primary afterwards), so they cannot save it.
+        teed = set(tee.store_keys)
+        skip_primary = group.primary_dead() and any(
+            ch.key in teed for ch in group.acting_candidates()
+        )
         result = await tee.run(
             self._store.key,
-            None if group.primary_dead() else primary,
+            None if skip_primary else primary,
             capacity,
+            grace_s=None if group.strict else TEE_GRACE_S,
         )
         total = result.size
         mirrors = {
@@ -271,9 +298,13 @@ class StoreFileContentRepository(IFileContentRepository):
         if complete:
             key = next(iter(complete))
             copy = complete.pop(key)
-            # The rest of the descriptor write must also skip the failed
-            # primary, even when the transfer outlasted the breaker window.
-            group.mark_primary_dead()
+            # The descriptor that follows must skip the primary this upload
+            # just lost, even when the transfer outlasted the breaker window.
+            # One that was skipped from the start gets no new window: every
+            # upload would prolong it, and with a steady stream of files the
+            # primary stayed out of use for hours after it had recovered.
+            if not skip_primary and not group.primary_dead():
+                group.mark_primary_dead(PRIMARY_SLOW_SECONDS)
             logger.warning("Upload of %s completed on acting store %s", name, key)
             sent = [
                 SentFileMessage(message_id=mid, size=size, store=key)
@@ -282,17 +313,27 @@ class StoreFileContentRepository(IFileContentRepository):
             if sent:
                 sent[0].replicas.update(complete)
             return sent
+        error: Exception = TechnicalError("No data store uploaded the complete stream")
         if isinstance(sent, Exception):
-            raise sent
-        if sent is None and (error := next(iter(mirrors.values()), None)) is not None:
-            if isinstance(error, Exception):
-                raise error
-        raise TechnicalError("No data store uploaded the complete stream")
+            error = sent
+        elif sent is None and isinstance(
+            first := next(iter(mirrors.values()), None), Exception
+        ):
+            error = first
+        # The error's traceback runs through this frame. Drop every local
+        # that holds it or another store's error first: otherwise frame and
+        # error keep each other -- and the failed uploads' buffers -- alive
+        # until a full garbage collection, which large byte buffers alone
+        # never trigger (one failed upload left ~10 MB behind this way).
+        first = None
+        del result, mirrors, sent, tee
+        try:
+            raise error
+        finally:
+            del error
 
     async def _save_acting(
-        self,
-        candidates: List[MirrorStore],
-        file_msg: UploadableFileMessage,
+        self, ch: MirrorStore, file_msg: UploadableFileMessage
     ) -> List[SentFileMessage]:
         """Upload through an acting store because the primary is dead.
 
@@ -303,21 +344,30 @@ class StoreFileContentRepository(IFileContentRepository):
         that owns the version -- and leaves the rest to the replication
         queue, which copies the version into every store it is missing
         from, the primary included, once those can be written again.
+
+        One attempt only: a failed upload has consumed or changed the
+        message (a multipart upload moves its name, size and offset to the
+        failed part; a path upload closes its file), so handing it to a
+        second store could store just a fragment and still report success.
+        The failure marks this store down instead, and the client's retry
+        goes to the next one.
         """
-        last: Optional[Exception] = None
-        for ch in candidates:
-            try:
-                res = await ch.store.upload(file_msg)
-                for sent in res:
-                    sent.store = ch.key
-                return res
-            except Exception as ex:
-                last = ex
-                logger.warning(
-                    f"Acting store {ch.key} also refused the upload of "
-                    f"{file_msg.file_name()}: {ex}"
-                )
-        raise last or TechnicalError("No store accepted the upload")
+        group = self._mirror_group
+        try:
+            res = await ch.store.upload(file_msg)
+        except Exception as ex:
+            if group is not None:
+                group.mark_store_dead(ch.key)
+            logger.warning(
+                f"Acting store {ch.key} also refused the upload of "
+                f"{file_msg.file_name()}: {ex}"
+            )
+            raise
+        for sent in res:
+            sent.store = ch.key
+        if group is not None:
+            group.mark_store_alive(ch.key)
+        return res
 
     async def stage(
         self, file_msg: UploadableFileMessage, version_id: str
@@ -538,61 +588,77 @@ class StoreFileContentRepository(IFileContentRepository):
         sources = layout.candidates[part_idx]
         served = 0
         last_ex: Optional[Exception] = None
-        for idx, (store, mid) in enumerate(sources):
-            if store.key in stalled:
-                continue
-            can_fail_over = has_other_layout or any(
-                other.key not in stalled for other, _ in sources[idx + 1 :]
-            )
-            deadline = PIECE_FAILOVER_TIMEOUT_S if can_fail_over else None
-            if (
-                store is self._store
-                and self._mirror_group is not None
-                and self._mirror_group.primary_dead()
-            ):
-                # The breaker has taken this store away. No failover is
-                # possible when this is the only copy, but even with one
-                # waiting the full failover window on a store the breaker
-                # already condemns stacks the read past the 20 s a client
-                # gives a silent transfer: the field test showed one file
-                # spend 8 s on the parts check and then 10 s here, and
-                # FileZilla dropped the transfer in between. Bound the
-                # read the same either way; the failover starts at once.
-                deadline = (
-                    min(deadline, DEAD_STORE_READ_TIMEOUT_S)
-                    if deadline is not None
-                    else DEAD_STORE_READ_TIMEOUT_S
+        try:
+            for idx, (store, mid) in enumerate(sources):
+                if store.key in stalled:
+                    continue
+                can_fail_over = has_other_layout or any(
+                    other.key not in stalled for other, _ in sources[idx + 1 :]
                 )
-            try:
-                async with asyncio.timeout(deadline):
-                    resp = await store.download_file(mid, begin + served, end)
+                deadline = PIECE_FAILOVER_TIMEOUT_S if can_fail_over else None
+                if (
+                    store is self._store
+                    and self._mirror_group is not None
+                    and self._mirror_group.primary_dead()
+                ):
+                    # The breaker has taken this store away. No failover is
+                    # possible when this is the only copy, but even with one
+                    # waiting the full failover window on a store the breaker
+                    # already condemns stacks the read past the 20 s a client
+                    # gives a silent transfer: the field test showed one file
+                    # spend 8 s on the parts check and then 10 s here, and
+                    # FileZilla dropped the transfer in between. Bound the
+                    # read the same either way; the failover starts at once.
+                    deadline = (
+                        min(deadline, DEAD_STORE_READ_TIMEOUT_S)
+                        if deadline is not None
+                        else DEAD_STORE_READ_TIMEOUT_S
+                    )
                 try:
-                    while True:
-                        async with asyncio.timeout(deadline):
-                            chunk = await anext(resp.chunks, None)
-                        if chunk is None:
-                            break
-                        yield chunk
-                        served += len(chunk)
-                finally:
-                    await aclose_content(resp.chunks)
-                return
-            except Exception as ex:
-                if isinstance(ex, TimeoutError) and can_fail_over:
-                    stalled.add(store.key)
-                last_ex = ex
-                if store is self._store and self._mirror_group and is_store_outage(ex):
-                    self._mirror_group.mark_primary_dead()
-                logger.warning(
-                    f"Downloading part {part_idx} (message {mid}) of layout "
-                    f"'{layout.label}' from store {store.key} failed: "
-                    f"{str(ex) or type(ex).__name__}"
-                )
-        if last_ex:
-            raise last_ex
-        raise TechnicalError(
-            f"No download source available for part {part_idx} ({layout.label})"
-        )
+                    async with asyncio.timeout(deadline):
+                        resp = await store.download_file(mid, begin + served, end)
+                    try:
+                        while True:
+                            async with asyncio.timeout(deadline):
+                                chunk = await anext(resp.chunks, None)
+                            if chunk is None:
+                                break
+                            yield chunk
+                            served += len(chunk)
+                    finally:
+                        await aclose_content(resp.chunks)
+                    return
+                except Exception as ex:
+                    if isinstance(ex, TimeoutError) and can_fail_over:
+                        stalled.add(store.key)
+                    last_ex = ex
+                    if (
+                        store is self._store
+                        and self._mirror_group
+                        and is_store_outage(ex)
+                    ):
+                        if isinstance(ex, TimeoutError):
+                            # Slow for this one read: it moves on to the next
+                            # copy, the other transfers keep the primary.
+                            self._mirror_group.note_primary_silent()
+                        else:
+                            self._mirror_group.mark_primary_dead()
+                    logger.warning(
+                        f"Downloading part {part_idx} (message {mid}) of layout "
+                        f"'{layout.label}' from store {store.key} failed: "
+                        f"{str(ex) or type(ex).__name__}"
+                    )
+            if last_ex:
+                raise last_ex
+            raise TechnicalError(
+                f"No download source available for part {part_idx} ({layout.label})"
+            )
+        finally:
+            # However this ends -- success, failure, or cancelled while waiting --
+            # the kept error's traceback holds this frame: let go of it, or the
+            # two keep each other (and what the frame holds) alive until a full
+            # garbage collection.
+            last_ex = None
 
     def _stream_layout(
         self,
@@ -737,33 +803,40 @@ class StoreFileContentRepository(IFileContentRepository):
         async def stream() -> AsyncIterator[bytes]:
             served = 0
             last_ex: Optional[Exception] = None
-            stalled: set[str] = set()
-            for i, layout in enumerate(layouts):
-                if begin + served > last:
-                    return
-                content = self._stream_layout(
-                    layout,
-                    version_id,
-                    begin + served,
-                    end,
-                    stalled,
-                    i + 1 < len(layouts),
-                )
-                try:
-                    async for chunk in content:
-                        yield chunk
-                        served += len(chunk)
-                    return
-                except Exception as ex:
-                    last_ex = ex
-                    logger.warning(
-                        f"Layout '{layout.label}' of {name}@{version_id} failed after "
-                        f"{served} bytes: {ex}; trying the next one"
+            try:
+                stalled: set[str] = set()
+                for i, layout in enumerate(layouts):
+                    if begin + served > last:
+                        return
+                    content = self._stream_layout(
+                        layout,
+                        version_id,
+                        begin + served,
+                        end,
+                        stalled,
+                        i + 1 < len(layouts),
                     )
-                finally:
-                    await aclose_content(content)
-            if last_ex:
-                raise last_ex
+                    try:
+                        async for chunk in content:
+                            yield chunk
+                            served += len(chunk)
+                        return
+                    except Exception as ex:
+                        last_ex = ex
+                        logger.warning(
+                            f"Layout '{layout.label}' of {name}@{version_id} failed after "
+                            f"{served} bytes: {ex}; trying the next one"
+                        )
+                    finally:
+                        await aclose_content(content)
+                if last_ex:
+                    raise last_ex
+            finally:
+                # However this ends -- success, failure, or cancelled while waiting --
+                # the kept error's traceback holds this frame: let go of it, or the
+                # two keep each other (and what the frame holds) alive until a full
+                # garbage collection.
+                last_ex = None
 
         return stream()
 

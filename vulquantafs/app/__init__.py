@@ -1,5 +1,8 @@
+import asyncio
 import base64
 import logging
+import secrets
+import threading
 import uuid
 from contextvars import ContextVar
 from http import HTTPStatus
@@ -9,19 +12,24 @@ from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from vulquantafs import faults
 from vulquantafs.auth import auth_basic, auth_bearer
 from vulquantafs.auth import login as login_bearer
 from vulquantafs.config import Config
 from vulquantafs.core.client import Clients
 from vulquantafs.core.local_cache import LocalCache
 from vulquantafs.core.replication import ReplicationQueue
+from vulquantafs.outage import OutageStore
 
 from .manager import create_manager_app
+from .outage_page import headers as outage_page_headers
+from .outage_page import render as outage_page_html
 from .webdav import METHODS, create_webdav_app
 
 logger = logging.getLogger(__name__)
 
 READONLY_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PROPFIND"})
+PUBLIC_GET_PATHS = frozenset({"/outage", "/api/outage"})
 
 
 def cors(app: FastAPI):
@@ -35,14 +43,88 @@ def cors(app: FastAPI):
     return app
 
 
+OUTAGE_TICK_S = 1.0
+OUTAGE_FLUSH_S = 1.0
+
+
 def create_app(
     clients: Clients,
     config: Config,
     replication: Optional[ReplicationQueue] = None,
     cache: Optional[LocalCache] = None,
+    outage: Optional[OutageStore] = None,
 ) -> FastAPI:
     app = FastAPI()
     cors(app)
+    outage = outage if outage is not None else OutageStore(config.outage_state_file)
+    # Simulated statuses act on this process's own calls (vulquantafs/faults.py)
+    # unless the configuration asks for announcements only. Installed here,
+    # after the backends logged in: a saved outage must never stop startup
+    # and with it this page, the only way to clear it.
+    impact = getattr(getattr(config, "vulquantafs", None), "outage_impact", False)
+    faults.install(outage.status_of if impact is True else None)
+
+    # Scheduled starts and ETAs take effect on time, server-side: no page
+    # needs to be open and no backend call needs to happen first. A daemon
+    # thread does it, so a stalled disk during a save never blocks the event
+    # loop, and shutdown never waits for it (it ends with the process).
+    ticker: dict = {}
+
+    def outage_ticker(stop: threading.Event) -> None:
+        while not stop.wait(OUTAGE_TICK_S):
+            try:
+                outage.tick()
+            except Exception as ex:  # noqa: BLE001 - tried again next second
+                logger.warning("Outage schedule check failed: %s", ex)
+
+    async def start_outage_ticker() -> None:
+        stop = threading.Event()
+        thread = threading.Thread(
+            target=outage_ticker, args=(stop,), name="outage-ticker", daemon=True
+        )
+        thread.start()
+        ticker["stop"], ticker["thread"] = stop, thread
+
+    async def stop_outage_ticker() -> None:
+        stop = ticker.pop("stop", None)
+        thread = ticker.pop("thread", None)
+        if stop is not None:
+            stop.set()
+        # A last, bounded save of what changed since the last tick (a drill
+        # that just ended), in a daemon thread: a stalled disk costs at most
+        # OUTAGE_FLUSH_S of the shutdown and never blocks the exit.
+        loop = asyncio.get_running_loop()
+        done = asyncio.Event()
+
+        def flush() -> None:
+            try:
+                # A write the ticker already started is part of what must
+                # reach the disk: wait for it, then save what is left.
+                if thread is not None:
+                    thread.join(OUTAGE_FLUSH_S)
+                    if thread.is_alive():
+                        logger.warning(
+                            "The outage state being saved when the server "
+                            "stopped may not have reached the disk"
+                        )
+                        return
+                outage.tick()
+            except Exception as ex:  # noqa: BLE001 - best effort at shutdown
+                logger.warning("Could not save the outage state at shutdown: %s", ex)
+            finally:
+                try:
+                    loop.call_soon_threadsafe(done.set)
+                except RuntimeError:
+                    pass
+
+        threading.Thread(target=flush, name="outage-flush", daemon=True).start()
+        try:
+            await asyncio.wait_for(done.wait(), OUTAGE_FLUSH_S)
+        except TimeoutError:
+            logger.warning("The outage state was not saved before shutdown")
+
+    app.router.on_startup.append(start_outage_ticker)
+    app.router.on_shutdown.append(stop_outage_ticker)
 
     uuid_context = ContextVar("uuid", default="")
 
@@ -71,6 +153,10 @@ def create_app(
     @app.middleware("http")
     async def auth_middleware(request: Request, call_next: Callable[[Any], Any]) -> Any:
         if request.method == "OPTIONS" or request.url.path == "/login":
+            return await call_next(request)
+        if request.method == "GET" and request.url.path in PUBLIC_GET_PATHS:
+            # The status page shell and the public status: no secrets.
+            # Every administrative route authenticates on its own.
             return await call_next(request)
 
         auth_header = request.headers.get("Authorization")
@@ -111,8 +197,19 @@ def create_app(
             logger.info("Authentication failed: %s", e)
             return UNAUTHORIZED("Authentication failed.")
 
+    @app.get("/outage", include_in_schema=False)
+    async def outage_page() -> Response:
+        nonce = secrets.token_urlsafe(16)
+        return Response(
+            content=outage_page_html(nonce),
+            media_type="text/html",
+            headers=outage_page_headers(nonce),
+        )
+
     manager_app = cors(
-        create_manager_app(clients, config, replication=replication, cache=cache)
+        create_manager_app(
+            clients, config, replication=replication, cache=cache, outage=outage
+        )
     )
     app.mount("/api", manager_app)
 

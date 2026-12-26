@@ -898,6 +898,7 @@ class TestDeadPrimaryDescriptorReads:
         )
         mirror_group = self._mirror_group(mirror_api)
         mirror_group.primary_dead.return_value = False
+        mirror_group.primary_suspect.return_value = False
         repository = StoreFDRepository(primary, mirror_group=mirror_group)
         fr = TGFSFileRef(message_id=999, name="f.bin", location=Mock())
         fr.mirrors["dc:222"] = 5000
@@ -906,7 +907,7 @@ class TestDeadPrimaryDescriptorReads:
         fd = await repository.get(fr, validate=False)
 
         assert time.monotonic() - start < 3
-        mirror_group.mark_primary_dead.assert_called_once()
+        mirror_group.note_primary_silent.assert_called_once()
         mirror_api.get_messages.assert_awaited_once_with([5000])
         assert fd.get_latest_version().id == "v1"
 
@@ -939,6 +940,7 @@ class TestDeadPrimaryDescriptorReads:
         )
         mirror_group = self._mirror_group(mirror_api)
         mirror_group.primary_dead.return_value = False
+        mirror_group.primary_suspect.return_value = False
         repository = StoreFDRepository(primary, mirror_group=mirror_group)
         fr = TGFSFileRef(message_id=999, name="f.bin", location=Mock())
         fr.mirrors["dc:222"] = 5000

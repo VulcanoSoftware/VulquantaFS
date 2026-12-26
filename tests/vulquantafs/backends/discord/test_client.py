@@ -272,6 +272,21 @@ class TestDownload:
         assert await self.collect(chunks) == body
         assert "Range" not in session.get.call_args.kwargs["headers"]
 
+    async def test_an_https_proxy_covers_attachment_downloads(
+        self, api, channel, session, mocker
+    ):
+        from vulquantafs.backends.discord import client as mod
+
+        mocker.patch.object(
+            mod.netproxy, "aiohttp_request_proxy", return_value="https://proxy:8443"
+        )
+        channel.fetch_message.return_value = make_message(1, "", [make_attachment(3)])
+        session.get.return_value = FakeResponse(200, b"abc")
+
+        chunks, _ = await api.download(CHANNEL, 1, 0, -1)
+        await self.collect(chunks)
+        assert session.get.call_args.kwargs["proxy"] == "https://proxy:8443"
+
     async def test_range_honoured(self, api, channel, session):
         channel.fetch_message.return_value = make_message(1, "", [make_attachment(10)])
         session.get.return_value = FakeResponse(206, b"2345")
@@ -418,3 +433,151 @@ class TestLogin:
         with pytest.raises(discord.LoginFailure):
             await login_as_bot("token")
         failing.close.assert_awaited_once()
+
+
+class TestSimulatedOutageError:
+    """A simulated outage of a REST or CDN request must be retried like a
+    real one: a refused connection is an OSError there (aiohttp's
+    ClientConnectorError), and a bare ClientConnectionError skipped the
+    configured retry budget."""
+
+    def test_it_is_transient_like_a_refused_connection(self):
+        import aiohttp
+
+        from vulquantafs import faults
+        from vulquantafs.backends.discord.client import (
+            SIMULATED_OUTAGE_ERROR,
+            is_transient,
+        )
+
+        error = faults._error("discord", "POST /x", SIMULATED_OUTAGE_ERROR)
+        assert isinstance(error, Exception)
+        assert is_transient(error)
+        # Still what the handlers of connection failures catch.
+        assert isinstance(error, aiohttp.ClientConnectionError)
+        assert "simulated" in str(error)
+
+    def test_a_kept_deletion_is_still_not_retried(self):
+        from vulquantafs import faults
+        from vulquantafs.backends.discord.client import (
+            SIMULATED_OUTAGE_ERROR,
+            is_transient,
+        )
+
+        error = faults._error("discord", "DELETE /x", SIMULATED_OUTAGE_ERROR)
+        assert isinstance(error, Exception)
+        error.deletion_kept = True  # type: ignore[attr-defined]
+        assert not is_transient(error)
+
+    async def test_the_rest_gate_raises_what_the_store_retries(self, tmp_path):
+        """Through the real gate: a REST request under a simulated outage is
+        refused with an error ``is_transient`` accepts, and the store's
+        retry carries the request once the outage is over."""
+        from types import SimpleNamespace
+        from typing import Any, cast
+
+        from tests.vulquantafs.backends.discord.test_store import CHANNEL, FakeBot
+        from vulquantafs import faults
+        from vulquantafs.backends.discord.client import _gate_requests, is_transient
+        from vulquantafs.backends.discord.store import DiscordStore
+        from vulquantafs.outage import OutageStore
+
+        outage = OutageStore(str(tmp_path / "o.json"))
+
+        def set_status(status: str) -> None:
+            version = [
+                x for x in outage.public()["services"] if x["service"] == "discord"
+            ][0]["version"]
+            outage.set_status("discord", status, "admin", if_version=version)
+
+        faults.install(outage.status_of)
+        try:
+            reached: list = []
+
+            async def request(route, **kwargs):
+                reached.append(route.path)
+                return "ok"
+
+            client = SimpleNamespace(http=SimpleNamespace(request=request))
+            _gate_requests(cast(Any, client))
+            route = SimpleNamespace(method="POST", path="/channels/1/messages")
+
+            set_status("major_outage")
+            with pytest.raises(Exception, match="simulated") as refused:
+                await client.http.request(route)
+            assert isinstance(refused.value, Exception)
+            assert is_transient(refused.value)
+            assert reached == []  # refused before reaching Discord
+
+            # The store's retry: the first attempt meets the outage, which
+            # then ends; the second attempt goes through.
+            bot = FakeBot()
+            real = bot.send_text
+            refusals: list = []
+
+            async def send_text(channel_id, text):
+                try:
+                    await client.http.request(route)
+                except Exception:
+                    refusals.append(1)
+                    set_status("operational")
+                    raise
+                return await real(channel_id, text)
+
+            bot.send_text = send_text  # type: ignore[method-assign]
+            store = DiscordStore(
+                [bot], CHANNEL, max_part_bytes=10, retry_interval=0.0, max_retries=3
+            )
+            set_status("major_outage")
+            assert await store.send_text("hello") > 0
+            assert refusals == [1] and reached == ["/channels/1/messages"]
+        finally:
+            faults.install(None)
+            faults.reset()
+
+
+class TestGatewayReconnect:
+    """discord.py gives up on errors it does not know, like a proxy that
+    refused the connection for a moment; every bot stayed offline then."""
+
+    class _Bot:
+        def __init__(self, outcomes, ready=True):
+            self.outcomes = list(outcomes)
+            self.ready = ready
+            self.connects = 0
+
+        def is_ready(self):
+            return self.ready
+
+        def is_closed(self):
+            return False
+
+        async def connect(self):
+            self.connects += 1
+            if (outcome := self.outcomes.pop(0)) is not None:
+                raise outcome
+
+    async def _run(self, bot, monkeypatch):
+        from vulquantafs.backends.discord import client
+
+        monkeypatch.setattr(client, "GATEWAY_RETRY_BASE_S", 0.0)
+        await asyncio.wait_for(client._keep_connected(bot), 2)
+
+    async def test_a_broken_session_is_opened_again(self, monkeypatch):
+        from vulquantafs import netproxy
+
+        proxy_error = netproxy.client_errors()[0]("proxy refused")
+        bot = self._Bot([proxy_error, asyncio.IncompleteReadError(b"", 2), None])
+        await self._run(bot, monkeypatch)
+        assert bot.connects == 3
+
+    async def test_a_fatal_error_is_not_repeated(self, monkeypatch):
+        bot = self._Bot([ValueError("bad intents")])
+        with pytest.raises(ValueError):
+            await self._run(bot, monkeypatch)
+
+    async def test_the_login_decides_before_the_first_session(self, monkeypatch):
+        bot = self._Bot([ConnectionError("refused")], ready=False)
+        with pytest.raises(ConnectionError):
+            await self._run(bot, monkeypatch)
+        assert bot.connects == 1

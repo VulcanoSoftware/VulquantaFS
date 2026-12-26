@@ -241,6 +241,8 @@ class WriteHandle(Handle):
         return self._size
 
     async def write(self, offset: int, data: bytes) -> None:
+        # The memory budget defers the upload itself, at the one boundary in
+        # core.ops (_upload); admitting here as well would delay it twice.
         try:
             async with self._lock:
                 if self._closed:

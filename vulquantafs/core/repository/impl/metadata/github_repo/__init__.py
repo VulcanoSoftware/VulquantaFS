@@ -63,6 +63,11 @@ from .tree_snapshot import TreeSnapshot, snapshot_file_name
 logger = logging.getLogger(__name__)
 
 
+# Per directory: its storage path and ``(name, descriptor id, mirrors)`` of
+# each file in it.
+_TreeSnapshot = list[tuple[str, list[tuple[str, int, dict[str, int]]]]]
+
+
 class _TreeEntry(NamedTuple):
     """The part of a git tree entry the tree builder reads: a full storage
     path, ``"tree"`` or ``"blob"``, the object's sha and its file mode."""
@@ -459,11 +464,16 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             raise MetadataNotInitialized()
         # Under the write lock, like the incremental writes: a deferred file
         # reference create that is still retrying must not race the sync.
-        # The tree is read on the event loop (it is mutated there); only the
-        # GitHub round trips run on the writer thread.
+        # The tree is only listed on the event loop (it is mutated there).
+        # Encrypting a hundred thousand names takes seconds, in which no
+        # transfer would move: that runs on the writer thread, like the
+        # GitHub round trips.
         async with self._ghc.lock:
-            desired_blobs = self._desired_blobs()
-            await self._ghc.write(self._full_sync_writer(), desired_blobs)
+            snapshot = self._tree_snapshot()
+            writer = self._full_sync_writer()
+            await self._ghc.write(
+                lambda: writer(self._blob_paths(snapshot)),
+            )
             # The sync reconciled the whole tree; every pending blob delete
             # it covered is durable now -- and a tree a file reference was
             # dropped from wrote them all out.
@@ -592,23 +602,41 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             )
         return base64.b64decode(committed)
 
-    def _desired_blobs(self) -> Set[str]:
-        """The blob paths the in-memory tree implies."""
+    def _tree_snapshot(self) -> _TreeSnapshot:
+        """Every directory's storage path with its file references, copied
+        in one go so later changes to the tree cannot mix into it."""
         if self.metadata is None:
             raise MetadataNotInitialized()
-        metadata = self.metadata
-        blob_paths: Set[str] = set()
-        dir_paths: Set[str] = set()
+        snapshot: _TreeSnapshot = []
 
         def walk(directory: TGFSDirectory) -> None:
-            path = self._dir_storage_path(directory)
-            dir_paths.add(path)
-            for fr in directory.find_files():
-                blob_paths.add(self._ref_blob_path(directory, path, fr))
+            snapshot.append(
+                (
+                    self._dir_storage_path(directory),
+                    [
+                        (fr.name, fr.message_id, dict(fr.mirrors))
+                        for fr in directory.find_files()
+                    ],
+                )
+            )
             for child in directory.find_dirs():
                 walk(child)
 
-        walk(metadata.dir)
+        walk(self.metadata.dir)
+        return snapshot
+
+    def _blob_paths(self, snapshot: _TreeSnapshot) -> Set[str]:
+        """The blob paths a tree snapshot implies. Touches no live tree, so
+        it may run on any thread."""
+        blob_paths: Set[str] = set()
+        dir_paths: Set[str] = set()
+        for path, files in snapshot:
+            dir_paths.add(path)
+            for name, message_id, mirrors in files:
+                segment = file_ref_segment(
+                    self._encode_segment(name), message_id, mirrors
+                )
+                blob_paths.add(GithubDirectory.join_path(path, segment))
         # Git cannot represent an empty directory: every directory without
         # a blob beneath it gets a ``.gitkeep``, like ``create_dir`` makes.
         sorted_blobs = sorted(blob_paths)

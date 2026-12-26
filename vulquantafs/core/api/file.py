@@ -33,6 +33,7 @@ from vulquantafs.reqres import (
     FileContent,
     FileMessage,
     FileMessageEmpty,
+    aclose_content,
 )
 
 from .file_desc import FileDescApi
@@ -637,14 +638,19 @@ class FileApi:
         fv = fd.get_latest_version()
         if not fv.message_ids and not fv.pending:
             recorded = fr.stat.size if fr.stat is not None else 0
-            if not fd.complete or recorded > 0:
+            if not fd.complete:
                 raise TechnicalError(
-                    f"{fr.name} has no readable version: "
+                    f"{fr.name} cannot be read right now: "
                     + (
-                        "its file descriptor could not be read"
-                        if not fd.complete
-                        else f"none of its {recorded} bytes are still stored"
+                        "the store that holds its content does not answer"
+                        if fd.content_unreachable
+                        else "its file descriptor could not be read"
                     )
+                )
+            if recorded > 0:
+                raise TechnicalError(
+                    f"{fr.name} has no readable version: none of its "
+                    f"{recorded} bytes are still stored"
                 )
 
     async def retrieve(
@@ -665,14 +671,15 @@ class FileApi:
         fv = fd.get_latest_version()
 
         async def chunks():
+            inner = await self._file_desc_api.download_file_at_version(
+                fv, begin, end, as_name or fr.name
+            )
             try:
-                async for chunk in await self._file_desc_api.download_file_at_version(
-                    fv, begin, end, as_name or fr.name
-                ):
+                async for chunk in inner:
                     yield chunk
-
-            except Exception as ex:
-                raise ex
+            finally:
+                # Closing this stream (SFTP awaits it) closes the source too.
+                await aclose_content(inner)
 
         return chunks()
 

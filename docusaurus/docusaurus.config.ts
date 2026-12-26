@@ -59,6 +59,18 @@ const config: Config = {
   ],
 
   themeConfig: {
+    // Set by pages-preview.yml: a preview of unreviewed pull request code.
+    ...(process.env.PREVIEW_PR
+      ? {
+          announcementBar: {
+            id: `preview-pr-${process.env.PREVIEW_PR}`,
+            content: `Preview of pull request #${process.env.PREVIEW_PR}: unreviewed content. Do not enter real tokens, passwords or other secrets on preview pages.`,
+            backgroundColor: '#854d0e',
+            textColor: '#ffffff',
+            isCloseable: false,
+          },
+        }
+      : {}),
     image: 'img/docusaurus-social-card.jpg',
     colorMode: {
       defaultMode: 'dark',

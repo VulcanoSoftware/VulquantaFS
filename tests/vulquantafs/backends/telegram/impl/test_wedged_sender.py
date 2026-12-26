@@ -110,12 +110,18 @@ class TestWedgedSenderRecovery:
         assert client.disconnect_calls == 0
 
     @pytest.mark.asyncio
-    async def test_a_running_reconnect_task_is_left_alone_after_its_flag_cleared(
+    async def test_a_running_redial_is_left_alone_after_its_flag_cleared(
         self,
     ):
+        # Telethon's retry loop: still user-connected, the old send loop
+        # cancelled, no new one yet.
         client = WedgedClient()
+        old_loop = asyncio.get_running_loop().create_task(asyncio.sleep(0))
+        await old_loop
         redial = asyncio.get_running_loop().create_task(asyncio.Event().wait())
-        client._sender = Mock(_reconnecting=False, _reconnect_task=redial)  # type: ignore[attr-defined]
+        client._sender = Mock(  # type: ignore[attr-defined]
+            _reconnecting=False, _user_connected=True, _send_loop_handle=old_loop
+        )
         api = TelethonAPI(client)  # type: ignore[arg-type]
 
         try:

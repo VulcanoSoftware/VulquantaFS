@@ -332,6 +332,9 @@ class TGFSFileDesc:
     # the primary store, and what is served is a stand-in. Not serialized;
     # a stat derived from such a descriptor is never stored.
     complete: bool = field(default=True, compare=False, repr=False)
+    # Set when a store that may hold the content gave no answer: the parts
+    # are unverified, not gone.
+    content_unreachable: bool = field(default=False, compare=False, repr=False)
 
     @property
     def updated_at_timestamp(self) -> int:

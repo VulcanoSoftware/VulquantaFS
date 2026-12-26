@@ -7,6 +7,7 @@ from typing import (
     AsyncIterator,
     Awaitable,
     Callable,
+    Dict,
     List,
     Optional,
     Sequence,
@@ -24,6 +25,7 @@ from telethon.helpers import TotalList
 from telethon.sessions import StringSession
 from telethon.tl.types import InputDocumentFileLocation, PeerChannel
 
+from vulquantafs import faults, netproxy
 from vulquantafs.backends.telegram.interface import (
     ITDLibClient,
     TransportCancelledError,
@@ -99,6 +101,10 @@ class _RPCOnlyTelegramClient(TelegramClient):
     """The storage backend uses requests, not Telegram event handlers."""
 
     def __init__(self, *args, **kwargs):
+        # Every Telegram connection (bots, account, extra transfer
+        # connections) goes through the service's proxy when one is set.
+        if "proxy" not in kwargs and (spec := netproxy.proxy_for("telegram")):
+            kwargs["proxy"] = netproxy.telethon_proxy(spec)
         super().__init__(*args, **kwargs)
         # The sender queues every ``Updates`` result of a request (each sent
         # message returns one, carrying its channel and message), and only
@@ -118,6 +124,17 @@ class _RPCOnlyTelegramClient(TelegramClient):
 
 
 class TelethonAPI(ITDLibClient):
+    async def close(self) -> None:
+        # A normal disconnect, awaited to the end: the shutdown budget (not a
+        # best-effort timeout) bounds it, so "closed" really means closed.
+        results = await asyncio.gather(
+            *(c.disconnect() for c in self._transfer_clients),
+            return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, Exception):
+                logger.warning("Telegram disconnect failed (%s)", type(result).__name__)
+
     def __init__(
         self,
         client: TelegramClient,
@@ -134,12 +151,17 @@ class TelethonAPI(ITDLibClient):
         self._reconnect_locks = {
             id(conn): asyncio.Lock() for conn in self._transfer_clients
         }
+        # Counts the connects this client made per sender, so a drop that
+        # was scheduled for one connection never disconnects a newer one.
+        self._generations: Dict[int, int] = {}
 
     @property
     def _transfer_client(self) -> TelegramClient:
         return next(self.__transfer_cycle)
 
-    def _drop_silent_sender(self, client: TelegramClient) -> None:
+    def _drop_silent_sender(
+        self, client: TelegramClient, generation: Optional[int] = None
+    ) -> None:
         """Discard a sender whose request went unanswered.
 
         This client disables Telethon's update loop, so nothing pings the
@@ -155,6 +177,13 @@ class TelethonAPI(ITDLibClient):
         async def drop():
             try:
                 async with self._reconnect_locks[id(client)]:
+                    if (
+                        generation is not None
+                        and self._generations.get(id(client), 0) != generation
+                    ):
+                        # Another caller already replaced the silent
+                        # connection with a fresh one: leave that alone.
+                        return
                     if _is_reconnecting(client):
                         # Telethon noticed the loss itself and is redialling.
                         # Disconnecting now clears its connection under the
@@ -173,27 +202,52 @@ class TelethonAPI(ITDLibClient):
         asyncio.get_running_loop().create_task(drop())
 
     async def _connected_rpc(
-        self, what: str, client: TelegramClient, action: Callable[[], Awaitable[T]]
+        self,
+        what: str,
+        client: TelegramClient,
+        action: Callable[[], Awaitable[T]],
+        simulate: bool = True,
     ) -> T:
+        started = False
+        generation = 0
+
         async def run() -> T:
+            nonlocal started, generation
+            # A simulated outage acts inside the RPC deadline, like in
+            # ``_bounded``. Until this request touches the sender itself
+            # (a connect or the call), nothing was sent: neither a refusal
+            # nor a deadline that runs out during the simulated delay or
+            # while waiting for another caller's reconnect drops the
+            # sender below.
+            if simulate:
+                await faults.gate("telegram", what, RpcTimeoutError)
             # Telethon stops auto-reconnecting after its retry budget.
             # A later queue attempt must be able to use the same session
             # after the network returns, without restarting the server.
             if not client.is_connected():
                 async with self._reconnect_locks[id(client)]:
                     if not client.is_connected():
+                        started = True
+                        generation = self._generations.get(id(client), 0)
                         await client.connect()
+                        generation += 1
+                        self._generations[id(client)] = generation
+            if not started:
+                generation = self._generations.get(id(client), 0)
+            started = True
             return await action()
 
         try:
-            return await self._bounded(what, run())
+            return await self._timed(what, run())
         except asyncio.CancelledError as ex:
             # The request died mid-flight -- to a caller's bound or at
             # shutdown. Whatever the state the sender is in now, a call
             # that comes later must start from a connection that is
             # verifiably fresh, not from the half-open one this request
             # was hanging on.
-            self._drop_silent_sender(client)
+            if not started:
+                raise  # cancelled in a simulated delay: nothing was sent
+            self._drop_silent_sender(client, generation)
             task = asyncio.current_task()
             if task is None or task.cancelling():
                 raise
@@ -204,9 +258,11 @@ class TelethonAPI(ITDLibClient):
                 f"Telegram transport cancelled the request during {what}"
             ) from ex
         except RpcTimeoutError:
+            if not started:
+                raise
             # The bound of ``_bounded`` fired before any caller's: same
             # silence, same wedged sender, same way out.
-            self._drop_silent_sender(client)
+            self._drop_silent_sender(client, generation)
             raise
 
     async def __get_messages(self, *args, **kwargs) -> Sequence[tlt.Message]:
@@ -417,6 +473,10 @@ class TelethonAPI(ITDLibClient):
         return SendMessageResp(message_id=message.id)
 
     async def forward_messages(self, req: ForwardMessagesReq) -> list[SendMessageResp]:
+        # Awaited directly, without a deadline: a forward that Telegram
+        # carries out after a timeout would leave copies nobody knows of.
+        # A simulated outage refuses it before anything is sent.
+        await faults.gate("telegram", "forward_messages", RpcTimeoutError)
         forwarded = await self._client.forward_messages(
             entity=PeerChannel(channel_id=req.to_chat),
             messages=list(req.message_ids),
@@ -565,10 +625,24 @@ class TelethonAPI(ITDLibClient):
         for mid in req.message_ids:
             cache[mid] = None
             chunk_cache().invalidate(req.chat, mid)
-        await self._client.delete_messages(
-            entity=PeerChannel(channel_id=req.chat),
-            message_ids=list(req.message_ids),
+
+        async def delete() -> None:
+            # No deadline: VulquantaFS does not retry a failed delete, so an
+            # abandoned one would leave that data in Telegram for good.
+            await self._client.delete_messages(
+                entity=PeerChannel(channel_id=req.chat),
+                message_ids=list(req.message_ids),
+            )
+
+        # Simulated like every call; a refused deletion is kept and carried
+        # out once Telegram is operational again.
+        await faults.gate_deletion(
+            "telegram",
+            f"delete_messages of {len(req.message_ids)} message(s)",
+            delete,
+            RpcTimeoutError,
         )
+        await delete()
 
     async def resolve_channel_id(self, channel_id: str) -> int:
         try:
@@ -645,15 +719,22 @@ def _is_transient_telegram_login_error(ex: BaseException) -> bool:
 def _is_reconnecting(client: TelegramClient) -> bool:
     """Whether Telethon is redialling this client by itself.
 
-    Its flag only covers the start of a reconnect: it is cleared before the
-    retry loop runs. The reconnect task is what lasts, and disconnecting
-    cancels it.
+    Its ``_reconnecting`` flag only covers the start of a reconnect: it is
+    cleared before the retry loop runs, and Telethon keeps no handle on
+    that loop. What lasts the whole loop is its state: the user is still
+    connected (``_user_connected``) while the old send loop has been
+    cancelled and no new one runs until a redial succeeds. Disconnecting
+    then would cancel the redial.
     """
     sender = getattr(client, "_sender", None)
     if getattr(sender, "_reconnecting", False) is True:
         return True
-    task = getattr(sender, "_reconnect_task", None)
-    return task is not None and not task.done()
+    handle = getattr(sender, "_send_loop_handle", None)
+    return (
+        getattr(sender, "_user_connected", False) is True
+        and isinstance(handle, asyncio.Future)
+        and handle.done()
+    )
 
 
 async def _disconnect_after_startup_failure(client: TelegramClient) -> None:

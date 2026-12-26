@@ -200,3 +200,28 @@ class TestCleanup:
         await asyncio.sleep(0)
 
         assert len(asyncio.all_tasks()) == before
+
+
+async def test_a_failed_source_leaves_no_cycle_behind():
+    """The error travels through the queue and is raised from the chain:
+    neither the pump's frame nor the chain's may keep holding it, or the
+    pair (and the sources' buffers) waits for a full garbage collection."""
+    from tests.fakes.cycles import cyclic_frames
+
+    async def good():
+        yield b"a" * 100
+
+    async def bad():
+        yield b"b" * 100
+        raise RuntimeError("source broke")
+
+    async def consume():
+        return [chunk async for chunk in prefetching_chain([good(), bad(), good()])]
+
+    with cyclic_frames("vulquantafs/utils/prefetching_chain.py") as cycles:
+        try:
+            await consume()
+        except RuntimeError:
+            pass
+        await asyncio.sleep(0.05)
+    assert cycles == []

@@ -1,13 +1,12 @@
 import asyncio
 import logging
-import os
-from typing import List, Optional
+import threading
+from typing import Any, Callable, List, Optional
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel
 
-from vulquantafs.app.fs_cache import gfc
-from vulquantafs.app.utils import split_global_path
 from vulquantafs.config import Config
 from vulquantafs.core import Clients
 from vulquantafs.core.backfill import (
@@ -16,10 +15,10 @@ from vulquantafs.core.backfill import (
     create_backfill_task,
 )
 from vulquantafs.core.local_cache import LocalCache
-from vulquantafs.core.ops import Ops
 from vulquantafs.core.replication import ReplicationQueue
-from vulquantafs.reqres import MessageRespWithDocument
+from vulquantafs.outage import OutageConflict, OutageError, OutageStore
 from vulquantafs.tasks import task_store
+from vulquantafs.utils import memlimit
 
 logger = logging.getLogger(__name__)
 
@@ -29,19 +28,118 @@ def create_manager_app(
     config: Config,
     replication: Optional[ReplicationQueue] = None,
     cache: Optional[LocalCache] = None,
+    outage: Optional[OutageStore] = None,
+    authenticate_bearer: Optional[Callable[[str], object]] = None,
 ) -> FastAPI:
-    ops = {name: Ops(client) for name, client in clients.items()}
-
-    def get_name_by_channel_id(channel_id: int) -> Optional[str]:
-        """File system whose primary is the Telegram channel ``channel_id``.
-
-        The mini app imports messages by Telegram channel id, so this
-        lookup stays keyed by channel rather than by store name.
-        """
-        fs = config.filesystem_for_channel("telegram", str(channel_id))
-        return fs.name if fs else None
-
     app = FastAPI()
+    outage = outage if outage is not None else OutageStore(None)
+
+    def authenticate(token: str):
+        # Resolved lazily: the auth module reads the global configuration.
+        if authenticate_bearer is not None:
+            return authenticate_bearer(token)
+        from vulquantafs.auth import auth_bearer
+
+        return auth_bearer(token)
+
+    def require_admin(request: Request) -> str:
+        """The administrator behind this request, or an HTTP error.
+
+        Enforced here, on the server, for every administrative call: a
+        valid bearer token of a user configured with ``admin: true``.
+        Basic credentials are refused (a browser attaches them by itself,
+        which is what CSRF feeds on), and a changing request must also
+        carry the custom header a cross-site form cannot set and, when the
+        browser names an Origin, come from this server's own origin.
+        """
+        header = request.headers.get("Authorization", "")
+        if not header.startswith("Bearer "):
+            raise HTTPException(401, "Bearer authentication required")
+        try:
+            user = authenticate(header[7:])
+        except Exception:  # expired, forged or malformed token
+            raise HTTPException(401, "Authentication failed") from None
+        if not getattr(user, "admin", False):
+            raise HTTPException(403, "Administrator permission required")
+        if request.method not in ("GET", "HEAD"):
+            if request.headers.get("X-Requested-With") != "VulquantaFS":
+                raise HTTPException(403, "Missing CSRF protection header")
+            origin = request.headers.get("Origin")
+            # Behind a reverse proxy the Host header is often rewritten; the
+            # original host is in X-Forwarded-Host. Accepting it is safe here:
+            # these endpoints take a Bearer token only, which a cross-site page
+            # cannot make the browser send.
+            hosts = {request.headers.get("Host")}
+            forwarded = request.headers.get("X-Forwarded-Host")
+            if forwarded:
+                hosts.add(forwarded.split(",")[0].strip())
+            if origin and urlsplit(origin).netloc not in hosts:
+                raise HTTPException(403, "Cross-origin request refused")
+        return str(getattr(user, "username"))
+
+    @app.get("/memory")
+    async def get_memory():
+        """The soft memory budget and how often it deferred work."""
+        return memlimit.current().stats()
+
+    @app.get("/outage")
+    async def get_outage_status():
+        """Public: the simulated status of each service.
+
+        Answered without credentials (the status information is for
+        visitors); it holds no administrator names and no configuration,
+        and every status is flagged ``simulated``.
+        """
+        return outage.public()
+
+    class OutageChange(BaseModel):
+        status: str
+        message: Optional[str] = None
+        eta: Optional[str] = None
+        # Optional: when the outage begins (ISO 8601). In the future, the
+        # change is scheduled and takes effect then, server-side.
+        starts_at: Optional[str] = None
+        # Required: the "version" from GET /outage the change was decided
+        # on; a stale one is refused with 409, so a delayed or repeated call
+        # never acts on a newer incident.
+        if_version: Optional[str] = None
+
+    @app.get("/outage/session")
+    async def get_outage_session(request: Request):
+        return {"user": require_admin(request)}
+
+    @app.get("/outage/history")
+    async def get_outage_history(
+        request: Request, limit: int = Query(100, ge=1, le=500)
+    ):
+        require_admin(request)
+        return outage.history(limit)
+
+    @app.put("/outage/{service}")
+    async def put_outage(service: str, body: OutageChange, request: Request):
+        actor = require_admin(request)
+        if body.if_version is None:
+            raise HTTPException(
+                428, "if_version is required: send the version from GET /outage"
+            )
+        try:
+            # The change is written to disk before it is reported: in a
+            # daemon thread, so a stalled disk blocks neither the event loop
+            # nor shutdown.
+            return await _off_loop(
+                outage.set_status,
+                service,
+                body.status,
+                actor,
+                message=body.message,
+                eta=body.eta,
+                starts_at=body.starts_at,
+                if_version=body.if_version,
+            )
+        except OutageConflict as ex:
+            raise HTTPException(409, str(ex)) from None
+        except OutageError as ex:
+            raise HTTPException(400, str(ex)) from None
 
     @app.get("/stores")
     async def get_stores():
@@ -230,74 +328,30 @@ def create_manager_app(
         asyncio.get_running_loop().create_task(run())
         return {"task_id": task_id}
 
-    async def get_message(channel_id: int, message_id: int) -> MessageRespWithDocument:
-        if (client_name := get_name_by_channel_id(channel_id)) is None:
-            raise HTTPException(
-                status_code=400,
-                detail="The message is not in one of the configured file channels. "
-                "Please forward the message to the file channel of your importing location first.",
-            )
-
-        client = clients[client_name]
-
-        message = (await client.store.get_messages([message_id]))[0]
-
-        if not message:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Message {message_id} not found in the file channel.",
-            )
-
-        if not message.document:
-            raise HTTPException(
-                status_code=400, detail="The message does not contain a document."
-            )
-
-        return MessageRespWithDocument(
-            message_id=message.message_id,
-            document=message.document,
-            text=message.text,
-        )
-
-    @app.get("/message/{channel_id}/{message_id}")
-    async def get_telegram_message(channel_id: int, message_id: int):
-        message = await get_message(channel_id, message_id)
-
-        # Return message info regardless of whether it has a document
-        return {
-            "id": message.message_id,
-            "file_size": message.document.size,
-            "caption": message.text or "",
-            "mime_type": message.document.mime_type,
-        }
-
-    class ImportTelegramMessageData(BaseModel):
-        directory: str
-        name: str
-        channel_id: int
-        message_id: int
-
-    @app.post("/import")
-    async def import_telegram_message(body: ImportTelegramMessageData):
-        message = await get_message(body.channel_id, body.message_id)
-        if not body.directory.endswith("/"):
-            directory = body.directory + "/"
-        else:
-            directory = body.directory
-        client_name, sub_path = split_global_path(directory)
-
-        if client_name != get_name_by_channel_id(body.channel_id):
-            raise HTTPException(
-                status_code=400,
-                detail=f"The file is not in the channel managing the current folder {client_name}",
-            )
-
-        gfc[client_name].reset(f"/{sub_path}")
-
-        await ops[client_name].import_from_existing_file_message(
-            message, os.path.join(f"/{sub_path}", body.name)
-        )
-
-        return {"message": "Document imported successfully"}
-
     return app
+
+
+async def _off_loop(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Run blocking ``fn`` in a daemon thread and await its result."""
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future = loop.create_future()
+
+    def deliver(setter: Callable[[Any], None], value: Any) -> None:
+        if not fut.done():
+            setter(value)
+
+    def work() -> None:
+        try:
+            result = fn(*args, **kwargs)
+        except BaseException as ex:  # noqa: BLE001 - handed to the awaiting task
+            setter: Callable[[Any], None] = fut.set_exception
+            value: Any = ex
+        else:
+            setter, value = fut.set_result, result
+        try:
+            loop.call_soon_threadsafe(deliver, setter, value)
+        except RuntimeError:
+            pass  # the loop is gone (shutdown): nobody waits any more
+
+    threading.Thread(target=work, name="outage-admin", daemon=True).start()
+    return await fut

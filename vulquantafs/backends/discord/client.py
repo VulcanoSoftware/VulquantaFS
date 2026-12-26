@@ -20,14 +20,27 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, AsyncIterator, Dict, List, Optional, Sequence
+from typing import (
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 import aiohttp
 import discord
 from discord.utils import snowflake_time
 
+from vulquantafs import faults, netproxy
 from vulquantafs.errors import MessageNotFound, TechnicalError
 from vulquantafs.reqres import Document, MessageResp
 
@@ -68,12 +81,29 @@ def _to_message_resp(message: discord.Message) -> MessageResp:
     return MessageResp(message_id=message.id, text=message.content or "", document=doc)
 
 
+# What a simulated outage raises for a REST or CDN request: the same class a
+# real refused connection is (aiohttp's ClientConnectorError derives from it).
+# It is a ClientConnectionError for the handlers that catch those, and an
+# OSError, so ``is_transient`` retries it within the configured budget like
+# a real outage -- a bare ClientConnectionError is neither and skipped it.
+SIMULATED_OUTAGE_ERROR = aiohttp.ClientOSError
+
+
+# Pause before a broken gateway session is opened again, doubling per failure.
+GATEWAY_RETRY_BASE_S = 5.0
+GATEWAY_RETRY_MAX_S = 300.0
+
+
 def is_transient(ex: Exception) -> bool:
     """Whether a retry of the failed request is likely to succeed.
 
     Rate limits, server errors, timeouts and connection failures are
     transient; other client errors (permissions, bad requests) are not.
     """
+    if getattr(ex, "deletion_kept", False):
+        # A deletion a simulated outage refused is kept and carried out later;
+        # retrying it now would only keep it a second time.
+        return False
     if isinstance(ex, discord.RateLimited):
         return True
     status: Any = getattr(ex, "status", None)
@@ -82,7 +112,21 @@ def is_transient(ex: Exception) -> bool:
             return True
         if 400 <= status < 500:
             return False
-    return isinstance(ex, (asyncio.TimeoutError, ConnectionError, IOError))
+    return isinstance(
+        ex,
+        (
+            asyncio.TimeoutError,
+            ConnectionError,
+            IOError,
+            # A connection that broke halfway is no OSError in aiohttp
+            # ("Server disconnected"): left out, one dropped connection threw
+            # away a replication that had been running for over an hour.
+            aiohttp.ClientConnectionError,
+            aiohttp.ClientPayloadError,
+            EOFError,
+            *netproxy.client_errors(),
+        ),
+    )
 
 
 def _release(buffer: io.BytesIO) -> None:
@@ -108,8 +152,11 @@ class DiscordBotAPI:
     # -- plumbing ----------------------------------------------------------
 
     async def _session(self) -> aiohttp.ClientSession:
+        await faults.gate("discord", "CDN request", SIMULATED_OUTAGE_ERROR)
         if self._http is None or self._http.closed:
-            self._http = aiohttp.ClientSession()
+            self._http = aiohttp.ClientSession(
+                **netproxy.aiohttp_session_kwargs("discord")
+            )
         return self._http
 
     async def _channel(self, channel_id: int) -> Any:
@@ -230,26 +277,93 @@ class DiscordBotAPI:
         Bulk deletion is refused for messages older than 14 days; their
         age is known from the snowflake, so they are deleted one by one
         without a failing request first.
+
+        A simulated outage applies to every request (one bulk batch or one
+        single message) like to any other call. When it refuses one, that
+        request and every later one are kept and carried out once Discord is
+        operational again, each on its own, so a replay keeps its progress.
+        """
+        await self._delete_units(channel_id, _deletion_units(list(message_ids)))
+
+    async def _delete_units(self, channel_id: int, units: List[List[int]]) -> None:
+        queue = list(units)
+        while queue:
+            unit = queue.pop(0)
+            try:
+                await faults.gate_deletion(
+                    "discord",
+                    _what(unit),
+                    self._replay(channel_id, unit),
+                    aiohttp.ClientConnectionError,
+                )
+            except aiohttp.ClientConnectionError:
+                for later in queue:
+                    faults.keep(
+                        "discord", _what(later), self._replay(channel_id, later)
+                    )
+                raise
+            # A bulk request that cannot be used (anymore) is split into
+            # single-message requests, each meeting the outage on its own.
+            try:
+                follow = await self._run_unit(channel_id, unit)
+            except aiohttp.ClientConnectionError as ex:
+                if getattr(ex, "deletion_kept", False):
+                    for later in queue:
+                        faults.keep(
+                            "discord", _what(later), self._replay(channel_id, later)
+                        )
+                raise
+            queue[0:0] = follow
+
+    def _replay(
+        self, channel_id: int, unit: List[int]
+    ) -> Callable[[], Awaitable[List[Tuple[str, Callable[[], Awaitable[Any]]]]]]:
+        """The kept form of one request: the request itself (the outage was
+        applied to it already). Follow-up requests it turns into go back to
+        the replay queue as entries of their own, so their progress is kept."""
+
+        async def replay() -> List[Tuple[str, Callable[[], Awaitable[Any]]]]:
+            follow = await self._run_unit(channel_id, unit)
+            return [(_what(u), self._replay(channel_id, u)) for u in follow]
+
+        return replay
+
+    async def _run_unit(self, channel_id: int, unit: List[int]) -> List[List[int]]:
+        token = _DELETING.set(True)
+        try:
+            return await self._delete(channel_id, unit)
+        finally:
+            _DELETING.reset(token)
+
+    async def _delete(self, channel_id: int, unit: Sequence[int]) -> List[List[int]]:
+        """One request: a bulk deletion of ``unit``, or one message.
+
+        Returns the single-message requests that replace a bulk request
+        Discord would refuse: messages that are by now too old for bulk
+        deletion (checked when the request runs, also for a kept one), or a
+        batch of which some messages are gone already.
         """
         channel = await self._channel(channel_id)
+        # The lookup may have waited on Discord: an outage declared meanwhile
+        # still stops (and keeps) this request.
+        faults.recheck_deletion(
+            "discord",
+            _what(list(unit)),
+            self._replay(channel_id, list(unit)),
+            aiohttp.ClientConnectionError,
+        )
+        if len(unit) == 1:
+            await self._delete_one(channel, unit[0])
+            return []
         cutoff = datetime.now(timezone.utc) - BULK_DELETE_MAX_AGE + timedelta(minutes=5)
-        recent = [mid for mid in message_ids if snowflake_time(mid) > cutoff]
-        old = [mid for mid in message_ids if snowflake_time(mid) <= cutoff]
-
-        for start in range(0, len(recent), BULK_DELETE_BATCH_SIZE):
-            batch = recent[start : start + BULK_DELETE_BATCH_SIZE]
-            if len(batch) == 1:
-                await self._delete_one(channel, batch[0])
-                continue
-            try:
-                await channel.delete_messages([discord.Object(id=mid) for mid in batch])
-            except discord.NotFound:
-                # Some of them are gone already; the rest still have to go.
-                for mid in batch:
-                    await self._delete_one(channel, mid)
-
-        for mid in old:
-            await self._delete_one(channel, mid)
+        if any(snowflake_time(mid) <= cutoff for mid in unit):
+            return [[mid] for mid in unit]
+        try:
+            await channel.delete_messages([discord.Object(id=mid) for mid in unit])
+        except discord.NotFound:
+            # Some of them are gone already; the rest still have to go.
+            return [[mid] for mid in unit]
+        return []
 
     @staticmethod
     async def _delete_one(channel: Any, message_id: int) -> None:
@@ -292,7 +406,14 @@ class DiscordBotAPI:
         timeout = aiohttp.ClientTimeout(
             sock_connect=DOWNLOAD_CONNECT_TIMEOUT, sock_read=DOWNLOAD_READ_TIMEOUT
         )
-        response = await session.get(attachment.url, headers=headers, timeout=timeout)
+        # An https proxy is given per request (the session carries only the
+        # connector-based kinds), so attachment downloads use it too.
+        response = await session.get(
+            attachment.url,
+            headers=headers,
+            timeout=timeout,
+            proxy=netproxy.aiohttp_request_proxy("discord"),
+        )
         if response.status >= 400:
             response.close()
             raise TechnicalError(
@@ -306,6 +427,8 @@ class DiscordBotAPI:
                     async for chunk in response.content.iter_chunked(
                         DOWNLOAD_CHUNK_SIZE
                     ):
+                        # An outage set mid-download interrupts it.
+                        await faults.gate("discord", "download", SIMULATED_OUTAGE_ERROR)
                         yield chunk
                     return
                 # The CDN sent the whole attachment: skip to the range.
@@ -321,6 +444,7 @@ class DiscordBotAPI:
                     take = min(len(chunk), size - delivered)
                     if take <= 0:
                         break
+                    await faults.gate("discord", "download", SIMULATED_OUTAGE_ERROR)
                     yield chunk[:take]
                     delivered += take
                     if delivered >= size:
@@ -362,28 +486,78 @@ async def login_as_bot(
     is left open.
     """
     last: Optional[Exception] = None
-    for attempt in range(1, max_attempts + 1):
-        bot = _new_bot()
-        try:
-            await bot.login(token)
-            await _connect(bot)
-            return bot
-        except Exception as ex:
-            await bot.close()
-            if not is_transient(ex):
-                raise
-            last = ex
-            if attempt == max_attempts:
-                break
-            delay = min(retry_interval * attempt, 60.0)
-            logger.warning(
-                f"Discord login failed ({ex}); "
-                f"attempt {attempt}/{max_attempts}, retrying in {delay:.0f}s"
+    try:
+        for attempt in range(1, max_attempts + 1):
+            bot = _new_bot()
+            try:
+                await bot.login(token)
+                await _connect(bot)
+                return bot
+            except Exception as ex:
+                await bot.close()
+                if not is_transient(ex):
+                    raise
+                last = ex
+                if attempt == max_attempts:
+                    break
+                delay = min(retry_interval * attempt, 60.0)
+                logger.warning(
+                    f"Discord login failed ({ex}); "
+                    f"attempt {attempt}/{max_attempts}, retrying in {delay:.0f}s"
+                )
+                await asyncio.sleep(delay)
+        raise TechnicalError(
+            f"Discord login failed after {max_attempts} attempts: {last}"
+        ) from last
+    finally:
+        # However this ends -- success, failure, or cancelled while waiting --
+        # the kept error's traceback holds this frame: let go of it, or the
+        # two keep each other (and what the frame holds) alive until a full
+        # garbage collection.
+        last = None
+
+
+# Set while a deletion runs: the simulated outage was applied to the
+# deletion as a whole (``gate_deletion``), not again to each of its requests.
+_DELETING: ContextVar[bool] = ContextVar("vulquantafs_discord_deleting", default=False)
+
+
+def _what(unit: List[int]) -> str:
+    return f"deletion of {len(unit)} message(s)"
+
+
+def _deletion_units(message_ids: List[int]) -> List[List[int]]:
+    """Split a deletion into its requests: bulk batches of recent messages,
+    then one request per message older than the bulk-deletion limit."""
+    cutoff = datetime.now(timezone.utc) - BULK_DELETE_MAX_AGE + timedelta(minutes=5)
+    recent = [mid for mid in message_ids if snowflake_time(mid) > cutoff]
+    old = [mid for mid in message_ids if snowflake_time(mid) <= cutoff]
+    units = [
+        recent[start : start + BULK_DELETE_BATCH_SIZE]
+        for start in range(0, len(recent), BULK_DELETE_BATCH_SIZE)
+    ]
+    return units + [[mid] for mid in old]
+
+
+def _gate_requests(bot: discord.Client) -> None:
+    """Apply a simulated Discord outage to every REST request of ``bot``.
+
+    All of discord.py's API calls (sends, fetches, edits, pins, each
+    deletion batch) pass through ``HTTPClient.request``, so each one meets
+    the outage as a Discord that cannot be reached.
+    """
+    send = bot.http.request
+
+    async def request(route: Any, **kwargs: Any) -> Any:
+        method = str(getattr(route, "method", ""))
+        path = str(getattr(route, "path", ""))
+        if not _DELETING.get():
+            await faults.gate(
+                "discord", f"{method} {path}".strip(), SIMULATED_OUTAGE_ERROR
             )
-            await asyncio.sleep(delay)
-    raise TechnicalError(
-        f"Discord login failed after {max_attempts} attempts: {last}"
-    ) from last
+        return await send(route, **kwargs)
+
+    bot.http.request = request  # type: ignore[method-assign]
 
 
 def _new_bot() -> discord.Client:
@@ -391,7 +565,10 @@ def _new_bot() -> discord.Client:
     intents.message_content = True
     intents.guilds = True
 
-    bot = discord.Client(intents=intents)
+    # REST, the gateway and (below) CDN downloads share the service proxy;
+    # without one this is the plain, unchanged client.
+    bot = discord.Client(intents=intents, **netproxy.connector_kwargs("discord"))
+    _gate_requests(bot)
 
     @bot.event
     async def on_ready():
@@ -401,13 +578,47 @@ def _new_bot() -> discord.Client:
     return bot
 
 
+async def _keep_connected(bot: discord.Client) -> None:
+    """Run the gateway session, opening it again when it breaks for good.
+
+    discord.py reconnects by itself, but only after the errors it knows. A
+    proxy that refuses the connection for a moment raises one it does not,
+    which ended the session of every bot until the next restart.
+    """
+    was_ready = False
+    failures = 0
+    while True:
+        opened = time.monotonic()
+        try:
+            await bot.connect()
+            return
+        except Exception as ex:
+            was_ready = was_ready or bot.is_ready()
+            # Before the first session the login's own retries decide.
+            if not was_ready or bot.is_closed() or not is_transient(ex):
+                raise
+            if time.monotonic() - opened > GATEWAY_RETRY_MAX_S:
+                failures = 0
+            # Capped: the power below would outgrow a float in a long outage.
+            failures = min(failures + 1, 16)
+            delay = min(GATEWAY_RETRY_BASE_S * 2 ** (failures - 1), GATEWAY_RETRY_MAX_S)
+            logger.warning(
+                "The Discord gateway session broke (%s: %s); opening it again "
+                "in %.0fs",
+                type(ex).__name__,
+                ex,
+                delay,
+            )
+        await asyncio.sleep(delay)
+
+
 async def _connect(bot: discord.Client) -> None:
     """Open the gateway session in the background and wait until it is ready.
 
     ``wait_until_ready`` alone would hang forever if the connection
     fails, so the connect task is watched as well and its error raised.
     """
-    connect = asyncio.get_running_loop().create_task(bot.connect())
+    connect = asyncio.get_running_loop().create_task(_keep_connected(bot))
     ready = asyncio.ensure_future(bot.wait_until_ready())
     done, _ = await asyncio.wait({connect, ready}, return_when=asyncio.FIRST_COMPLETED)
     if connect in done and not ready.done():

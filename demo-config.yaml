@@ -129,6 +129,8 @@ filesystems:
 
 vulquantafs:
   users:
+    # An administrator may use the /outage page (needs readonly: false):
+    #   alice: {password: change-me, admin: true}
   jwt:
     secret: hidden
     algorithm: HS256
@@ -136,6 +138,12 @@ vulquantafs:
   server:
     host: 0.0.0.0
     port: 1900
+  # Soft RAM budget: new uploads wait while the process uses this much. A hard
+  # limit is set with Docker --memory or systemd MemoryMax, not here.
+  # memory:
+  #   max_mb: 1024
+  # Seconds the graceful shutdown may take (Docker stop_grace_period should be longer).
+  # shutdown_timeout_s: 8
   # ---------------------------------------------------------------------------
   # Optional SFTP interface, served next to WebDAV.
   #
@@ -312,3 +320,15 @@ vulquantafs:
     # passphrase_file: secrets/master.passphrase
     master_salt_file: master.salt
     chunk_size: 65536
+
+# ---------------------------------------------------------------------------
+# Optional per-service proxies. Protocols: socks4, socks5, socks5h, http, and
+# https (not for telegram and discord). kill_switch: true refuses to start when
+# the proxy is unreachable; false lets that service connect directly with a
+# warning.
+# network:
+#   proxies:
+#     telegram: {protocol: socks5h, host: 127.0.0.1, port: 9050, kill_switch: true}
+#     discord:  {protocol: http, host: proxy.lan, port: 3128}
+#     github:   {url: "https://user:pass@proxy.lan:8443"}
+#     gitlab:   {enabled: false, protocol: socks5, host: 10.0.0.2, port: 1080}
