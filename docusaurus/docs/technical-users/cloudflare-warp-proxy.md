@@ -104,22 +104,8 @@ echo "Proxy password: $PROXY_PASSWORD"
 The check has to print `Config OK`. The password stays readable in `/etc/wireproxy/wireproxy.conf`.
 
 :::warning Keep the password
-`0.0.0.0` makes the proxy reachable for Docker containers, but also for everyone who can reach your server. The password keeps strangers from sending traffic through it. SOCKS5 does not encrypt the password, so never forward port 40000 in your router. If VulquantaFS does not run in Docker, use `127.0.0.1:40000` instead.
+`0.0.0.0` makes the proxy reachable for Docker containers, but also for everyone who can reach your server. The password keeps strangers from sending traffic through it. SOCKS5 does not encrypt the password, so never forward port 40000 in your router. If VulquantaFS does not run in Docker, use `127.0.0.1:40000` instead. Step 8 adds a firewall as a second lock.
 :::
-
-A firewall is a good second lock. With `ufw`, first remove every older rule for the port, then let in only containers on Docker's default network:
-
-```bash
-ufw status numbered          # look for lines with 40000
-# ufw delete NUMBER          # once per line; the numbers shift each time
-ufw prepend deny 40000/tcp
-ufw prepend allow in on docker0 to any port 40000 proto tcp
-ufw status numbered
-```
-
-Afterwards the `docker0` rule and the `DENY` rules have to be the only ones for port 40000, with `docker0` on top. A Compose project has its own network, with an interface named `br-` and the first 12 characters of the network ID from `docker network ls`; use that name instead of `docker0`. The name changes when the network is created again.
-
-To be sure, try the address of the server from another device: `curl -m 5 -x socks5h://SERVER:40000 https://www.cloudflare.com/cdn-cgi/trace` must fail there.
 
 ### 5. Start it at boot
 
@@ -174,6 +160,47 @@ curl -o /dev/null -w 'WARP:   %{speed_download} bytes/s\n' -x "socks5h://vulquan
 ```
 
 Multiply by 8 for bits. Run it a few times, because single results differ a lot.
+
+### 8. Optional: close the port with a firewall
+
+The password is the first lock, a firewall the second. This uses `ufw`; skip it if you have another firewall and make the same rules there.
+
+First see whether `ufw` is on, because rules do nothing while it is off:
+
+```bash
+ufw status numbered
+```
+
+If it says `inactive`, allow your SSH port **before** you turn it on, or you lock yourself out. Do the same for the other ports your server needs:
+
+```bash
+ufw allow 22/tcp
+ufw enable
+```
+
+Remove every existing rule for port 40000 with `ufw delete NUMBER`; the numbers shift after each one. Then let in only containers on Docker's default network:
+
+```bash
+ufw prepend deny 40000/tcp
+ufw prepend allow in on docker0 to any port 40000 proto tcp
+ufw status numbered
+```
+
+The `docker0` rule and the `DENY` rules have to be the only ones for port 40000, with `docker0` on top. A Compose project has its own network, with an interface named `br-` and the first 12 characters of the network ID from `docker network ls`; use that name instead of `docker0`. The name changes when the network is created again.
+
+Check both sides while the proxy is running. From **another device**, this must fail:
+
+```bash
+nc -vz -w 5 SERVER_ADDRESS 40000
+```
+
+On the server, from a **container**, it must say that the port is open:
+
+```bash
+docker run --rm --add-host=host.docker.internal:host-gateway alpine nc -vz -w 5 host.docker.internal 40000
+```
+
+For a Compose network, add `--network NETWORK_NAME` to the last command.
 
 ## Use it in VulquantaFS
 
