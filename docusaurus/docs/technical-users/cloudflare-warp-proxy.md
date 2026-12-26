@@ -171,12 +171,7 @@ First see whether `ufw` is on, because rules do nothing while it is off:
 ufw status numbered
 ```
 
-If it says `inactive`, allow your SSH port **before** you turn it on, or you lock yourself out. Do the same for the other ports your server needs:
-
-```bash
-ufw allow 22/tcp
-ufw enable
-```
+If it says `inactive`, leave this step out. Turning a firewall on affects the whole server and can lock you out of SSH, so set `ufw` up for your server first and come back afterwards. Until then the password protects the proxy.
 
 Remove every existing rule for port 40000 with `ufw delete NUMBER`; the numbers shift after each one. Then let in only containers on Docker's default network:
 
