@@ -29,6 +29,7 @@ class Resource(Member):
 
     @abstractmethod
     async def overwrite(
-        self, content: AsyncIterator[bytes], size: Optional[int]
+        self, content: Optional[AsyncIterator[bytes]], size: Optional[int]
     ) -> None:
+        """Replace the content; ``None`` leaves an empty file."""
         raise NotImplementedError

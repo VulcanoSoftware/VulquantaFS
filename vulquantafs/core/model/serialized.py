@@ -30,6 +30,9 @@ class TGFSFileVersionSerialized(TypedDict, total=False):
     # True while the bytes live only in the accepting instance's local
     # cache (write_ack: cache). Absent otherwise.
     pending: bool
+    # True for a version that was written as an empty file over an existing
+    # one. Absent otherwise.
+    empty: bool
     # Store key that messageIds belong to. Absent for versions written by
     # tgfs (they belong to the configured primary).
     store: str

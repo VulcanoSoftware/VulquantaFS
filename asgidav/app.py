@@ -349,8 +349,7 @@ def create_app(
                 existing = member
 
                 async def overwrite(content: Optional[AsyncIterator[bytes]]) -> None:
-                    if content is not None:
-                        await existing.overwrite(content, size)
+                    await existing.overwrite(content, size)
 
                 await store_body(request, size, overwrite)
                 return CREATED

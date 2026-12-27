@@ -36,7 +36,7 @@ class MockResource(Resource):
 
         return dummy_iterator()
 
-    async def overwrite(self, content: AsyncIterator[bytes], size) -> None:
+    async def overwrite(self, content, size) -> None:
         pass
 
     async def remove(self) -> None:

@@ -654,9 +654,13 @@ class StoreFDRepository(IFDRepository):
         # (in memory only: the pointer is derived, never written). A
         # readable latest version is left alone, ties and all.
         def readable(version: TGFSFileVersion) -> bool:
-            return version.is_valid() or self._readable_locally(version)
+            return (
+                version.is_valid()
+                or version.is_empty
+                or self._readable_locally(version)
+            )
 
-        if any(self._readable_locally(v) for v in fd.get_versions()):
+        if any(v.is_empty or self._readable_locally(v) for v in fd.get_versions()):
             has_valid_version = True
         current = fd.versions.get(fd.latest_version_id)
         if current is None or not readable(current):

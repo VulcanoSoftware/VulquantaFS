@@ -762,6 +762,22 @@ class TestTransfers:
 
         assert channel.contents["empty.bin"] == b""
 
+    async def test_an_empty_upload_empties_an_existing_file(
+        self, server, channel, tmp_path
+    ):
+        source = tmp_path / "empty.bin"
+        source.write_bytes(b"")
+        assert channel.contents["note.txt"]
+
+        async with await connect(server) as conn, conn.start_sftp_client() as sftp:
+            # Opened for writing, but neither truncated nor written to.
+            async with sftp.open("/notes/note.txt", asyncssh.FXF_WRITE):
+                pass
+            assert channel.contents["note.txt"]
+            await sftp.put(str(source), "/notes/note.txt")
+
+        assert channel.contents["note.txt"] == b""
+
 
 class TestMutations:
     async def test_mkdir_and_rmdir(self, server, channel):

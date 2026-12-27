@@ -162,6 +162,16 @@ class Ops:
                 journal_file_ref=journal_file_ref,
             )
 
+    async def truncate(self, path: str) -> None:
+        """Make ``path`` an empty file, as a new version of what is there."""
+        self._validate_path(path)
+        dirname, basename = os.path.dirname(path), os.path.basename(path)
+        await self._client.file_api.upload(
+            self.cd(dirname),
+            FileMessageEmpty.new(name=basename),
+            journal_file_ref=True,
+        )
+
     async def mv_dir(self, path_from: str, path_to: str) -> TGFSDirectory:
         self._validate_path(path_from)
 

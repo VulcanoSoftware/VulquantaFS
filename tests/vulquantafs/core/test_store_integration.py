@@ -6,6 +6,7 @@ Telegram case), the other puts the mirror on a different backend, so
 every copy has to be re-uploaded -- the shape of a Discord mirror.
 """
 
+import asyncio
 from typing import cast
 
 import pytest
@@ -19,7 +20,7 @@ from vulquantafs.core.repository.impl import (
     StoreFDRepository,
     StoreFileContentRepository,
 )
-from vulquantafs.reqres import FileMessageFromBuffer
+from vulquantafs.reqres import FileMessageEmpty, FileMessageFromBuffer
 from tests.fakes.store import FakeStore
 
 
@@ -93,6 +94,28 @@ async def stack(request) -> Stack:
         same_backend_stack if request.param == "same_backend" else cross_backend_stack
     )
     return await build().init()
+
+
+class TestEmptyVersion:
+    async def test_an_empty_version_is_served_not_the_one_before_it(self, stack: Stack):
+        """Without a mark it looked like a version that had lost its parts."""
+        await stack.put("a.bin", b"x" * 5000)
+        await asyncio.sleep(0.005)  # versions are dated to the millisecond
+        await stack.file_api.upload(stack.root, FileMessageEmpty.new(name="a.bin"))
+
+        assert await stack.read("a.bin") == b""
+        fr = stack.root.find_file("a.bin")
+        # Also after the copies were checked and the descriptor was rewritten.
+        await stack.fd_repo.save(
+            await stack.fd_repo.get(fr, include_all_versions=True), fr
+        )
+        assert await stack.read("a.bin") == b""
+        assert (
+            (await stack.fd_repo.get(fr, validate=False)).get_latest_version().is_empty
+        )
+
+        await stack.put("a.bin", b"y" * 3000)
+        assert await stack.read("a.bin") == b"y" * 3000
 
 
 class TestUploadAndMirror:

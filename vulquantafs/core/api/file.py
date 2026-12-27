@@ -323,6 +323,9 @@ class FileApi:
                 part_sizes=list(version.part_sizes),
                 store=version.store or self._store_key,
             )
+            if version.is_empty:
+                new_version.is_empty = True
+                new_version._size = 0
             # Copies are mirrored version by version: a replica covers one
             # version's bytes, not the whole file's.
             if self._mirror_group and self._inline_mirroring and new_version.is_valid():
@@ -640,7 +643,7 @@ class FileApi:
         if isinstance(fd, FileMessageEmpty):
             return
         fv = fd.get_latest_version()
-        if not fv.message_ids and not fv.pending:
+        if not fv.message_ids and not fv.pending and not fv.is_empty:
             recorded = fr.stat.size if fr.stat is not None else 0
             if not fd.complete:
                 raise TechnicalError(

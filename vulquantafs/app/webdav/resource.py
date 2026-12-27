@@ -105,9 +105,14 @@ class Resource(_Resource):
             os.path.basename(self.__relative_path),
         )
 
-    async def overwrite(self, content: FileContent, size: Optional[int]) -> None:
+    async def overwrite(
+        self, content: Optional[FileContent], size: Optional[int]
+    ) -> None:
         self.__fs_cache.reset(self.__relative_path)
-        await store_upload(self.__ops, self.__relative_path, content, size)
+        if content is None:
+            await self.__ops.truncate(self.__relative_path)
+        else:
+            await store_upload(self.__ops, self.__relative_path, content, size)
 
     async def set_last_modified(self, timestamp: int) -> None:
         # Naive local time, as every other version timestamp in the model.

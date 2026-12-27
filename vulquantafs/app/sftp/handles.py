@@ -199,6 +199,7 @@ class WriteHandle(Handle):
         max_gap_bytes: int = DEFAULT_MAX_AHEAD_GAP_BYTES,
         wait_disconnected: Optional[Callable[[], Awaitable[None]]] = None,
         create_empty_on_close: bool = False,
+        truncate_on_close: bool = False,
         journal_file_ref: bool = False,
     ):
         self._ops = ops
@@ -208,6 +209,8 @@ class WriteHandle(Handle):
         self._max_gap_bytes = max_gap_bytes
         self._wait_disconnected = wait_disconnected
         self._create_empty_on_close = create_empty_on_close
+        # An upload without a single byte replaces what is there, too.
+        self._truncate_on_close = truncate_on_close
         self._journal_file_ref = journal_file_ref
 
         self._queue: Optional[asyncio.Queue[Optional[bytes]]] = None
@@ -294,6 +297,8 @@ class WriteHandle(Handle):
                             self._raise_if_failed()
                         if self._create_empty_on_close:
                             await self._ops.touch(self._path)
+                        elif self._truncate_on_close:
+                            await self._ops.truncate(self._path)
                         return
                     logger.info(
                         "SFTP CLOSE received for %s: %d bytes, %d queued, "

@@ -208,6 +208,23 @@ class TestPut:
         assert stores.received == {"a": 11}
         assert names() == ["a", "b"]
 
+    async def test_an_empty_body_empties_an_existing_file(self, app, client):
+        """The client was told 201 while the old content stayed."""
+        ops = Ops(cast(Client, client))
+        path = "/webdav/test/dir/a"
+        async with _serving(app) as port:
+            assert await _request(port, "PUT", path, b"x" * 50) == 201
+            assert await _request(port, "PUT", path, b"") == 201
+            emptied = await ops.desc("/dir/a")
+            assert emptied.get_latest_version().size == 0
+            client.file_api.ensure_readable(ops.stat_file("/dir/a"), emptied)
+            await ops.cp_file("/dir/a", "/dir/b")
+            assert (await ops.desc("/dir/b")).get_latest_version().size == 0
+            assert await _request(port, "PUT", path, b"y" * 70) == 201
+        fd = await client.file_api.desc(ops.stat_file("/dir/a"), True)
+        assert sorted(v.size for v in fd.get_versions()) == [0, 50, 70]
+        assert fd.get_latest_version().size == 70
+
     async def test_two_uploads_of_one_new_file_become_one_file(
         self, app, client, names
     ):
