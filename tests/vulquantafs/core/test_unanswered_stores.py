@@ -472,7 +472,7 @@ class TestDownloadGoesOn:
 
     DATA = bytes(range(200))
 
-    def _api(self, first_error, versions=("v1", "v1")):
+    def _api(self, first_error, versions=("v1", "v1"), fails_to_open=()):
         looked_up: list = []
         begins: list = []
         data = self.DATA
@@ -486,6 +486,8 @@ class TestDownloadGoesOn:
 
             async def download_file_at_version(self, fv, begin, end, name):
                 begins.append(begin)
+                if len(begins) in fails_to_open:
+                    raise first_error
                 fails = len(begins) == 1
 
                 async def stream():
@@ -511,6 +513,12 @@ class TestDownloadGoesOn:
         api, begins = self._api(ConnectionResetError("discord is away"))
         assert await self._read(api) == self.DATA
         assert begins == [0, 100]
+
+    async def test_a_copy_that_cannot_be_opened_counts_as_one_attempt(self):
+        error = ConnectionResetError("away")
+        api, begins = self._api(error, fails_to_open=(2,))
+        assert await self._read(api) == self.DATA
+        assert begins == [0, 100, 100]
 
     async def test_it_never_mixes_two_versions(self):
         api, begins = self._api(ConnectionResetError("away"), versions=("v1", "v2"))

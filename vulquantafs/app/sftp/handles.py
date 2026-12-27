@@ -255,6 +255,7 @@ class WriteHandle(Handle):
                 if not data:
                     return
                 if offset < self._pos:
+                    await self._abort_locked()
                     raise TechnicalError(
                         f"Write at offset {offset} of {self._path} lands behind bytes "
                         f"that were already streamed"
@@ -262,9 +263,10 @@ class WriteHandle(Handle):
                 if offset > self._pos or self._overlaps_staged(offset, len(data)):
                     try:
                         await self._stage(offset, data)
-                    except NoSpaceInBufferDir:
-                        # The staging disk is full: leaving the upload running
-                        # would let a later close() commit a truncated file.
+                    except Exception:
+                        # Refused, or the staging disk is full: leaving the
+                        # upload running would let a later close() commit a
+                        # file without these bytes, or an empty one.
                         await self._abort_locked()
                         raise
                 else:

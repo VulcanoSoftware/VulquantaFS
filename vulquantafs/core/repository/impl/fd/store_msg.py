@@ -465,6 +465,11 @@ class StoreFDRepository(IFDRepository):
     async def _validate_fv(
         self, fd: TGFSFileDesc, include_all_versions: bool
     ) -> TGFSFileDesc:
+        latest = fd.versions.get(fd.latest_version_id)
+        if latest is not None and latest.is_empty and not include_all_versions:
+            # Nothing to look up: the older versions are not asked for, and a
+            # store that does not answer must not make this one unreadable.
+            return self._point_at_readable(fd, True)
         versions = fd.get_versions(exclude_invalid=True)
 
         # Files in the channel may be deleted manually, so we need to check if the messages for the versions exist.

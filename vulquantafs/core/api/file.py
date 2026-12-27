@@ -680,10 +680,13 @@ class FileApi:
             fv = fd.get_latest_version()
             served = failures = 0
             while True:
-                inner = await self._file_desc_api.download_file_at_version(
-                    fv, begin + served, end, as_name or fr.name
-                )
+                inner = None
                 try:
+                    # In here too: opening an encrypted file may read from
+                    # the store.
+                    inner = await self._file_desc_api.download_file_at_version(
+                        fv, begin + served, end, as_name or fr.name
+                    )
                     async for chunk in inner:
                         served += len(chunk)
                         failures = 0
@@ -712,7 +715,8 @@ class FileApi:
                     fv = current
                 finally:
                     # Closing this stream (SFTP awaits it) closes the source too.
-                    await aclose_content(inner)
+                    if inner is not None:
+                        await aclose_content(inner)
 
         return chunks()
 

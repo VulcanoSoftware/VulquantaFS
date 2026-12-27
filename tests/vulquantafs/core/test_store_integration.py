@@ -114,6 +114,20 @@ class TestEmptyVersion:
             (await stack.fd_repo.get(fr, validate=False)).get_latest_version().is_empty
         )
 
+        async def unanswered(ids):
+            raise AssertionError(f"looked up {ids}")
+
+        text = (await stack.primary.get_messages([fr.message_id]))[0]
+        real = stack.primary.get_messages
+
+        async def only_the_descriptor(ids):
+            return [text] if ids == [fr.message_id] else await unanswered(ids)
+
+        stack.primary.get_messages = only_the_descriptor  # type: ignore[method-assign]
+        assert await stack.read("a.bin") == b""
+        stack.primary.get_messages = real  # type: ignore[method-assign]
+
+        await asyncio.sleep(0.005)
         await stack.put("a.bin", b"y" * 3000)
         assert await stack.read("a.bin") == b"y" * 3000
 

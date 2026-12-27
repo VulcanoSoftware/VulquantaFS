@@ -175,6 +175,33 @@ class TestWriteHandle:
 
         ops.upload_from_stream.assert_not_awaited()
 
+    @pytest.mark.parametrize("exists", [True, False])
+    async def test_a_refused_write_changes_nothing(self, ops, mocker, exists):
+        """CLOSE took the handle for an upload of an empty file."""
+        ops.touch, ops.truncate = mocker.AsyncMock(), mocker.AsyncMock()
+        handle = WriteHandle(
+            ops,
+            "/file.bin",
+            buffer_max_bytes=1024,
+            max_gap_bytes=16,
+            create_empty_on_close=not exists,
+            truncate_on_close=exists,
+        )
+        with pytest.raises(TechnicalError):
+            await handle.write(17, b"x")
+        await handle.close()
+        ops.truncate.assert_not_called()
+        ops.touch.assert_not_called()
+        assert ops.uploaded == {}
+
+    async def test_a_write_that_came_too_late_ends_the_upload(self, ops):
+        handle = WriteHandle(ops, "/file.bin", buffer_max_bytes=1024)
+        await handle.write(0, b"hello")
+        with pytest.raises(TechnicalError):
+            await handle.write(0, b"J")
+        await handle.close()
+        assert ops.uploaded == {}
+
     async def test_abort_uploads_nothing(self, ops):
         handle = WriteHandle(ops, "/file.bin", buffer_max_bytes=1024)
         await handle.write(0, b"partial")
