@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from typing import List, Optional
 
@@ -85,12 +86,15 @@ class DirectoryApi:
         The subtree keeps referring to the same Telegram messages, so nothing
         is uploaded and, crucially, nothing is deleted from the channel.
         """
-        await self.__metadata_api.flush_removals()
-        await self.__metadata_api.flush_uploads(directory=directory)
-        old_path = directory.absolute_path
-        await directory.move_to_async(to_parent, name)
-        self.__file_api.on_moved(old_path, directory.absolute_path)
-        await self.__metadata_api.push()
+
+        async def move() -> None:
+            await self.__metadata_api.flush_removals()
+            await self.__metadata_api.flush_uploads(directory=directory)
+            await directory.move_to_async(to_parent, name, self.__file_api.on_moved)
+            await self.__metadata_api.push()
+
+        # To the end, also when the client goes away.
+        await asyncio.shield(asyncio.create_task(move()))
         return directory
 
     async def rm_dangerously(self, directory: TGFSDirectory) -> None:

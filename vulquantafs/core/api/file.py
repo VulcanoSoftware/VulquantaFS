@@ -408,6 +408,8 @@ class FileApi:
         messages the copy points at, so the moved file has to be relocated in
         the metadata instead.
         """
+        if where is fr.location and (name or fr.name) == fr.name:
+            return fr
         # To the end, also for a client that goes away: stopped half-way the
         # file would have two names.
         return await asyncio.shield(asyncio.create_task(self._move(fr, where, name)))
@@ -419,10 +421,27 @@ class FileApi:
         old_path = f"{from_dir.absolute_path}/{fr.name}"
         async with fr.lock:
             await self._metadata_api.flush_uploads(ref=fr)
-            with self._metadata_api.moving(fr, where, name or fr.name):
+            move = self._metadata_api.begin_move(fr, where, name or fr.name)
+            try:
                 moved_fr = await from_dir.relocate_file_ref_async(fr, where, name)
-        self.on_moved(old_path, f"{where.absolute_path}/{moved_fr.name}")
-        await self._metadata_api.push()
+            except Exception:
+                self._metadata_api.end_move(move)
+                raise
+            self.on_moved(old_path, f"{where.absolute_path}/{moved_fr.name}")
+            if stored := where.file_refs_persist_on_create:
+                # The old name goes later, in a batch.
+                self._metadata_api.journal_removals([fr])
+                self._metadata_api.end_move(move)
+        if stored or move is None:
+            await self._metadata_api.push()
+        else:
+            # Both changes are in the document this writes. Until it has been
+            # written, the old name is the only one there is.
+            try:
+                await self._metadata_api.push(require_success=True)
+                self._metadata_api.end_move(move)
+            except TechnicalError as ex:
+                logger.warning(f"The new name of {fr.name} is stored later: {ex}")
         self.stats.changed(from_dir, pushed=True)
         self.stats.changed(where, pushed=True)
         return moved_fr

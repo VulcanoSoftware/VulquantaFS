@@ -93,10 +93,9 @@ async def check_all(connections, files: Dict[str, bytes], steady: bool = True) -
                 if sizes[name] == UNKNOWN:
                     sizes[name] = names.get(name, UNKNOWN)
             assert sizes == names
-    waiting = list(files)
     wrong: List[str] = []
 
-    async def session(client) -> None:
+    async def session(client, waiting: List[str]) -> None:
         while waiting:
             path = waiting.pop()
             for attempt in range(ATTEMPTS):
@@ -113,8 +112,9 @@ async def check_all(connections, files: Dict[str, bytes], steady: bool = True) -
 
     async with asyncio.TaskGroup() as group:
         for client in connections:
+            waiting = list(files)
             for _ in range(SESSIONS):
-                group.create_task(session(client))
+                group.create_task(session(client, waiting))
     assert not wrong
 
 
@@ -127,7 +127,7 @@ async def check_all(connections, files: Dict[str, bytes], steady: bool = True) -
 )
 async def test_every_file_arrives_intact(world, server, outage):
     rng = random.Random(7)
-    files = make_files(rng, 200)
+    files = make_files(rng, 150)
     world.telegram.delay = world.discord.delay = (0.0, 0.08)
     world.github.delay = (0.05, 0.3)
     world.telegram.flaky = world.discord.flaky = 0.02

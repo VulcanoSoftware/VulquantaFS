@@ -10,6 +10,7 @@ import os
 import random
 import re
 import shutil
+import signal
 from pathlib import Path
 from typing import Dict
 
@@ -39,8 +40,14 @@ async def run(*command: str, env: Dict[str, str], cwd: Path, ok: bool = True) ->
         cwd=cwd,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
+        start_new_session=True,
     )
-    out = (await asyncio.wait_for(process.communicate(), 240))[0].decode()
+    try:
+        out = (await asyncio.wait_for(process.communicate(), 240))[0].decode()
+    finally:
+        if process.returncode is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            await process.wait()
     if ok:
         assert process.returncode == 0, f"{command}: {out[-3000:]}"
     return out

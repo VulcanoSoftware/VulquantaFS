@@ -27,6 +27,7 @@ from vulquantafs.core.repository.impl.metadata.github_repo.gh_directory import (
     GithubDirectory,
 )
 from vulquantafs.core.repository.interface import IMetaDataRepository
+from vulquantafs.errors import FileOrDirectoryDoesNotExist, TechnicalError
 
 
 @pytest.fixture
@@ -191,6 +192,7 @@ class TestAfterACrash:
     async def test_a_renamed_file_has_one_name(self, started):
         api, files, _ = await started(a=1)
         root = api.get_root_directory()
+        root.file_refs_persist_on_create = True  # a tree store
         await files.move(root.find_file("a"), root, "b")
         assert self.names((await started(a=1, b=1))[0]) == {"b": 1}
 
@@ -203,11 +205,12 @@ class TestAfterACrash:
         ):
             api, files, _ = await started(a=stored["a"])
             root = api.get_root_directory()
-            stopped = asyncio.Event()
+            stopped, end = asyncio.Event(), asyncio.Event()
 
             async def crash(*_):
                 stopped.set()
-                await asyncio.Event().wait()
+                await end.wait()
+                raise TechnicalError("the end of the crashed server")
 
             root.relocate_file_ref_async = crash
             moving = asyncio.create_task(files.move(root.find_file("a"), root, "b"))
@@ -215,7 +218,30 @@ class TestAfterACrash:
             assert self.names((await started(**stored))[0]) == left
             # Settled for good, not only until the next start.
             assert self.names((await started(**stored))[0]) == left
-            moving.cancel()
+            end.set()
+            with pytest.raises(TechnicalError):
+                await moving
+
+    async def test_a_document_that_was_not_written_keeps_the_old_name(self, started):
+        """The old name was journaled as removed before the new one was
+        stored anywhere: after a crash the file had none."""
+        api, files, _ = await started(a=1)
+        root = api.get_root_directory()
+
+        async def crash(**_):
+            assert self.names((await started(a=1))[0]) == {"a": 1}
+            raise TechnicalError("no store took it")
+
+        api.push = crash
+        await files.move(root.find_file("a"), root, "b")
+        assert self.names((await started(a=1))[0]) == {"a": 1}
+
+    async def test_renaming_a_file_to_its_own_name_keeps_it(self, started):
+        api, files, _ = await started(a=1)
+        root = api.get_root_directory()
+        fr = root.find_file("a")
+        assert await files.move(fr, root, "a") is fr
+        assert self.names((await started(a=1))[0]) == {"a": 1}
 
     async def test_the_files_of_a_removed_folder_stay_away(self, started):
         api, _, dirs = await started()
@@ -296,17 +322,43 @@ class TestGithubFolders:
         folder = GithubDirectory(ghc, "root", None).create_dir_skip_github_ops("a")
         assert folder._subtree_blobs("a") == [("a/x.1", "100644", "s")]
 
-    async def test_a_full_sync_keeps_a_folder_that_is_being_made(self, ghc):
+    async def test_a_full_sync_waits_for_a_folder_that_is_being_made(self, ghc):
         """Its placeholder was stored before the sync and unknown to it."""
         repo = GithubRepoMetadataRepository.__new__(GithubRepoMetadataRepository)
         repo._ghc = ghc
         root = GithubDirectory(ghc, "root", None)
         repo.metadata = TGFSMetadata(root)
-        paths = []
-
-        def create_file(**_):
-            paths.append(repo._blob_paths(repo._tree_snapshot()))
-
-        ghc.repo.create_file = create_file
-        await root.acreate_dir("new")
+        paths: list = []
+        repo._full_sync_writer = lambda: paths.append  # type: ignore[method-assign]
+        await asyncio.gather(root.acreate_dir("new"), repo.push_full())
         assert paths == [{"new/.gitkeep"}]
+
+    async def test_no_folder_is_made_in_one_that_is_going_away(self, ghc):
+        root = GithubDirectory(ghc, "root", None)
+        folder = root.create_dir_skip_github_ops("a")
+        answer = threading.Event()
+        ghc.repo.get_git_ref.side_effect = lambda _: answer.wait(5) and Mock()
+        going = asyncio.create_task(folder.delete_async())
+        await asyncio.sleep(0.02)
+        assert ghc.lock.locked()
+        making = asyncio.create_task(folder.acreate_dir("x"))
+        await asyncio.sleep(0.02)
+        answer.set()
+        await going
+        with pytest.raises(FileOrDirectoryDoesNotExist):
+            await making
+        ghc.repo.create_file.assert_not_called()
+
+    async def test_the_queue_hears_of_a_move_and_of_its_failure(self, ghc):
+        """A worker that looked for the old path meanwhile dropped it."""
+        root = GithubDirectory(ghc, "root", None)
+        folder = root.create_dir_skip_github_ops("a")
+        heard: list = []
+        ghc.repo.get_git_ref.side_effect = GithubException(403, "no")
+
+        def moved(old, new):
+            heard.append((old, new, [d.name for d in root.find_dirs()]))
+
+        with pytest.raises(GithubException):
+            await folder.move_to_async(root, "b", moved)
+        assert heard == [("/a", "/b", ["b"]), ("/b", "/a", ["a"])]

@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import AsyncIterator, Dict, List, Optional
+from typing import AsyncIterator, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 import aiohttp
@@ -26,10 +26,12 @@ FILESYSTEM = "files"
 UNKNOWN = -1
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+def _free_ports() -> Tuple[int, int]:
+    # Both at once, or the second may be the first again.
+    with socket.socket() as one, socket.socket() as other:
+        for sock in (one, other):
+            sock.bind(("127.0.0.1", 0))
+        return one.getsockname()[1], other.getsockname()[1]
 
 
 class ServerProcess:
@@ -47,7 +49,7 @@ class ServerProcess:
         **settings,
     ) -> None:
         self.world, self.folder, self.env = world, folder, env or {}
-        self.http, self.sftp = _free_port(), _free_port()
+        self.http, self.sftp = _free_ports()
         self.log = folder / "server.log"
         self.process: Optional[subprocess.Popen] = None
         (folder / "data").mkdir(parents=True, exist_ok=True)

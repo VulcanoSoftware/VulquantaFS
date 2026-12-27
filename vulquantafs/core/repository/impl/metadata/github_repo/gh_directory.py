@@ -856,26 +856,33 @@ class GithubDirectory(TGFSDirectory):
         directory that may still fail, and a second mkdir of the same name
         is refused instead of writing twice.
         """
-        self._require_not_removing()
         # Refuse a bad name before anything is written: the placeholder would
         # otherwise stay in the repository and break the next load.
         validate_name(name)
         pending = self.__dict__.setdefault("_pending_dirs", {})
         if name in pending or self.find_dirs([name]):
             raise FileOrDirectoryAlreadyExists(name)
-        key = self._ghc.name_key
-        child_segment = stored_path_name(key, name) if key is not None else name
-        dir_path = self.join_path(self._github_path, child_segment, ".gitkeep")
         settled = asyncio.get_running_loop().create_future()
         pending[name] = settled
         try:
-            try:
-                await self._ghc.write(self._put_gitkeep, dir_path, child_segment, name)
-            except Exception as ex:
-                logger.error(f"Failed to create directory {name} in GitHub: {ex}")
-                raise
-            child = TGFSDirectory.create_dir(self, name)
-            return self._finish_create_dir(child)
+            # Under the lock: a move or a removal of this folder, or a sync
+            # that does not know the new one yet, comes before or after.
+            async with self._ghc.lock:
+                self._require_not_removing()
+                if not self.is_attached():
+                    raise FileOrDirectoryDoesNotExist(self.absolute_path)
+                key = self._ghc.name_key
+                child_segment = stored_path_name(key, name) if key is not None else name
+                dir_path = self.join_path(self._github_path, child_segment, ".gitkeep")
+                try:
+                    await self._ghc.write(
+                        self._put_gitkeep, dir_path, child_segment, name
+                    )
+                except Exception as ex:
+                    logger.error(f"Failed to create directory {name} in GitHub: {ex}")
+                    raise
+                child = TGFSDirectory.create_dir(self, name)
+                return self._finish_create_dir(child)
         finally:
             del pending[name]
             if not settled.done():
@@ -905,9 +912,12 @@ class GithubDirectory(TGFSDirectory):
         await self._to_the_end(self._delete_on_writer())
 
     async def move_to_async(
-        self, new_parent: TGFSDirectory, new_name: Optional[str] = None
+        self,
+        new_parent: TGFSDirectory,
+        new_name: Optional[str] = None,
+        moved: Callable[[str, str], None] = lambda old, new: None,
     ) -> None:
-        await self._to_the_end(self._move_on_writer(new_parent, new_name))
+        await self._to_the_end(self._move_on_writer(new_parent, new_name, moved))
 
     @classmethod
     async def _to_the_end(cls, change: Coroutine[Any, Any, None]) -> None:
@@ -937,10 +947,16 @@ class GithubDirectory(TGFSDirectory):
             super().delete()
 
     async def _move_on_writer(
-        self, new_parent: TGFSDirectory, new_name: Optional[str]
+        self,
+        new_parent: TGFSDirectory,
+        new_name: Optional[str],
+        notify: Callable[[str, str], None],
     ) -> None:
         async with self._ghc.lock:
+            old_path = self.absolute_path
             before = self._begin_move(new_parent, new_name)
+            new_path = self.absolute_path
+            notify(old_path, new_path)
             if before is None:
                 return
             old_prefix, new_prefix = before[2], self._github_path
@@ -950,6 +966,7 @@ class GithubDirectory(TGFSDirectory):
                 )
             except BaseException:
                 self._undo_move(*before[:2])
+                notify(new_path, old_path)
                 raise
 
             # What still has to leave the repository moved along.
@@ -978,6 +995,9 @@ class GithubDirectory(TGFSDirectory):
                 time.sleep(PUT_RETRY_DELAY * (attempt + 1))
 
     async def _delete_empty_on_writer(self) -> None:
+        if self.__dict__.get("_pending_dirs"):
+            # Not worth waiting for: a child is on its way.
+            raise DirectoryIsNotEmpty(self.absolute_path)
         async with self._ghc.lock:
             if not self.is_attached():
                 raise FileOrDirectoryDoesNotExist(self.absolute_path)

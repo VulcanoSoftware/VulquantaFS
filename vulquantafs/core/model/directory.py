@@ -1,7 +1,7 @@
 import asyncio
 import datetime
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Optional, Self, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Self, Set, Tuple
 
 from vulquantafs.backends.base import normalize_store_key
 from vulquantafs.errors import (
@@ -522,9 +522,16 @@ class TGFSDirectory:
             self._touch_modified()
 
     async def move_to_async(
-        self, new_parent: "TGFSDirectory", new_name: Optional[str] = None
+        self,
+        new_parent: "TGFSDirectory",
+        new_name: Optional[str] = None,
+        moved: Callable[[str, str], None] = lambda old, new: None,
     ) -> None:
+        """``moved`` gets the old and the new path in the same moment in which
+        the tree changes, and the other way around when that is undone."""
+        old_path = self.absolute_path
         self.move_to(new_parent, new_name)
+        moved(old_path, self.absolute_path)
 
     async def delete_async(self) -> None:
         """Remove this directory with everything in it. When that fails, it

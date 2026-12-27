@@ -1,8 +1,8 @@
 import asyncio
 import logging
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager
 from itertools import chain
-from typing import AsyncIterator, Iterable, Iterator, List, Literal, Optional, Sequence
+from typing import AsyncIterator, Iterable, List, Literal, Optional, Sequence
 
 from vulquantafs.core.model import TGFSDirectory, TGFSFileRef, TGFSMetadata
 from vulquantafs.core.repository.interface import IMetaDataRepository
@@ -285,22 +285,22 @@ class MetaDataApi:
         self.__schedule_removal_flush()
         return True
 
-    @contextmanager
-    def moving(
+    def begin_move(
         self, ref: TGFSFileRef, where: TGFSDirectory, name: str
-    ) -> Iterator[None]:
-        """Around giving ``ref`` another place: after a crash the file has
-        one name, the old or the new."""
-        journal = self.__removals
-        if journal is None or self.__push_mode != "coalesced" or self.__remove_closing:
-            yield
-            return
-        id_ = journal.begin_move(ref, where.absolute_path, name)
-        try:
-            yield
-            self.journal_removals([ref])
-        finally:
-            journal.end_move(id_)
+    ) -> int | None:
+        """Record that ``ref`` is getting another place, until ``end_move``:
+        after a crash the file has one name, the old or the new."""
+        if (
+            self.__removals is None
+            or self.__push_mode != "coalesced"
+            or self.__remove_closing
+        ):
+            return None
+        return self.__removals.begin_move(ref, where.absolute_path, name)
+
+    def end_move(self, move: int | None) -> None:
+        if self.__removals is not None and move is not None:
+            self.__removals.end_move(move)
 
     def __schedule_removal_flush(self) -> None:
         if self.__remove_worker is None or self.__remove_worker.done():

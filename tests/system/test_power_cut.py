@@ -8,7 +8,7 @@ half there.
 import asyncio
 import os
 import random
-from typing import Dict, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 import pytest
 
@@ -20,15 +20,22 @@ SEEDS = os.environ.get("VULQUANTAFS_TEST_SEEDS", "").split()
 FOLDERS = ("/een", "/twee/diep")
 
 
+State = Dict[str, Optional[bytes]]
+
+
+def sizes(state: State) -> Dict[str, Optional[int]]:
+    return {path: None if data is None else len(data) for path, data in state.items()}
+
+
 class Client:
     """Works in files of its own and keeps the books on what was confirmed."""
 
     def __init__(self, name: str, connection, rng: random.Random) -> None:
         self.name, self.connection, self.rng = name, connection, rng
         self.confirmed: Dict[str, bytes] = {}
-        # What was asked last without an answer: path -> possible contents,
+        # What was asked without an answer: the state before and after it.
         # ``None`` for "not there".
-        self.unsure: Dict[str, Set[Optional[bytes]]] = {}
+        self.unsure: List[Tuple[State, State]] = []
         self.number = 0
 
     async def run(self) -> None:
@@ -38,8 +45,11 @@ class Client:
             except Refused:
                 await asyncio.sleep(0.05)
 
+    def is_unsure(self, path: str) -> bool:
+        return any(path in before for before, _ in self.unsure)
+
     async def step(self) -> None:
-        free = [p for p in self.confirmed if p not in self.unsure]
+        free = [p for p in self.confirmed if not self.is_unsure(p)]
         action = self.rng.choices(
             ["new", "again", "remove", "rename"], [6, 1, 1, 1] if free else [1, 0, 0, 0]
         )[0]
@@ -56,20 +66,21 @@ class Client:
             await self.change({path: None}, "remove", path)
         else:
             new = f"{path}-r"
-            if new not in self.confirmed and new not in self.unsure:
+            if new not in self.confirmed and not self.is_unsure(new):
                 await self.change(
                     {path: None, new: self.confirmed[path]}, "rename", path, new
                 )
 
-    async def change(
-        self, after: Dict[str, Optional[bytes]], verb: str, *paths
-    ) -> None:
-        for path, data in after.items():
-            self.unsure[path] = {self.confirmed.get(path), data}
+    async def change(self, after: State, verb: str, *paths) -> None:
+        asked = ({path: self.confirmed.get(path) for path in after}, after)
+        self.unsure.append(asked)
         body = (after[paths[0]],) if verb == "put" else ()
         await getattr(self.connection, verb)(*paths, *body)
-        for path, content in after.items():
-            del self.unsure[path]
+        self.unsure.remove(asked)
+        self.settle(after)
+
+    def settle(self, state: State) -> None:
+        for path, content in state.items():
             if content is None:
                 self.confirmed.pop(path, None)
             else:
@@ -91,22 +102,21 @@ async def check(connection, workers) -> int:
             return await connection.get(path) if path in listed else None
 
     for worker in workers:
-        paths = sorted(worker.confirmed.keys() | worker.unsure.keys())
-        for path, data in zip(paths, await asyncio.gather(*map(read, paths))):
-            known.add(path)
-            allowed = worker.unsure.get(path, {worker.confirmed.get(path)})
-            assert data in allowed, (
-                f"{path}: {'missing' if data is None else len(data)}, expected one of "
-                f"{[None if a is None else len(a) for a in allowed]}"
-            )
-            if data is not None:
-                assert listed[path] in (len(data), UNKNOWN)
-            # Settled now: from here on it may not change any more.
-            worker.unsure.pop(path, None)
-            if data is None:
-                worker.confirmed.pop(path, None)
-            else:
-                worker.confirmed[path] = data
+        paths = {*worker.confirmed, *(p for before, _ in worker.unsure for p in before)}
+        known |= paths
+        ordered = sorted(paths)
+        found = dict(zip(ordered, await asyncio.gather(*map(read, ordered))))
+        for path, data in found.items():
+            assert data is None or listed[path] in (len(data), UNKNOWN)
+        # A change happened or it did not: a renamed file has one of its names.
+        for before, after in worker.unsure:
+            now = {path: found[path] for path in before}
+            assert now in (before, after), f"half done: {sizes(before)} {sizes(now)}"
+            worker.settle(now)
+        # Settled now: from here on it may not change any more.
+        worker.unsure.clear()
+        for path, data in worker.confirmed.items():
+            assert found[path] == data, f"{path}: {sizes(found)[path]}, not {len(data)}"
     assert listed.keys() <= known, f"unexpected files: {listed.keys() - known}"
     return len(listed)
 

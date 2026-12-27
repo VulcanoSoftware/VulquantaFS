@@ -622,18 +622,6 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                     ],
                 )
             )
-            for name in directory.__dict__.get("_pending_dirs", ()):
-                # Being created: its placeholder may be stored just before
-                # this sync, which would remove it as something unknown.
-                snapshot.append(
-                    (
-                        GithubDirectory.join_path(
-                            self._dir_storage_path(directory),
-                            self._encode_segment(name),
-                        ),
-                        [],
-                    )
-                )
             for child in directory.find_dirs():
                 walk(child)
 

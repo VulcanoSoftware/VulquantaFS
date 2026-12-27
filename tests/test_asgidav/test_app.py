@@ -180,6 +180,7 @@ def test_a_body_with_an_entity_is_refused_not_half_read():
         ("bytes=0-1,4-5", None),
         ("bytes=\u0661-2", None),
         ("items=0-1", None),
+        ("bytes=" + "9" * 5000 + "-", None),
     ],
 )
 def test_parse_range(header, asked):

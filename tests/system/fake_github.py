@@ -251,6 +251,13 @@ class FakeGithub:
         base = data.get("base_tree")
         root: Optional[str] = self._tree_of(base) if base else None
         for item in data["tree"]:
+            if root and "content" not in item and item.get("sha") is None:
+                try:
+                    self._find(root, item["path"])
+                except Refused:
+                    # The whole request, as GitHub does.
+                    raise Refused(422, "GitRPC::BadObjectState") from None
+        for item in data["tree"]:
             if "content" in item:
                 entry: Any = (
                     item["mode"],

@@ -50,7 +50,7 @@ def parse_range(header: Optional[str]) -> Optional[tuple[int, int]]:
     file. ``None`` for everything that is answered with the whole file: no
     range, several of them, or one that makes no sense (RFC 9110 14.2).
     """
-    match = re.fullmatch(r"\s*bytes=\s*(\d*)\s*-\s*(\d*)\s*", header or "", re.A)
+    match = re.fullmatch(r"bytes=(\d{0,18})-(\d{0,18})", (header or "").strip(), re.A)
     if match is None or match[1] == match[2] == "":
         return None
     if not match[1]:
@@ -416,10 +416,11 @@ def create_app(
 
     @app.api_route("/{path:path}", methods=["MKCOL"])
     async def mkcol(request: Request, path: str):
-        if await request.body():
-            # RFC 4918 9.3: a body asks for something this server does not
-            # know, so the folder it would make is not the one asked for.
-            return Response(status_code=HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
+        async for chunk in request.stream():
+            if chunk:
+                # RFC 4918 9.3: a body asks for something this server does not
+                # know, so the folder it would make is not the one asked for.
+                return Response(status_code=HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
         parent_path, folder_name = split_path(path)
         if parent := await get_member(parent_path):
             if not isinstance(parent, Folder):
