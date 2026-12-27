@@ -1,11 +1,12 @@
 from abc import abstractmethod
-from typing import AsyncIterator, Optional
+from typing import AsyncIterator, NotRequired, Optional
 
 from asgidav.member import Member, Properties
 
 
 class ResourceProperties(Properties):
-    getcontentlength: str
+    # Left out while it is not known.
+    getcontentlength: NotRequired[str]
 
 
 class Resource(Member):

@@ -1,6 +1,7 @@
 import asyncio
 import datetime
 import logging
+from contextlib import AsyncExitStack
 from typing import (
     Awaitable,
     Callable,
@@ -57,6 +58,14 @@ def _merge_mirror_ids(target: MirrorMessageIds, source: Dict[str, int]) -> None:
 
 
 class FileApi:
+    @staticmethod
+    def _nobody(old_path: str, new_path: str) -> None:
+        pass
+
+    # Called with the old and the new path of what was moved: a file or a
+    # folder that waits for its copies has to be found again.
+    on_moved: Callable[[str, str], None] = _nobody
+
     def __init__(
         self,
         metadata_api: MetaDataApi,
@@ -363,8 +372,7 @@ class FileApi:
         except Exception:
             await self._discard_orphans(copied_fd, resp)
             raise
-        copied_fr.mirrors = dict(resp.mirrors)
-        copied_fr.store = resp.store
+        copied_fr.repoint(resp.message_id, resp.mirrors, resp.store)
         await self._metadata_api.push()
         await self._written(copied_fr, copied_fd)
         return copied_fr
@@ -400,9 +408,20 @@ class FileApi:
         messages the copy points at, so the moved file has to be relocated in
         the metadata instead.
         """
+        # To the end, also for a client that goes away: stopped half-way the
+        # file would have two names.
+        return await asyncio.shield(asyncio.create_task(self._move(fr, where, name)))
+
+    async def _move(
+        self, fr: TGFSFileRef, where: TGFSDirectory, name: Optional[str]
+    ) -> TGFSFileRef:
         from_dir = fr.location
-        await self._metadata_api.flush_uploads(ref=fr)
-        moved_fr = await from_dir.relocate_file_ref_async(fr, where, name)
+        old_path = f"{from_dir.absolute_path}/{fr.name}"
+        async with fr.lock:
+            await self._metadata_api.flush_uploads(ref=fr)
+            with self._metadata_api.moving(fr, where, name or fr.name):
+                moved_fr = await from_dir.relocate_file_ref_async(fr, where, name)
+        self.on_moved(old_path, f"{where.absolute_path}/{moved_fr.name}")
         await self._metadata_api.push()
         self.stats.changed(from_dir, pushed=True)
         self.stats.changed(where, pushed=True)
@@ -521,22 +540,27 @@ class FileApi:
                 self._store_key,
             ):
                 await self._metadata_api.flush_uploads(ref=fr)
-            fr.message_id = resp.message_id
-            fr.mirrors = dict(resp.mirrors)
-            fr.store = resp.store
+            moved = fr.message_id != resp.message_id
+            fr.repoint(resp.message_id, resp.mirrors, resp.store)
+            if moved:
+                # The stored reference leads to the previous content.
+                self._metadata_api.journal_update(fr)
             await self._metadata_api.push()
 
     async def _update_existing_file(
         self, fr: TGFSFileRef, file_msg: FileMessage, version_id: Optional[str]
     ) -> TGFSFileDesc:
         try:
-            if version_id:
-                resp = await self._file_desc_api.update_file_version(
-                    fr, file_msg, version_id
-                )
-            else:
-                resp = await self._file_desc_api.append_file_version(file_msg, fr)
-            await self._sync_file_ref(fr, resp)
+            async with AsyncExitStack() as held:
+                if version_id:
+                    resp = await self._file_desc_api.update_file_version(
+                        fr, file_msg, version_id, held
+                    )
+                else:
+                    resp = await self._file_desc_api.append_file_version(
+                        file_msg, fr, held
+                    )
+                await self._sync_file_ref(fr, resp)
         except BaseException:
             # Also when the write failed halfway: the descriptor may have
             # changed already.
@@ -555,53 +579,54 @@ class FileApi:
         the metadata only when the descriptor moved.
         """
         try:
-            resp = await self._file_desc_api.set_last_modified(fr, when)
-            await self._sync_file_ref(fr, resp)
+            async with fr.lock:
+                resp = await self._file_desc_api.set_last_modified(fr, when)
+                await self._sync_file_ref(fr, resp)
         except BaseException:
             self.stats.invalidate(fr)
             raise
         await self.stats.refresh(fr, resp.fd)
         return resp.fd
 
+    async def _rm_file(self, fr: TGFSFileRef) -> None:
+        version_ids: List[str] = []
+        clean_cache = self._cleanup_local_versions and (
+            self._has_cached_versions is None or self._has_cached_versions()
+        )
+        message_ids, mirror_ids = await self.collect_deletable_message_ids(
+            [fr], version_ids if clean_cache else None
+        )
+        await self._metadata_api.flush_uploads(ref=fr)
+        # A tree store drops the reference in a batch some seconds later.
+        # Recorded locally first: a crash in between would bring the file
+        # back, without its content if that was deleted.
+        recorded = self._metadata_api.defer_removal(fr)
+        if not recorded:
+            await fr.delete_async()
+            await self._metadata_api.push()
+        self.stats.changed(fr.location, pushed=True)
+        if not recorded or self._deletes_backend_messages():
+            await self._message_api.delete_messages(message_ids)
+            await self.delete_mirrored(mirror_ids)
+        if version_ids:
+            await self._file_desc_api.forget_versions(version_ids)
+
     async def rm(
         self,
         fr: TGFSFileRef,
         version_id: Optional[str] = None,
-        defer_metadata: bool = False,
     ) -> None:
         if not version_id:
-            version_ids: List[str] = []
-            clean_cache = self._cleanup_local_versions and (
-                self._has_cached_versions is None or self._has_cached_versions()
-            )
-            message_ids, mirror_ids = await self.collect_deletable_message_ids(
-                [fr], version_ids if clean_cache else None
-            )
-            await self._metadata_api.flush_uploads(ref=fr)
-            if (
-                defer_metadata
-                and not self._deletes_backend_messages()
-                and fr.owned_by(self._store_key)
-                and self._metadata_api.defer_removal(fr)
-            ):
-                self.stats.changed(fr.location, pushed=True)
-                if version_ids:
-                    await self._file_desc_api.forget_versions(version_ids)
-                return
-            await fr.delete_async()
-            await self._metadata_api.push()
-            self.stats.changed(fr.location, pushed=True)
-            await self._message_api.delete_messages(message_ids)
-            await self.delete_mirrored(mirror_ids)
-            if version_ids:
-                await self._file_desc_api.forget_versions(version_ids)
+            async with fr.lock:
+                await self._rm_file(fr)
         else:
             message_ids, mirror_ids = await self._collect_version_message_ids(
                 fr, version_id
             )
             try:
-                resp = await self._file_desc_api.delete_file_version(fr, version_id)
-                await self._sync_file_ref(fr, resp)
+                async with fr.lock:
+                    resp = await self._file_desc_api.delete_file_version(fr, version_id)
+                    await self._sync_file_ref(fr, resp)
             finally:
                 self.stats.invalidate(fr)
             await self._message_api.delete_messages(message_ids)

@@ -410,9 +410,8 @@ class TGFSFileDesc:
 
     def add_empty_version(self) -> None:
         version = TGFSFileVersion.empty()
-        if self.versions:
-            version.is_empty = True
-            version._size = 0
+        version.is_empty = True
+        version._size = 0
         self.add_version(version)
 
     def set_last_modified(self, when: datetime.datetime) -> TGFSFileVersion:

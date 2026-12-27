@@ -20,6 +20,14 @@ class FileStat:
     size: int
     created_at: int
     modified_at: int
+    # ``False`` while no store answers for the file: the other fields say
+    # nothing then. A listing leaves them out, because a size of zero makes a
+    # client that compares sizes send the file again. Never serialized.
+    known: bool = True
+
+    @staticmethod
+    def unknown() -> "FileStat":
+        return FileStat(size=0, created_at=0, modified_at=0, known=False)
 
     def to_dict(self) -> FileStatSerialized:
         return FileStatSerialized(

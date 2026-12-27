@@ -175,21 +175,15 @@ class GithubDocumentMetadataRepository(IMetaDataRepository):
         try:
             await asyncio.to_thread(
                 partial(
-                    self._repo.create_file,
+                    self._repo.update_file,
                     path=self._config.file_path,
                     message="Update VulquantaFS metadata",
                     content=text,
+                    sha=current.sha,
                     branch=self._config.commit,
-                    # Not in the signature; travels through **kwargs.
-                    sha=current.sha,  # type: ignore[call-arg]
                 )
             )
         except GithubException as ex:
-            if _is_sha_missing(ex):
-                # Another writer created the document in between; its
-                # content is about to be overwritten by this push anyway,
-                # and the next push reads the sha afresh.
-                return True
             raise TechnicalError(
                 f"Could not write {self._config.file_path} in "
                 f"{self._config.repo}@{self._config.commit}: {ex}"

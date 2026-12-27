@@ -492,6 +492,9 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             # paths. Replay conflicts also need to reconcile obsolete blobs.
             await self.push_full()
             return
+        # The updates first: they replace the old name of a file in the commit
+        # that adds the new one. Two names of one file must not be stored.
+        await self._flush_ref_updates()
         async with self._ghc.lock:
             # An overlay is safe to replay even if GitHub moved the branch
             # but its reply was lost. Only a confirmed ref edit clears the
@@ -619,6 +622,18 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                     ],
                 )
             )
+            for name in directory.__dict__.get("_pending_dirs", ()):
+                # Being created: its placeholder may be stored just before
+                # this sync, which would remove it as something unknown.
+                snapshot.append(
+                    (
+                        GithubDirectory.join_path(
+                            self._dir_storage_path(directory),
+                            self._encode_segment(name),
+                        ),
+                        [],
+                    )
+                )
             for child in directory.find_dirs():
                 walk(child)
 

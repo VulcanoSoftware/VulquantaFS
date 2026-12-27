@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import re
+import sys
 from collections.abc import Awaitable
 from http import HTTPStatus
 from typing import AsyncIterator, Callable, Optional
@@ -12,7 +14,13 @@ from starlette.requests import ClientDisconnect
 
 from .folder import Folder
 from .member import Member
-from .reqres import PropfindRequest, ProppatchRequest, propfind, proppatch
+from .reqres import (
+    InfiniteDepth,
+    PropfindRequest,
+    ProppatchRequest,
+    propfind,
+    proppatch,
+)
 from .resource import Resource
 
 logger = logging.getLogger(__name__)
@@ -33,6 +41,30 @@ def extract_path_from_destination(destination: str) -> str:
     else:
         path = destination
     return unquote(path)
+
+
+def parse_range(header: Optional[str]) -> Optional[tuple[int, int]]:
+    """The one byte range a ``Range`` header asks for, both ends included.
+
+    An open end is ``-1`` and a negative start counts from the end of the
+    file. ``None`` for everything that is answered with the whole file: no
+    range, several of them, or one that makes no sense (RFC 9110 14.2).
+    """
+    match = re.fullmatch(r"\s*bytes=\s*(\d*)\s*-\s*(\d*)\s*", header or "", re.A)
+    if match is None or match[1] == match[2] == "":
+        return None
+    if not match[1]:
+        # "The last 0 bytes" cannot be served; a start past any end says so.
+        return (-int(match[2]) or sys.maxsize), -1
+    begin, end = int(match[1]), int(match[2] or -1)
+    return None if -1 < end < begin else (begin, end)
+
+
+async def aclose(content: AsyncIterator[bytes]) -> None:
+    """Close a stream that will not be read."""
+    close = getattr(content, "aclose", None)
+    if close is not None:
+        await close()
 
 
 METHODS = frozenset(
@@ -132,7 +164,19 @@ def create_app(
 
     @app.api_route("/{path:path}", methods=["PROPFIND"])
     async def handle_propfind(request: Request, path: str):
-        r = await PropfindRequest.from_request(request)
+        try:
+            r = await PropfindRequest.from_request(request)
+        except InfiniteDepth:
+            return Response(
+                '<?xml version="1.0" encoding="utf-8"?>'
+                '<D:error xmlns:D="DAV:"><D:propfind-finite-depth/></D:error>',
+                status_code=HTTPStatus.FORBIDDEN,
+                media_type="application/xml; charset=utf-8",
+                headers=common_headers,
+            )
+        except ValueError as ex:
+            logger.info("Malformed PROPFIND for %s: %s", path, ex)
+            return BAD_REQUEST("Malformed PROPFIND request.")
         if member := await get_member(path):
             resp = await propfind((member,), r.depth, r.props, base_path)
             return Response(
@@ -177,7 +221,9 @@ def create_app(
                     headers=common_headers
                     | {
                         "Content-Type": "httpd/unix-directory",
-                        "Last-Modified": str(await member.last_modified()),
+                        "Last-Modified": Member.unixdate2rfc1123(
+                            await member.last_modified()
+                        ),
                         "Accept-Ranges": "none",
                     },
                 )
@@ -192,76 +238,65 @@ def create_app(
                 | {
                     "Content-Type": content_type,
                     "Content-Length": str(content_length),
-                    "Last-Modified": str(last_modified),
+                    "Last-Modified": Member.unixdate2rfc1123(last_modified),
+                    "Accept-Ranges": "bytes",
                 },
             )
         return NOT_FOUND
 
     @app.get("/{path:path}")
     async def get(request: Request, path: str):
-        begin, end = 0, -1
-        is_range_request = False
+        member = await get_member(path)
+        if member is None:
+            return NOT_FOUND
+        if not isinstance(member, Resource):
+            return Response(
+                status_code=HTTPStatus.METHOD_NOT_ALLOWED,
+                headers=common_headers | {"Allow": "HEAD, OPTIONS, PROPFIND"},
+            )
 
-        if "Range" in request.headers:
-            range_header = request.headers["Range"]
-            if range_header.startswith("bytes="):
-                is_range_request = True
-                range_value = range_header[len("bytes=") :]
-                if "-" in range_value:
-                    begin_str, end_str = range_value.split("-", 1)
-                    if begin_str:
-                        begin = int(begin_str.strip())
-                    if end_str:
-                        end = int(end_str.strip())
-                else:
-                    begin = int(range_value)
+        asked = parse_range(request.headers.get("Range"))
+        begin, end = asked or (0, -1)
+        if begin < 0:
+            # The last bytes of the file: where they start depends on its size.
+            begin = max(0, await member.content_length() + begin)
+        content, media_type, last_modified, content_length = await asyncio.gather(
+            member.get_content(begin, end),
+            member.content_type(),
+            member.last_modified(),
+            member.content_length(),
+        )
+        headers = {
+            "Last-Modified": Member.unixdate2rfc1123(last_modified),
+            "Accept-Ranges": "bytes",
+        }
+        if asked is not None and begin >= content_length:
+            await aclose(content)
+            return Response(
+                status_code=HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE,
+                headers=headers | {"Content-Range": f"bytes */{content_length}"},
+            )
+        if asked is not None:
+            # Clients do ask past the end of a file; the body stops at the
+            # last byte that exists, so the headers have to describe that and
+            # not what was asked for.
+            last = min(end if end != -1 else content_length - 1, content_length - 1)
+            headers["Content-Range"] = f"bytes {begin}-{last}/{content_length}"
+            headers["Content-Length"] = str(last - begin + 1)
+            status_code = HTTPStatus.PARTIAL_CONTENT
+        else:
+            # Without a length, a client cannot tell a finished download from
+            # a truncated one -- and tools that open several ranges at once
+            # need it to plan them.
+            headers["Content-Length"] = str(content_length)
+            status_code = HTTPStatus.OK
 
-        if member := await get_member(path):
-            if isinstance(member, Resource):
-                content, media_type, last_modified, content_length = (
-                    await asyncio.gather(
-                        member.get_content(begin, end),
-                        member.content_type(),
-                        member.last_modified(),
-                        member.content_length(),
-                    )
-                )
-
-                headers = {
-                    "Last-Modified": str(last_modified),
-                    "Accept-Ranges": "bytes",
-                }
-
-                if is_range_request:
-                    # Clients do ask past the end of a file; the body stops
-                    # at the last byte that exists, so the headers have to
-                    # describe that and not what was asked for.
-                    actual_end = min(
-                        end if end != -1 else content_length - 1,
-                        content_length - 1,
-                    )
-                    headers["Content-Range"] = (
-                        f"bytes {begin}-{actual_end}/{content_length}"
-                    )
-                    headers["Content-Length"] = str(max(0, actual_end - begin + 1))
-                    status_code = HTTPStatus.PARTIAL_CONTENT
-                else:
-                    # Without a length, a client cannot tell a finished
-                    # download from a truncated one -- and tools that open
-                    # several ranges at once need it to plan them.
-                    headers["Content-Length"] = str(content_length)
-                    status_code = HTTPStatus.OK
-
-                return StreamingResponse(
-                    content=content,
-                    status_code=status_code,
-                    media_type=media_type,
-                    headers=headers,
-                )
-
-            raise ValueError("Expected a Resource, got a Folder")
-
-        return NOT_FOUND
+        return StreamingResponse(
+            content=content,
+            status_code=status_code,
+            media_type=media_type,
+            headers=headers,
+        )
 
     # One upload per path at a time: a second one finds the file the first
     # one created instead of creating it as well.
@@ -381,6 +416,10 @@ def create_app(
 
     @app.api_route("/{path:path}", methods=["MKCOL"])
     async def mkcol(request: Request, path: str):
+        if await request.body():
+            # RFC 4918 9.3: a body asks for something this server does not
+            # know, so the folder it would make is not the one asked for.
+            return Response(status_code=HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
         parent_path, folder_name = split_path(path)
         if parent := await get_member(parent_path):
             if not isinstance(parent, Folder):
@@ -412,7 +451,9 @@ def create_app(
         if not (member := await get_member(path)):
             return NOT_FOUND
 
-        dest_path = extract_path_from_destination(destination)
+        # A folder may be written with a slash at the end; the name it gives
+        # to what is put there does not have one.
+        dest_path = extract_path_from_destination(destination).rstrip("/")
         source, target = path.strip("/"), mount_relative(dest_path)
         if source == target:
             return FORBIDDEN("Source and destination are the same.")
@@ -424,7 +465,8 @@ def create_app(
             return CONFLICT(f"{path} cannot replace one of its own parents.")
 
         parent_path, _ = split_path(target)
-        if not isinstance(await get_member(parent_path), Folder):
+        parent = await get_member(parent_path)
+        if not isinstance(parent, Folder):
             return CONFLICT(f"Parent folder {parent_path} does not exist.")
 
         # An existing destination is replaced unless the client sent
@@ -438,6 +480,12 @@ def create_app(
 
         if verb == "MOVE":
             await member.move_to(dest_path)
+        elif (
+            isinstance(member, Folder)
+            and request.headers.get("Depth", "infinity").strip() == "0"
+        ):
+            # RFC 4918 9.8.3: the folder itself, without what is in it.
+            await parent.create_folder(split_path(target)[1])
         else:
             await member.copy_to(dest_path)
         return NO_CONTENT if existing is not None else CREATED

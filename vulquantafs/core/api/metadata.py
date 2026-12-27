@@ -1,8 +1,8 @@
 import asyncio
 import logging
-from contextlib import asynccontextmanager
-from itertools import islice
-from typing import AsyncIterator, Iterable, List, Literal, Optional
+from contextlib import asynccontextmanager, contextmanager
+from itertools import chain
+from typing import AsyncIterator, Iterable, Iterator, List, Literal, Optional, Sequence
 
 from vulquantafs.core.model import TGFSDirectory, TGFSFileRef, TGFSMetadata
 from vulquantafs.core.repository.interface import IMetaDataRepository
@@ -82,7 +82,29 @@ class MetaDataApi:
                         if self.__removals.fingerprint(ref) in fingerprints:
                             directory.unlink_file_ref(ref)
                 self.__schedule_removal_flush()
+            self.__finish_moves(self.__removals)
         self.__restore_uploads()
+
+    def __finish_moves(self, journal: RemovalJournal) -> None:
+        """Drop the old name of a file whose move a crash interrupted after
+        the new one was stored."""
+        moves = journal.moves()
+        if not moves:
+            return
+        refs: dict[bytes, TGFSFileRef] = {}
+        pending = [self.get_root_directory()]
+        while pending:
+            directory = pending.pop()
+            pending.extend(directory.find_dirs())
+            for ref in directory.find_files():
+                refs[journal.fingerprint(ref)] = ref
+        for _, old, new in moves:
+            if refs.keys() & new and (left := refs.keys() & old):
+                ref = refs.pop(left.pop())
+                self.__remove_checkpoint = journal.add(ref)
+                ref.location.unlink_file_ref(ref)
+                self.__schedule_removal_flush()
+        journal.end_move(*(id_ for id_, _, _ in moves))
 
     def __restore_uploads(self) -> None:
         if self.__uploads is None:
@@ -142,6 +164,14 @@ class MetaDataApi:
         self.__schedule_upload_flush()
         return ref
 
+    def journal_update(self, ref: TGFSFileRef) -> None:
+        """Make it durable that an existing ``ref`` names another descriptor,
+        until the metadata stores have it."""
+        if self.__uploads is None or self.__remove_closing:
+            return
+        self.__pending_uploads[self.__uploads.add(ref)] = ref
+        self.__schedule_upload_flush()
+
     def __schedule_upload_flush(self) -> None:
         if self.__upload_worker is None or self.__upload_worker.done():
             self.__upload_worker = asyncio.create_task(
@@ -177,7 +207,7 @@ class MetaDataApi:
                 return False
             entries: Iterable[tuple[int, TGFSFileRef]] = self.__pending_uploads.items()
             if ref is not None or directory is not None:
-                entries = (
+                wanted = [
                     (id_, pending)
                     for id_, pending in entries
                     if pending is ref
@@ -185,10 +215,18 @@ class MetaDataApi:
                         directory is not None
                         and directory.is_ancestor_of(pending.location)
                     )
-                )
-            batch = dict(islice(entries, UPLOAD_BATCH_SIZE))
-            if not batch:
-                return False
+                ]
+                if not wanted:
+                    return False
+                # The others come along: a commit takes seconds however many
+                # references it holds, and after an outage each of them has a
+                # caller of its own waiting for this lock.
+                entries = chain(wanted, entries)
+            batch: dict[int, TGFSFileRef] = {}
+            for id_, pending in entries:
+                if len(batch) >= UPLOAD_BATCH_SIZE:
+                    break
+                batch[id_] = pending
             await self.__metadata_repo.push_upload_refs(
                 list(batch.values()), full=self.__upload_full_sync
             )
@@ -232,6 +270,37 @@ class MetaDataApi:
         ref.location.unlink_file_ref(ref)
         self.__schedule_removal_flush()
         return True
+
+    def journal_removals(self, refs: Sequence[TGFSFileRef]) -> bool:
+        """Make the removal of ``refs`` durable, for a caller that takes them
+        out of the tree itself; whether that was possible."""
+        if (
+            not refs
+            or self.__removals is None
+            or self.__push_mode != "coalesced"
+            or self.__remove_closing
+        ):
+            return False
+        self.__remove_checkpoint = self.__removals.add(*refs)
+        self.__schedule_removal_flush()
+        return True
+
+    @contextmanager
+    def moving(
+        self, ref: TGFSFileRef, where: TGFSDirectory, name: str
+    ) -> Iterator[None]:
+        """Around giving ``ref`` another place: after a crash the file has
+        one name, the old or the new."""
+        journal = self.__removals
+        if journal is None or self.__push_mode != "coalesced" or self.__remove_closing:
+            yield
+            return
+        id_ = journal.begin_move(ref, where.absolute_path, name)
+        try:
+            yield
+            self.journal_removals([ref])
+        finally:
+            journal.end_move(id_)
 
     def __schedule_removal_flush(self) -> None:
         if self.__remove_worker is None or self.__remove_worker.done():

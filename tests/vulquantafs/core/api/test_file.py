@@ -1,3 +1,4 @@
+from unittest.mock import ANY
 import datetime
 
 import pytest
@@ -29,7 +30,9 @@ from vulquantafs.reqres import (
 class TestFileApi:
     @pytest.fixture
     def mock_metadata_api(self, mocker):
-        return mocker.AsyncMock(spec=MetaDataApi)
+        api = mocker.AsyncMock(spec=MetaDataApi)
+        api.defer_removal.return_value = False  # no local journal
+        return api
 
     @pytest.fixture
     def mock_file_desc_api(self, mocker):
@@ -371,7 +374,7 @@ class TestFileApi:
         )
 
         mock_file_desc_api.update_file_version.assert_called_once_with(
-            sample_file_ref, sample_file_message, version_id
+            sample_file_ref, sample_file_message, version_id, ANY
         )
         mock_file_desc_api.append_file_version.assert_not_called()
         assert result == mock_response.fd
@@ -393,7 +396,7 @@ class TestFileApi:
         )
 
         mock_file_desc_api.append_file_version.assert_called_once_with(
-            sample_file_message, sample_file_ref
+            sample_file_message, sample_file_ref, ANY
         )
         mock_file_desc_api.update_file_version.assert_not_called()
         assert result == mock_response.fd
@@ -509,7 +512,7 @@ class TestFileApi:
 
         sample_directory.find_file.assert_called_once_with(file_msg.name)
         mock_file_desc_api.append_file_version.assert_called_once_with(
-            file_msg, sample_file_ref
+            file_msg, sample_file_ref, ANY
         )
         assert result == mock_response.fd
 
@@ -781,7 +784,7 @@ class TestFileApi:
 
         sample_directory.find_file.assert_called_once_with(sample_file_message.name)
         mock_file_desc_api.update_file_version.assert_called_once_with(
-            sample_file_ref, sample_file_message, version_id
+            sample_file_ref, sample_file_message, version_id, ANY
         )
         assert result == mock_response.fd
 
@@ -835,7 +838,7 @@ class TestFileApi:
         )
 
         mock_file_desc_api.append_file_version.assert_called_once_with(
-            sample_file_message, sample_file_ref
+            sample_file_message, sample_file_ref, ANY
         )
         # Verify message_id was updated
         assert sample_file_ref.message_id == new_message_id
@@ -946,9 +949,9 @@ class TestFileApi:
         ]
         mock_file_desc_api.get_file_desc.return_value = fd
 
-        await file_api.rm(fr, defer_metadata=True)
+        await file_api.rm(fr)
 
-        mock_metadata_api.defer_removal.assert_not_called()
+        mock_metadata_api.defer_removal.assert_called_once_with(fr)
         mock_file_desc_api.get_file_desc.assert_awaited_once_with(fr, validate=False)
         deleted_ids = mock_message_api.delete_messages.call_args[0][0]
         assert sorted(deleted_ids) == [123, 200, 201]

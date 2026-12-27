@@ -1,0 +1,312 @@
+"""Changes to one file that cross each other, or a crash.
+
+All found by the system tests (``tests/system``): random operations on a
+running server, and a server that is killed in the middle of its work.
+"""
+
+import asyncio
+import threading
+from unittest.mock import Mock
+
+import pytest
+from github import GithubException
+
+from tests.fakes.store import FakeStore
+from tests.vulquantafs.core.test_replication import Stack, discord_like, telegram_like
+from vulquantafs.core.api import DirectoryApi, FileApi, MetaDataApi
+from vulquantafs.core.api.removal_journal import RemovalJournal
+from vulquantafs.core.api.upload_journal import UploadJournal
+from vulquantafs.core.model import TGFSDirectory, TGFSMetadata
+from vulquantafs.core.replication import ReplicationQueue, ReplicationWorker
+from vulquantafs.core.repository.impl.metadata.github_repo import (
+    GithubRepoMetadataRepository,
+    gh_directory,
+)
+from vulquantafs.core.repository.impl.metadata.github_repo.gh_directory import (
+    GithubConfig,
+    GithubDirectory,
+)
+from vulquantafs.core.repository.interface import IMetaDataRepository
+
+
+@pytest.fixture
+async def stack() -> Stack:
+    queue = ReplicationQueue(None)
+    return await Stack(
+        telegram_like(), discord_like(), inline=False, queue=queue
+    ).init()
+
+
+class Held:
+    """Stops a store in the middle of an upload."""
+
+    def __init__(self, store: FakeStore) -> None:
+        self.started, self.go_on = asyncio.Event(), asyncio.Event()
+        real = store.upload
+
+        async def upload(file_msg):
+            self.started.set()
+            await self.go_on.wait()
+            return await real(file_msg)
+
+        store.upload = upload  # type: ignore[method-assign]
+
+
+class TestWhileACopyIsMade:
+    async def test_a_new_version_is_not_undone(self, stack: Stack):
+        """The copy wrote back the descriptor it started with: the client had
+        been told that its new content was stored, and got the old one."""
+        await stack.put("a", b"old" * 50)
+        held = Held(stack.mirror)
+        worker = ReplicationWorker(stack, stack.queue)  # type: ignore[arg-type]
+        copying = asyncio.create_task(worker.process_one("/a"))
+        await held.started.wait()
+        await asyncio.sleep(0.005)  # versions are dated to the millisecond
+        await stack.put("a", b"new" * 60)
+        held.go_on.set()
+
+        assert await copying
+        assert await stack.read("a") == b"new" * 60
+        fd = await stack.fd_repo.get(stack.root.find_file("a"), True)
+        old, new = fd.get_versions(sort=True)
+        # What was copied is recorded, and the new version still waits.
+        copied = {v.size: stack.mirror.key in v.replicas for v in (old, new)}
+        assert copied == {150: True, 180: False}
+        assert [i.path for i in stack.queue.pending("fs")] == ["/a"]  # type: ignore[union-attr]
+        assert await worker.process_one("/a")
+        assert stack.queue.pending("fs") == []  # type: ignore[union-attr]
+        stack.primary.fail |= {"download_file", "get_messages"}
+        assert await stack.read("a") == b"new" * 60
+
+    async def test_a_removed_file_does_not_get_a_new_descriptor(self, stack: Stack):
+        await stack.put("a", b"x" * 100)
+        held = Held(stack.mirror)
+        worker = ReplicationWorker(stack, stack.queue)  # type: ignore[arg-type]
+        copying = asyncio.create_task(worker.process_one("/a"))
+        await held.started.wait()
+        await stack.file_api.rm(stack.root.find_file("a"))
+        before = [m.text for m in stack.primary.messages.values() if m.text]
+        held.go_on.set()
+        assert not await copying
+        assert [m.text for m in stack.primary.messages.values() if m.text] == before
+
+
+def test_the_queue_follows_what_is_renamed():
+    queue = ReplicationQueue(None)
+    queue.enqueue_many("fs", ["/a/x", "/a/b/y", "/ab", "/z"])
+    queue.moved("fs", "/a", "/c")
+    queue.moved("fs", "/z", "/c/z")
+    assert {i.path for i in queue.pending("fs")} == {"/c/x", "/c/b/y", "/ab", "/c/z"}
+
+
+async def test_a_descriptor_only_a_mirror_holds_is_a_gap(stack: Stack):
+    """The primary refused the descriptor but has the content: nobody noticed
+    that the file could not be read while the mirror is down."""
+    group = stack.mirror_group
+    assert group.missing_fd_stores("dc:9", {}) == ["tg:1"]
+    assert group.missing_fd_stores("dc:9", {"tg:1": 4}) == []
+    assert group.missing_fd_stores(None, {"dc:9": 4}) == []
+    stack.primary.fail.add("send_text")
+    await stack.put("a", b"x" * 100)
+    stack.primary.fail.clear()
+    worker = ReplicationWorker(stack, stack.queue)  # type: ignore[arg-type]
+    while stack.queue.pending("fs"):  # type: ignore[union-attr]
+        assert await worker.process_one("/a")
+    fr = stack.root.find_file("a")
+    assert fr.store == "tg:1" and fr.mirrors.keys() == {"dc:9"}
+
+
+class Remote(IMetaDataRepository):
+    """A metadata store that still has the tree from before the changes."""
+
+    def __init__(self, names) -> None:
+        super().__init__()
+        self.names = names
+
+    supports_upload_journal = True  # type: ignore[assignment]
+
+    async def get(self):
+        root = TGFSDirectory.root_dir()
+        for name, message_id in self.names.items():
+            root.create_file_ref(name, message_id)
+        return TGFSMetadata(root)
+
+    async def push(self) -> None:
+        pass
+
+    async def push_full(self) -> None:
+        raise ConnectionError("not reached before the crash")
+
+    async def push_upload_refs(self, refs, *, full=False) -> None:
+        raise ConnectionError("not reached before the crash")
+
+
+class TestAfterACrash:
+    @pytest.fixture
+    async def started(self, tmp_path, mocker):
+        apis = []
+
+        async def start(**names):
+            api = MetaDataApi(
+                Remote(names),
+                push_mode="coalesced",
+                push_window=0,
+                removal_journal=RemovalJournal(str(tmp_path / "r"), None, "tg:1"),
+                upload_journal=UploadJournal(str(tmp_path / "u"), None),
+            )
+            await api.init()
+            apis.append(api)
+            store = mocker.AsyncMock(deletes_on_remove=True, key="tg:1")
+            files = FileApi(api, mocker.AsyncMock(), store)
+            mocker.patch.object(
+                files, "collect_deletable_message_ids", return_value=([1], {})
+            )
+            return api, files, DirectoryApi(api, files, store)
+
+        yield start
+        for api in apis:
+            await api.close()
+
+    @staticmethod
+    def names(api) -> dict:
+        return {f.name: f.message_id for f in api.get_root_directory().find_files()}
+
+    async def test_a_removed_file_stays_away(self, started):
+        """Its removal waited for the next change to be committed, without
+        any trace of it on the disk."""
+        api, files, _ = await started(a=1, b=2)
+        await files.rm(api.get_root_directory().find_file("a"))
+        assert self.names((await started(a=1, b=2))[0]) == {"b": 2}
+
+    async def test_also_when_its_descriptor_had_moved(self, started):
+        api, files, _ = await started(a=1)
+        fr = api.get_root_directory().find_file("a")
+        fr.repoint(12_000_000_000_000, {}, "dc:9")
+        await files.rm(fr)
+        assert self.names((await started(a=1))[0]) == {}
+        # A tree store records the new descriptor without its store.
+        assert self.names((await started(a=12_000_000_000_000))[0]) == {}
+        assert self.names((await started(a=77))[0]) == {"a": 77}
+
+    async def test_a_renamed_file_has_one_name(self, started):
+        api, files, _ = await started(a=1)
+        root = api.get_root_directory()
+        await files.move(root.find_file("a"), root, "b")
+        assert self.names((await started(a=1, b=1))[0]) == {"b": 1}
+
+    async def test_a_file_that_was_being_renamed_has_one_name(self, started):
+        """Both were there, for the same content: emptying the one emptied
+        the other."""
+        for stored, left in (
+            ({"a": 1, "b": 1}, {"b": 1}),  # the new name had been stored
+            ({"a": 2}, {"a": 2}),
+        ):
+            api, files, _ = await started(a=stored["a"])
+            root = api.get_root_directory()
+            stopped = asyncio.Event()
+
+            async def crash(*_):
+                stopped.set()
+                await asyncio.Event().wait()
+
+            root.relocate_file_ref_async = crash
+            moving = asyncio.create_task(files.move(root.find_file("a"), root, "b"))
+            await stopped.wait()
+            assert self.names((await started(**stored))[0]) == left
+            # Settled for good, not only until the next start.
+            assert self.names((await started(**stored))[0]) == left
+            moving.cancel()
+
+    async def test_the_files_of_a_removed_folder_stay_away(self, started):
+        api, _, dirs = await started()
+        folder = api.get_root_directory().create_dir("d")
+        folder.create_file_ref("x", 5)
+
+        async def refused():
+            raise ConnectionError("GitHub is down")
+
+        folder.delete_async = refused
+        await dirs.rm_dangerously(folder)
+        assert api.get_root_directory().find_dirs() == []
+
+    async def test_an_overwritten_file_keeps_its_new_content(self, started, mocker):
+        api, files, _ = await started(a=1)
+        fr = api.get_root_directory().find_file("a")
+        await files._sync_file_ref(fr, Mock(message_id=9, mirrors={}, store="tg:1"))
+        assert self.names((await started(a=1))[0]) == {"a": 9}
+
+
+class TestGithubFolders:
+    @pytest.fixture
+    def ghc(self, monkeypatch):
+        monkeypatch.setattr(gh_directory, "PUT_RETRY_DELAY", 0)
+        repo = Mock()
+        repo.get_git_tree.return_value = Mock(
+            tree=[Mock(path="a/x.1", type="blob", sha="s", mode="100644")],
+            truncated=False,
+        )
+        return GithubConfig(gh=Mock(), repo_name="o/r", repo=repo, commit="main")
+
+    @pytest.mark.parametrize("change", ["move", "delete"])
+    async def test_a_change_leaves_the_event_loop_alone(self, ghc, change):
+        """Every transfer stood still until GitHub had answered."""
+        root = GithubDirectory(ghc, "root", None)
+        folder = root.create_dir_skip_github_ops("a")
+        threads, answers = [], [GithubException(422, "not a fast forward"), None]
+
+        def edit(_sha):
+            threads.append(threading.current_thread())
+            if (answer := answers.pop(0)) is not None:
+                raise answer
+
+        ghc.repo.get_git_ref.return_value.edit = edit
+        ghc.pending_drops.add("a/gone.2")
+        if change == "move":
+            await folder.move_to_async(root, "b")
+            assert [d.name for d in root.find_dirs()] == ["b"]
+            # It would come back under the new name.
+            assert ghc.pending_drops == {"b/gone.2"}
+        else:
+            await folder.delete_async()
+            assert root.find_dirs() == []
+        assert len(threads) == 2 and threading.main_thread() not in threads
+
+    @pytest.mark.parametrize("change", ["move", "delete"])
+    async def test_a_failed_change_changes_nothing(self, ghc, change):
+        root = GithubDirectory(ghc, "root", None)
+        folder = root.create_dir_skip_github_ops("a")
+        ghc.repo.get_git_ref.side_effect = GithubException(403, "no")
+        with pytest.raises(GithubException):
+            await (
+                folder.move_to_async(root, "b")
+                if change == "move"
+                else folder.delete_async()
+            )
+        assert [d.name for d in root.find_dirs()] == ["a"]
+
+    async def test_a_folder_in_a_huge_repository_is_listed_by_itself(self, ghc):
+        """Only the part GitHub had room for was moved."""
+        whole = Mock(tree=[], truncated=True)
+        level = Mock(tree=[Mock(path="a", type="tree", sha="sub")], truncated=False)
+        inside = Mock(
+            tree=[Mock(path="x.1", type="blob", sha="s", mode="100644")],
+            truncated=False,
+        )
+        ghc.repo.get_git_tree.side_effect = [whole, level, inside]
+        folder = GithubDirectory(ghc, "root", None).create_dir_skip_github_ops("a")
+        assert folder._subtree_blobs("a") == [("a/x.1", "100644", "s")]
+
+    async def test_a_full_sync_keeps_a_folder_that_is_being_made(self, ghc):
+        """Its placeholder was stored before the sync and unknown to it."""
+        repo = GithubRepoMetadataRepository.__new__(GithubRepoMetadataRepository)
+        repo._ghc = ghc
+        root = GithubDirectory(ghc, "root", None)
+        repo.metadata = TGFSMetadata(root)
+        paths = []
+
+        def create_file(**_):
+            paths.append(repo._blob_paths(repo._tree_snapshot()))
+
+        ghc.repo.create_file = create_file
+        await root.acreate_dir("new")
+        assert paths == [{"new/.gitkeep"}]

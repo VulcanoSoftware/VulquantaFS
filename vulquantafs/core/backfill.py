@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 from vulquantafs.core.local_cache import version_cache_for
 from vulquantafs.core.mirror import MirrorGroup, MirrorStore
@@ -28,7 +28,7 @@ from vulquantafs.core.model import (
     TGFSFileRef,
     TGFSFileVersion,
 )
-from vulquantafs.core.repository.interface import FDRepositoryResp
+from vulquantafs.core.repository.interface import FDRepositoryResp, IFDRepository
 from vulquantafs.errors import TechnicalError
 from vulquantafs.reqres import Replica, SentFileMessage
 from vulquantafs.tasks import task_store
@@ -205,11 +205,7 @@ async def _distribute_pending(
 
 def _fd_missing(mirror_group: MirrorGroup, fr: TGFSFileRef) -> set[str]:
     """Stores that hold no copy of the file's descriptor."""
-    return (
-        set(mirror_group.store_keys)
-        - {key for key, mid in fr.mirrors.items() if mid > 0}
-        - {fr.store}
-    )
+    return set(mirror_group.missing_fd_stores(fr.store, fr.mirrors))
 
 
 async def backfill_file(
@@ -257,8 +253,7 @@ async def _backfill_file(
         fd_missing = _fd_missing(mirror_group, fr)
         if not fd_missing:
             return
-        resp = await fd_repo.save(fd, fr)
-        await _sync_ref(client, fr, resp)
+        await _save(client, fd_repo, fr, fd, {})
         fds_still_missing = _fd_missing(mirror_group, fr)
         if len(fds_still_missing) < len(fd_missing):
             report.fds_mirrored += 1
@@ -271,12 +266,19 @@ async def _backfill_file(
 
     # Content work needs the validated read: part sizes and validity come
     # from the stores, not from the recorded JSON.
+    recorded = fd
     fd = await fd_repo.get(fr, include_all_versions=True)  # type: ignore[call-arg]
     if not fd.complete:
         report.failures.append(f"{fr.name}: file descriptor is temporarily unavailable")
         return
     if not fd.get_versions():
-        return
+        if any(v.message_ids or v.pending for v in recorded.get_versions()):
+            return
+        # An empty file from before those were marked: there is no content to
+        # check, but its descriptor needs its copies like any other.
+        fd = recorded
+
+    read = {v.id: _content_of(v) for v in fd.get_versions()}
 
     # Write-back uploads first: a pending version has no store copy at all
     # yet. Its ids are committed on their own so a mirror failure later
@@ -292,8 +294,8 @@ async def _backfill_file(
                     client, fr, fd, version, report
                 )
             if distributed:
-                resp = await fd_repo.save(fd, fr)
-                await _sync_ref(client, fr, resp)
+                await _save(client, fd_repo, fr, fd, read)
+                read = {v.id: _content_of(v) for v in fd.get_versions()}
         if mirror_group is None:
             cache = getattr(client, "cache", None)
             if cache is not None:
@@ -373,8 +375,7 @@ async def _backfill_file(
     if changed or fd_missing:
         # Commit point: the (possibly updated) mirrors map is persisted
         # in the FD message, and the FD itself gets its mirror copies.
-        resp = await fd_repo.save(fd, fr)
-        await _sync_ref(client, fr, resp)
+        await _save(client, fd_repo, fr, fd, read)
         descriptors_missing = (
             fd_missing
             - {key for key, mid in fr.mirrors.items() if mid > 0}
@@ -389,6 +390,37 @@ async def _backfill_file(
             report.fds_mirrored += 1
 
 
+def _content_of(version: TGFSFileVersion) -> Tuple[Optional[str], List[int], bool]:
+    return version.store, list(version.message_ids), version.pending
+
+
+async def _save(
+    client: "Client",
+    fd_repo: IFDRepository,
+    fr: TGFSFileRef,
+    fd: TGFSFileDesc,
+    read: Dict[str, Tuple[Optional[str], List[int], bool]],
+) -> None:
+    """Write the copies recorded in ``fd`` into the descriptor as it is now.
+
+    Copying took a while, in which the file may have got a new version, lost
+    one, or got another date. ``read`` holds the content of each version as
+    ``fd`` had it: only those that are still the same take over what is new.
+    """
+    async with fr.lock:
+        if not any(ref is fr for ref in fr.location.find_files([fr.name])):
+            raise TechnicalError(f"{fr.name} was removed or renamed meanwhile")
+        now = await fd_repo.get(fr, include_all_versions=True, validate=False)
+        if not now.complete:
+            raise TechnicalError(f"The file descriptor of {fr.name} cannot be read")
+        for version in now.get_versions():
+            copied = fd.versions.get(version.id)
+            if copied is not None and read.get(version.id) == _content_of(version):
+                copied.updated_at = version.updated_at
+                now.versions[version.id] = copied
+        await _sync_ref(client, fr, await fd_repo.save(now, fr))
+
+
 async def _sync_ref(
     client: "Client", fr: TGFSFileRef, resp: "FDRepositoryResp"
 ) -> None:
@@ -401,19 +433,7 @@ async def _sync_ref(
             fr.message_id != resp.message_id or fr.store != resp.store
         ):
             await client.metadata_api.flush_uploads(ref=fr)
-        # The ref mutates in place. A tree store's committed blob names the
-        # old state (it has no write-through hook for mirror bookkeeping),
-        # so the location is told once the ref holds the new one: it
-        # compares the old state it is handed with the ref's current one,
-        # and reporting before the values moved compared the old state
-        # with itself -- a no-op that left every healed descriptor mirror
-        # out of the repository, and the whole backlog queued again at the
-        # next start.
-        previous = (fr.message_id, dict(fr.mirrors), fr.store)
-        fr.message_id = resp.message_id
-        fr.mirrors = dict(resp.mirrors)
-        fr.store = resp.store
-        fr.location.note_ref_update(fr, previous)
+        fr.repoint(resp.message_id, resp.mirrors, resp.store)
 
 
 async def backfill_mirrors(

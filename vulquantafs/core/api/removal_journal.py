@@ -1,4 +1,4 @@
-"""Local write-ahead record for metadata-only SFTP REMOVE requests."""
+"""Local write-ahead record of removed file references."""
 
 import hashlib
 import hmac
@@ -30,6 +30,10 @@ class RemovalJournal:
                     "CREATE TABLE IF NOT EXISTS removes ("
                     "id INTEGER PRIMARY KEY, fingerprint BLOB NOT NULL)"
                 )
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS moves ("
+                    "id INTEGER PRIMARY KEY, payload TEXT NOT NULL)"
+                )
             except BaseException:
                 db.close()
                 raise
@@ -37,12 +41,33 @@ class RemovalJournal:
         return self._db
 
     def fingerprint(self, ref: TGFSFileRef) -> bytes:
+        return self._fingerprint(
+            ref.location.absolute_path, ref.name, ref.message_id, ref.store
+        )
+
+    def _fingerprints(
+        self, ref: TGFSFileRef, where: str | None = None, name: str | None = None
+    ) -> set[bytes]:
+        """Every form in which the stored metadata may still hold ``ref``:
+        with an older descriptor, or without its store (a tree store's file
+        names have no room for it). ``where`` and ``name`` for the same file
+        in another place."""
+        where = ref.location.absolute_path if where is None else where
+        return {
+            self._fingerprint(where, name or ref.name, message_id, store)
+            for message_id, recorded in {(ref.message_id, ref.store), *ref.former}
+            for store in (recorded, None)
+        }
+
+    def _fingerprint(
+        self, where: str, name: str, message_id: int, store: str | None
+    ) -> bytes:
         data = json.dumps(
             [
-                ref.location.absolute_path,
-                ref.name,
-                ref.message_id,
-                ref.store or self._default_store,
+                where,
+                name,
+                message_id,
+                store or self._default_store,
             ],
             separators=(",", ":"),
         ).encode()
@@ -53,17 +78,53 @@ class RemovalJournal:
             else hashlib.sha256(data).digest()
         )
 
-    def add(self, ref: TGFSFileRef) -> int:
+    def add(self, *refs: TGFSFileRef) -> int:
         db = self._connection()
+        last_id: int | None = None
         with db:
-            row = db.execute(
-                "INSERT INTO removes(fingerprint) VALUES (?)",
-                (self.fingerprint(ref),),
-            )
-            last_id = row.lastrowid
+            for ref in refs:
+                for fingerprint in self._fingerprints(ref):
+                    last_id = db.execute(
+                        "INSERT INTO removes(fingerprint) VALUES (?)", (fingerprint,)
+                    ).lastrowid
             if last_id is None:
                 raise sqlite3.DatabaseError("The removal journal did not record an ID")
         return last_id
+
+    def begin_move(self, ref: TGFSFileRef, where: str, name: str) -> int:
+        """Record that ``ref`` is about to get another name.
+
+        The new name is stored before the old one goes. A crash in between
+        leaves two names for one file: emptying one of them empties both."""
+        payload = json.dumps(
+            [
+                [f.hex() for f in self._fingerprints(ref)],
+                [f.hex() for f in self._fingerprints(ref, where, name)],
+            ]
+        )
+        db = self._connection()
+        with db:
+            row = db.execute("INSERT INTO moves(payload) VALUES (?)", (payload,))
+        if row.lastrowid is None:
+            raise sqlite3.DatabaseError("The removal journal did not record an ID")
+        return row.lastrowid
+
+    def end_move(self, *ids: int) -> None:
+        db = self._connection()
+        with db:
+            db.executemany("DELETE FROM moves WHERE id = ?", ((i,) for i in ids))
+
+    def moves(self) -> list[tuple[int, set[bytes], set[bytes]]]:
+        """The moves that did not end: id, old name and new name."""
+        if not os.path.exists(self._path):
+            return []
+        found = []
+        for id_, payload in self._connection().execute("SELECT id, payload FROM moves"):
+            old, new = (
+                {bytes.fromhex(f) for f in names} for names in json.loads(payload)
+            )
+            found.append((id_, old, new))
+        return found
 
     def load(self) -> tuple[int, set[bytes]]:
         if not os.path.exists(self._path):

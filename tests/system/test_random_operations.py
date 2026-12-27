@@ -1,0 +1,176 @@
+"""Random operations in random order, compared with a plain dictionary.
+
+Finds the combinations nobody thinks of: a file removed right after it was
+overwritten, a name used again, a folder moved with a fresh upload in it.
+Several clients work at once, each in a folder of its own, over whichever
+protocol comes up. A failure prints the seed and the operations before it.
+"""
+
+import asyncio
+import os
+import random
+from typing import Dict, List, Optional
+
+import pytest
+
+from tests.system.harness import clients, queue_is_empty
+
+# The nightly run brings its own.
+SEEDS = os.environ.get("VULQUANTAFS_TEST_SEEDS", "").split()
+
+NAMES = ("a", "b", "c d", "é%20", "x.1.2", ".verborgen", "日本", "#?&+")
+SIZES = (0, 0, 1, 3_000, 299_999, 300_000, 1_048_577)
+
+
+class Tree:
+    """What one client did, and what its folder should therefore hold."""
+
+    def __init__(self, home: str, seed: str) -> None:
+        self.home = home
+        self.rng = random.Random(seed)
+        # Path to content; ``None`` for a folder.
+        self.entries: Dict[str, Optional[bytes]] = {home: None}
+        self.done: List[str] = []
+
+    def files(self) -> List[str]:
+        return [p for p, content in self.entries.items() if content is not None]
+
+    def folders(self) -> List[str]:
+        return [p for p, content in self.entries.items() if content is None]
+
+    def below(self, folder: str) -> List[str]:
+        return [p for p in self.entries if p.startswith(f"{folder}/")]
+
+    def free_name(self) -> Optional[str]:
+        path = f"{self.rng.choice(self.folders())}/{self.rng.choice(NAMES)}"
+        return None if path in self.entries or path.count("/") > 5 else path
+
+    def drop(self, path: str) -> None:
+        for gone in (path, *self.below(path)):
+            del self.entries[gone]
+
+    def carry(self, old: str, new: str) -> None:
+        moved = {new + p[len(old) :]: self.entries[p] for p in (old, *self.below(old))}
+        self.drop(old)
+        self.entries.update(moved)
+
+    async def step(self, connections) -> None:
+        protocol = self.rng.choice(sorted(connections))
+        client = connections[protocol]
+        action = self.rng.choices(
+            [
+                "put",
+                "over",
+                "mkdir",
+                "rename",
+                "move",
+                "copy",
+                "remove",
+                "rmdir",
+                "get",
+            ],
+            [6, 3, 2, 3, 2, 2, 3, 1, 2],
+        )[0]
+        files = self.files()
+        folders = [f for f in self.folders() if f != self.home]
+        new = self.free_name()
+        note = f"{protocol} {action}"
+        if action == "put" and new:
+            data = self.rng.randbytes(self.rng.choice(SIZES))
+            self.done.append(f"{note} {new} {len(data)}")
+            await client.put(new, data)
+            self.entries[new] = data
+        elif action == "over" and files:
+            path, data = self.rng.choice(files), self.rng.randbytes(
+                self.rng.choice(SIZES)
+            )
+            self.done.append(f"{note} {path} {len(data)}")
+            await client.put(path, data)
+            self.entries[path] = data
+        elif action == "mkdir" and new:
+            self.done.append(f"{note} {new}")
+            await client.mkdir(new)
+            self.entries[new] = None
+        elif action == "rename" and files and new:
+            path = self.rng.choice(files)
+            self.done.append(f"{note} {path} {new}")
+            await client.rename(path, new)
+            self.carry(path, new)
+        elif action == "move" and folders and new:
+            path = self.rng.choice(folders)
+            if not f"{new}/".startswith(f"{path}/"):
+                self.done.append(f"{note} {path} {new}")
+                await client.rename(path, new)
+                self.carry(path, new)
+        elif action == "copy" and files and new:
+            path = self.rng.choice(files)
+            self.done.append(f"{note} {path} {new}")
+            await connections["webdav"].copy(path, new)
+            self.entries[new] = self.entries[path]
+        elif action == "remove" and files:
+            path = self.rng.choice(files)
+            self.done.append(f"{note} {path}")
+            await client.remove(path)
+            self.drop(path)
+        elif action == "rmdir" and folders:
+            path = self.rng.choice(folders)
+            self.done.append(f"{note} {path}")
+            if protocol == "sftp" and self.below(path):
+                # SFTP removes only what is empty.
+                client = connections["webdav"]
+            await client.rmdir(path)
+            self.drop(path)
+        elif action == "get" and files:
+            path = self.rng.choice(files)
+            self.done.append(f"{note} {path}")
+            assert await client.get(path) == self.entries[path], path
+
+    async def check(self, connections) -> None:
+        for client in connections.values():
+            for folder in self.folders():
+                expected = {
+                    p.rsplit("/", 1)[1]: None if content is None else len(content)
+                    for p, content in self.entries.items()
+                    if p != self.home and p.rsplit("/", 1)[0] == folder
+                }
+                assert await client.list(folder) == expected, folder
+            for path in self.files():
+                assert await client.get(path) == self.entries[path], path
+
+
+@pytest.mark.parametrize("seed", SEEDS or ["1", "2", "3"])
+async def test_the_server_agrees_with_a_dictionary(world, server, seed):
+    world.telegram.delay = world.discord.delay = (0.0, 0.01)
+    world.github.delay = (0.0, 0.05)
+    trees = [Tree(f"/thuis{i}", f"{seed}-{i}") for i in range(4)]
+
+    async def everyone(work) -> None:
+        for tree, result in zip(
+            trees,
+            await asyncio.gather(
+                *(work(tree) for tree in trees), return_exceptions=True
+            ),
+        ):
+            if isinstance(result, BaseException):
+                print("\n".join(tree.done[-60:]))
+                raise result
+
+    async with clients(server) as connections:
+        await everyone(lambda tree: connections["webdav"].mkdir(tree.home))
+    for ending in (server.kill, server.stop, server.kill):
+        async with clients(server) as connections:
+
+            async def work(tree: Tree) -> None:
+                for _ in range(35):
+                    await tree.step(connections)
+                await tree.check(connections)
+
+            await everyone(work)
+        await ending()
+        await server.start()
+        async with clients(server) as connections:
+            await everyone(lambda tree: tree.check(connections))
+    async with clients(server) as connections:
+        await queue_is_empty(server)
+        world.telegram.down = "refuses"
+        await everyone(lambda tree: tree.check(connections))

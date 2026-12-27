@@ -6,7 +6,7 @@ description: Manual bulk-transfer and simulated-outage procedure to run before o
 
 # 🌊 Endurance & Failover Testing
 
-The unit suite (`tests/`) proves each subsystem in isolation, against fake stores. It cannot prove that twenty thousand files survive a real SFTP queue, or that an upload keeps going when Telegram disappears for five minutes. Those runs are done by hand, and this page is the procedure for them.
+The unit suite (`tests/`) proves each subsystem in isolation, and the [system tests](./testing-and-qa.md) run the whole server against fake services. Neither can prove that twenty thousand files survive the real Telegram, Discord and GitHub, with their rate limits, or a five-minute outage of one of them. Those runs are done by hand, and this page is the procedure for them.
 
 Run it before opening a pull request that touches transfers, caching, replication, metadata stores, or anything in `vulquantafs/backends/`. The bulk retests mentioned in `CHANGELOG.md` follow this page.
 

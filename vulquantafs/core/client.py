@@ -1,6 +1,7 @@
 import hashlib
 import json
 import logging
+from functools import partial
 from typing import Awaitable, Callable, Dict, List, Optional
 
 from vulquantafs.backends.base import IStore
@@ -295,6 +296,8 @@ class Client:
                 persist=config.vulquantafs.listing.stat_in_metadata,
             ),
         )
+        if on_written is not None:
+            file_api.on_moved = partial(queue.moved, filesystem.name)
         dir_api = DirectoryApi(metadata_api, file_api, store)
 
         return cls(

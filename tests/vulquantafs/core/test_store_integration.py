@@ -281,3 +281,34 @@ class TestPromotion:
         old_ids = set(fd.get_version(old_version_id).message_ids)
         await promoted.file_api.rm(fr)
         assert not old_ids & set(stack.primary.messages)
+
+
+class TestListingWhileStoresAreSilent:
+    """Every such file was listed with a size of 0, which makes a client that
+    compares sizes send it again."""
+
+    async def test_a_file_whose_parts_cannot_be_checked_keeps_its_size(
+        self, stack: Stack
+    ):
+        await stack.put("a.bin", b"x" * 5000)
+        fr = stack.root.find_file("a.bin")
+        text = {fr.message_id, *fr.mirrors.values()}
+
+        for store in (stack.primary, stack.mirror):
+            real = store.get_messages
+
+            async def only_descriptors(ids, real=real):
+                if not text.issuperset(ids):
+                    raise ConnectionError("no answer")
+                return await real(ids)
+
+            store.get_messages = only_descriptors  # type: ignore[method-assign]
+        stat = await stack.file_api.stats.get(fr)
+        assert (stat.known, stat.size) == (True, 5000)
+
+    async def test_a_file_nobody_answers_for_has_no_size(self, stack: Stack):
+        await stack.put("a.bin", b"x" * 5000)
+        for store in (stack.primary, stack.mirror):
+            store.fail.add("get_messages")
+        fr = stack.root.find_file("a.bin")
+        assert not (await stack.file_api.stats.get(fr)).known

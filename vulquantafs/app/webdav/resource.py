@@ -88,6 +88,12 @@ class Resource(_Resource):
         # the metadata (``listing`` in the config); GET and HEAD keep
         # reading the descriptor itself.
         stat = await self.__client.file_api.stats.get(self.__fr)
+        if not stat.known:
+            return ResourceProperties(
+                displayname=self.__fr.name,
+                resourcetype=self.resource_type.value,
+                getcontenttype=await self.content_type(),
+            )
         return ResourceProperties(
             getlastmodified=self.unixdate2rfc1123(stat.modified_at),
             creationdate=self.unixdate2iso8601(stat.created_at),

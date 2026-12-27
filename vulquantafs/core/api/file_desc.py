@@ -1,4 +1,5 @@
 import datetime
+from contextlib import AsyncExitStack
 from typing import List, Optional
 from uuid import uuid4 as uuid
 
@@ -100,8 +101,20 @@ class FileDescApi:
     ) -> List[SentFileMessage]:
         return await self.__fc_repo.save(file_msg)
 
+    async def _latest(
+        self, fr: TGFSFileRef, before: TGFSFileDesc, held: AsyncExitStack
+    ) -> TGFSFileDesc:
+        """The descriptor to add a stored version to, with ``fr`` locked until
+        ``held`` ends. It may have changed while the bytes were transferred."""
+        await held.enter_async_context(fr.lock)
+        fd = await self.get_file_desc(fr, validate=False)
+        return fd if fd.complete else before
+
     async def append_file_version(
-        self, file_msg: FileMessage, fr: Optional[TGFSFileRef] = None
+        self,
+        file_msg: FileMessage,
+        fr: Optional[TGFSFileRef] = None,
+        held: Optional[AsyncExitStack] = None,
     ) -> FDRepositoryResp:
         # Unvalidated: appending a version needs the descriptor's shape,
         # not a proof that the recorded parts still exist -- checking
@@ -116,6 +129,8 @@ class FileDescApi:
         # The version id is chosen before the bytes move so the content
         # repository can stage them in the local cache under it.
         version = await self._new_version(file_msg, str(uuid()))
+        if fr and held:
+            fd = await self._latest(fr, fd, held)
         if version is not None:
             fd.add_version(version)
         else:
@@ -124,10 +139,17 @@ class FileDescApi:
         return await self.__fd_repo.save(fd, fr)
 
     async def update_file_version(
-        self, fr: TGFSFileRef, file_msg: FileMessage, version_id: str
+        self,
+        fr: TGFSFileRef,
+        file_msg: FileMessage,
+        version_id: str,
+        held: Optional[AsyncExitStack] = None,
     ) -> FDRepositoryResp:
         fd = await self.get_file_desc(fr, validate=False)
-        if (fv := await self._new_version(file_msg, version_id)) is not None:
+        fv = await self._new_version(file_msg, version_id)
+        if held:
+            fd = await self._latest(fr, fd, held)
+        if fv is not None:
             fd.update_version(version_id, fv)
         else:
             fv = fd.get_version(version_id)

@@ -1,3 +1,4 @@
+import logging
 from typing import List, Optional
 
 from vulquantafs.backends.base import IStore
@@ -9,6 +10,8 @@ from vulquantafs.errors import (
 
 from .file import FileApi
 from .metadata import MetaDataApi
+
+logger = logging.getLogger(__name__)
 
 
 class DirectoryApi:
@@ -84,16 +87,28 @@ class DirectoryApi:
         """
         await self.__metadata_api.flush_removals()
         await self.__metadata_api.flush_uploads(directory=directory)
-        directory.move_to(to_parent, name)
+        old_path = directory.absolute_path
+        await directory.move_to_async(to_parent, name)
+        self.__file_api.on_moved(old_path, directory.absolute_path)
         await self.__metadata_api.push()
         return directory
 
     async def rm_dangerously(self, directory: TGFSDirectory) -> None:
+        refs = self.__subtree_file_refs(directory)
         message_ids, mirror_ids = await self.__file_api.collect_deletable_message_ids(
-            self.__subtree_file_refs(directory)
+            refs
         )
         await self.__metadata_api.flush_uploads(directory=directory)
-        directory.delete()
+        recorded = self.__metadata_api.journal_removals(refs)
+        try:
+            await directory.delete_async()
+        except Exception as ex:
+            if not recorded:
+                raise
+            # The files are gone for good: the journal repeats their removal
+            # until the metadata stores have it.
+            logger.warning(f"Removing {directory.name} is finished later: {ex}")
+            directory.detach()
         await self.__metadata_api.push()
         await self.__message_api.delete_messages(message_ids)
         await self.__file_api.delete_mirrored(mirror_ids)

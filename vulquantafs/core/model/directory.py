@@ -1,6 +1,7 @@
+import asyncio
 import datetime
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Optional, Self
+from typing import Any, Dict, Iterable, List, Optional, Self, Set, Tuple
 
 from vulquantafs.backends.base import normalize_store_key
 from vulquantafs.errors import (
@@ -41,6 +42,39 @@ class TGFSFileRef:
     # stat read from the descriptor before the change is not stored.
     stat_epoch: int = field(default=0, compare=False, repr=False)
 
+    # The descriptors this ref named before, as ``(message_id, store)``. The
+    # stored metadata may still name one of them, so a removal that has to
+    # hold after a crash covers these too.
+    former: Set[Tuple[int, Optional[str]]] = field(
+        default_factory=set, compare=False, repr=False
+    )
+
+    _lock: Optional[asyncio.Lock] = field(default=None, compare=False, repr=False)
+
+    @property
+    def lock(self) -> asyncio.Lock:
+        """Held while the descriptor is read, changed and written back.
+
+        A new version, a new date and the copies a background task made all
+        end in that same document: without it, the last one to write takes
+        the others' changes away. Not held while content is transferred."""
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        return self._lock
+
+    def repoint(
+        self, message_id: int, mirrors: Dict[str, int], store: Optional[str]
+    ) -> None:
+        """Name another descriptor, and tell the folder that its record of
+        this file no longer says what the file is."""
+        previous = (self.message_id, dict(self.mirrors), self.store)
+        if (message_id, store) != (self.message_id, self.store):
+            self.former.add((self.message_id, self.store))
+        self.message_id = message_id
+        self.mirrors = dict(mirrors)
+        self.store = store
+        self.location.note_ref_update(self, previous)
+
     def to_dict(self) -> TGFSFileRefSerialized:
         res = TGFSFileRefSerialized(
             type="FR",
@@ -67,13 +101,13 @@ class TGFSFileRef:
         """
         if self.owned_by(primary_key) or self.store is None:
             return
-        previous = (self.message_id, dict(self.mirrors), self.store)
-        self.mirrors.setdefault(self.store, self.message_id)
-        if (mid := self.mirrors.get(primary_key)) and mid > 0:
-            del self.mirrors[primary_key]
-            self.message_id = mid
-            self.store = primary_key
-        self.location.note_ref_update(self, previous)
+        mirrors = {**self.mirrors}
+        mirrors.setdefault(self.store, self.message_id)
+        if (mid := mirrors.get(primary_key)) and mid > 0:
+            del mirrors[primary_key]
+            self.repoint(mid, mirrors, primary_key)
+        else:
+            self.repoint(self.message_id, mirrors, self.store)
 
     def delete(self) -> None:
         self.location.delete_file_ref(self)
@@ -486,6 +520,20 @@ class TGFSDirectory:
             self.children.clear()
             self.files.clear()
             self._touch_modified()
+
+    async def move_to_async(
+        self, new_parent: "TGFSDirectory", new_name: Optional[str] = None
+    ) -> None:
+        self.move_to(new_parent, new_name)
+
+    async def delete_async(self) -> None:
+        """Remove this directory with everything in it. When that fails, it
+        is still there."""
+        self.delete()
+
+    def detach(self) -> None:
+        """Take this directory out of the tree in memory only."""
+        TGFSDirectory.delete(self)
 
     async def delete_empty_async(self) -> None:
         if self.find_dirs() or self.find_files():

@@ -78,9 +78,10 @@ class IFileContentRepository(metaclass=ABCMeta):
 
         Defaults to the stored on-wire size. The encryption decorator overrides
         this to subtract its per-chunk overhead and the file header so WebDAV
-        clients see the plaintext length.
+        clients see the plaintext length. A version without content has no
+        recorded size at all, which is a length of zero.
         """
-        return fv.size
+        return max(0, fv.size)
 
 
 class IFDRepository(metaclass=ABCMeta):

@@ -117,7 +117,7 @@ def build_client(mocker, name: str, channel: FakeChannel) -> Client:
             channel.contents[file_msg.name] = payload
         return desc(directory.find_file(file_msg.name))
 
-    async def rm(fr, defer_metadata=False):
+    async def rm(fr):
         fr.delete()
         channel.contents.pop(fr.name, None)
 

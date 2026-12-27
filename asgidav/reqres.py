@@ -36,6 +36,10 @@ def _parse_xml(body: bytes) -> Element:
     return root
 
 
+class InfiniteDepth(Exception):
+    """The whole tree in one answer, which no server has to give."""
+
+
 @dataclass
 class PropfindRequest:
     depth: int
@@ -51,27 +55,28 @@ class PropfindRequest:
 
     @classmethod
     async def from_request(cls, request: Request):
-        depth = int(request.headers["Depth"])
+        """Raises ``ValueError`` for a body that is not XML and
+        ``InfiniteDepth`` for a listing of everything below a folder."""
+        # Without the header a client asks for that too (RFC 4918 9.1); one
+        # level is what it gets, and what such a client can handle.
+        asked = request.headers.get("Depth", "1").strip().lower()
+        if asked == "infinity":
+            raise InfiniteDepth
+        depth = int(asked)
 
-        try:
-            body = await request.body()
-            root = _parse_xml(body)
-
-            if root.find(".//D:propname", NS_MAP) is not None:
-                return cls(depth=depth)
-
-            if root.find(".//D:allprop", NS_MAP) is not None:
-                return cls(depth=depth)
-
-            if (elem := root.find(".//D:prop", NS_MAP)) is not None:
-                requested_props = frozenset(
-                    et.QName(prop_elem).localname for prop_elem in elem
-                )
-                return cls(
-                    depth=depth, props=tuple(requested_props.intersection(cls.props))
-                )
-        except (et.XMLSyntaxError, ValueError):
+        body = await request.body()
+        if not body.strip():
             return cls(depth=depth)
+        try:
+            root = _parse_xml(body)
+        except et.XMLSyntaxError as ex:
+            raise ValueError(str(ex)) from ex
+
+        if (elem := root.find(".//D:prop", NS_MAP)) is not None:
+            requested = frozenset(et.QName(prop).localname for prop in elem)
+            return cls(depth=depth, props=tuple(requested.intersection(cls.props)))
+        # Everything (``allprop``), or the names, which come with the values.
+        return cls(depth=depth)
 
 
 def _tag(name: str) -> str:

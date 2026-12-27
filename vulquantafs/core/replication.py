@@ -39,7 +39,7 @@ import math
 import os
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import (
     TYPE_CHECKING,
     Awaitable,
@@ -211,11 +211,31 @@ class ReplicationQueue:
 
     def enqueue(self, fs_name: str, path: str) -> None:
         items = self._items.setdefault(fs_name, {})
-        if path not in items:
-            items[path] = QueueItem(path=path, queued_at=time.time())
+        known = items.get(path)
+        # A new item also when the path is queued: it may be in progress, and
+        # finishing that says nothing about what was written meanwhile.
+        items[path] = QueueItem(
+            path=path, queued_at=known.queued_at if known else time.time()
+        )
+        if known is None:
             self._save()
             self._request_backup(fs_name)
         self.wakeup(fs_name).set()
+
+    def moved(self, fs_name: str, old: str, new: str) -> None:
+        """What was ``old``, a file or a folder, is now called ``new``."""
+        items = self._items.get(fs_name, {})
+        found = [p for p in items if p == old or p.startswith(f"{old}/")]
+        for path in found:
+            moved = replace(items.pop(path), path=new + path[len(old) :])
+            items[moved.path] = moved
+        if found:
+            self._save()
+            self._request_backup(fs_name)
+            self.wakeup(fs_name).set()
+
+    def item(self, fs_name: str, path: str) -> Optional[QueueItem]:
+        return self._items.get(fs_name, {}).get(path)
 
     def enqueue_many(self, fs_name: str, paths: Iterable[str]) -> int:
         """Queue several paths, persisted once; returns how many are new."""
@@ -247,8 +267,13 @@ class ReplicationQueue:
         now = time.time() if now is None else now
         return [item for item in self.pending(fs_name) if item.not_before <= now]
 
-    def done(self, fs_name: str, path: str) -> None:
-        if self._items.get(fs_name, {}).pop(path, None) is not None:
+    def done(self, fs_name: str, path: str, item: Optional[QueueItem] = None) -> None:
+        """``path`` has its copies; with ``item``, unless it was queued again
+        since that one was taken up."""
+        items = self._items.get(fs_name, {})
+        if item is not None and items.get(path) is not item:
+            return
+        if items.pop(path, None) is not None:
             self._save_soon()
             self._request_backup(fs_name)
 
@@ -482,6 +507,7 @@ class ReplicationWorker:
 
     async def process_one(self, path: str) -> bool:
         """Replicate one queued file; returns whether it is done."""
+        item = self._queue.item(self.name, path)
         fr = find_file(self._client.dir_api.root, path)
         if fr is None:
             # Removed in the meantime: nothing left to copy.
@@ -514,7 +540,7 @@ class ReplicationWorker:
         except Exception as ex:
             return self._failed(path, str(ex))
         self.last_report = report
-        self._queue.done(self.name, path)
+        self._queue.done(self.name, path, item)
         logger.info(
             "Background replication of %s in '%s' completed in %.1fs "
             "(%d versions restored to primary)",
@@ -587,6 +613,7 @@ class ReplicationWorker:
         running: Dict["asyncio.Task[Optional[bool]]", str] = {}
         large_running: Set["asyncio.Task[Optional[bool]]"] = set()
         done = 0
+        looked = time.monotonic()
 
         def start(path: str, measure: bool = False) -> "asyncio.Task[Optional[bool]]":
             work = self._process_unless_large if measure else self.process_one
@@ -630,7 +657,11 @@ class ReplicationWorker:
                         large.append(path)
                     else:
                         done += result
-                if wakeup.is_set() and not waiting:
+                # Also without a new file: one that failed may be due again
+                # long before the last copy of this round is through.
+                overdue = time.monotonic() - looked >= POOL_CHECK_S
+                if not waiting and (wakeup.is_set() or overdue):
+                    looked = time.monotonic()
                     wakeup.clear()
                     known = {*large, *running.values()}
                     waiting.extend(

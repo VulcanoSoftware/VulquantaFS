@@ -1,0 +1,61 @@
+name: Endurance
+
+# What takes too long for every push: an hour of ordinary work while the
+# memory is watched, and random operations and power cuts with new seeds. A
+# failed run names its seeds; run them again with VULQUANTAFS_TEST_SEEDS.
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: How long the endurance test runs
+        default: "60"
+      seeds:
+        description: Seeds for the random tests (empty picks new ones)
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  endurance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        tests: [test_endurance.py, test_random_operations.py, test_power_cut.py]
+
+    steps:
+    - uses: actions/checkout@v5
+
+    - name: Set up Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: "3.13"
+
+    - name: Install Poetry
+      uses: snok/install-poetry@v1
+      with:
+        version: latest
+        virtualenvs-create: true
+        virtualenvs-in-project: true
+
+    - name: Install dependencies
+      run: poetry install --no-interaction
+
+    - name: Choose the seeds
+      env:
+        ASKED: ${{ inputs.seeds }}
+      run: |
+        seeds="${ASKED:-$(shuf -i 1000-999999 -n 20 | tr '\n' ' ')}"
+        echo "Seeds: $seeds"
+        echo "VULQUANTAFS_TEST_SEEDS=$seeds" >> "$GITHUB_ENV"
+
+    - name: Run ${{ matrix.tests }}
+      env:
+        VULQUANTAFS_DATA_DIR: .
+        VULQUANTAFS_CONFIG_FILE: config-test.yaml
+        VULQUANTAFS_ENDURANCE_MINUTES: ${{ inputs.minutes || '60' }}
+      run: poetry run python -m pytest -s "tests/system/${{ matrix.tests }}"

@@ -3,7 +3,12 @@ from http import HTTPStatus
 
 import pytest
 
-from asgidav.app import create_app, extract_path_from_destination, split_path
+from asgidav.app import (
+    create_app,
+    extract_path_from_destination,
+    parse_range,
+    split_path,
+)
 
 from .common import MockFolder, MockResource
 
@@ -161,3 +166,26 @@ def test_a_body_with_an_entity_is_refused_not_half_read():
 
     with pytest.raises(ValueError):
         _parse_xml(body)
+
+
+@pytest.mark.parametrize(
+    "header, asked",
+    [
+        (None, None),
+        ("bytes=0-0", (0, 0)),
+        ("bytes=5-", (5, -1)),
+        ("bytes=-500", (-500, -1)),
+        ("bytes=5-2", None),
+        ("bytes=-", None),
+        ("bytes=0-1,4-5", None),
+        ("bytes=\u0661-2", None),
+        ("items=0-1", None),
+    ],
+)
+def test_parse_range(header, asked):
+    assert parse_range(header) == asked
+
+
+def test_the_last_zero_bytes_start_past_every_end():
+    begin, end = parse_range("bytes=-0") or (0, 0)
+    assert begin > 1 << 40 and end == -1

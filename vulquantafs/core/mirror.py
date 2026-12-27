@@ -288,14 +288,16 @@ class MirrorGroup:
     def missing_fd_stores(
         self, owned_store: Optional[str], recorded: Dict[str, int]
     ) -> List[str]:
-        """Mirror stores that hold no copy of a file's descriptor.
+        """Stores that hold no copy of a file's descriptor.
 
         ``recorded`` is the file ref's ``mirrors`` map; the store the
-        descriptor itself lives in counts as having it."""
+        descriptor itself lives in counts as having it. When that is a
+        mirror, because the primary refused the write, the primary is one of
+        the stores without: the file cannot be read while that mirror is
+        down, however many copies of its content there are."""
         have = {key for key, mid in recorded.items() if mid > 0}
-        if owned_store:
-            have.add(owned_store)
-        return [key for key in self.store_keys if key not in have]
+        have.add(owned_store or self.primary.key)
+        return [key for key in (self.primary.key, *self.store_keys) if key not in have]
 
     async def mirror_parts(
         self,

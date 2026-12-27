@@ -100,6 +100,28 @@ the fact on the commits that shipped them.
 
 ### Fixed
 
+- A background copy that finished while its file was being overwritten put the
+  previous version back, although the client had been told that the new one was
+  stored.
+- A removed file could come back after a crash or a power cut (without its
+  content where that is deleted as well), and a renamed file could come back
+  under its old name. Both are now recorded on the local disk first.
+- Moving or removing a folder with GitHub metadata no longer stops every other
+  transfer until GitHub has answered, is tried again when another commit came
+  in between, and no longer leaves half of a folder behind in a repository too
+  large to be listed at once.
+- A file whose descriptor only reached a mirror, a file renamed while it waited
+  for its copy, and a file written again during the copy are now completed in
+  the other stores.
+- `github_repo` metadata with `layout: document` was written once and never
+  updated after that.
+- An empty file can be downloaded over WebDAV, `Range: bytes=-500` returns the
+  last bytes instead of the first, and a range past the end is answered with
+  416. `Last-Modified` is a valid HTTP date.
+- A listing no longer shows a size of 0 for a file whose store does not answer:
+  it shows the recorded size, or none.
+- WebDAV: `PROPFIND` without a depth or with an infinite one, copying over an
+  existing folder, and `COPY` with `Depth: 0`.
 - Security findings from CodeQL: WebDAV request bodies are parsed without
   expanding XML entities or reading DTDs (XXE); login and WebDAV error
   responses no longer include exception text (it goes to the log); the test

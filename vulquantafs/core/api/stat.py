@@ -4,6 +4,7 @@ import time
 from typing import Dict, Optional, Sequence
 
 from vulquantafs.core.model import FileStat, TGFSDirectory, TGFSFileDesc, TGFSFileRef
+from vulquantafs.errors import is_unreachable
 from vulquantafs.utils.time import ts
 
 from .file_desc import FileDescApi
@@ -137,17 +138,35 @@ class FileStatApi:
             read.exception()
 
     async def _read(self, fr: TGFSFileRef) -> FileStat:
+        return (await self._read_from_store(fr))[1]
+
+    async def _read_from_store(self, fr: TGFSFileRef) -> tuple[bool, FileStat]:
+        """The stat of ``fr``, and whether it may be stored."""
         fd = await self._file_desc_api.get_file_desc(fr, validate=self._validate)
-        return await self.stat_of(fd)
+        if self._validate and fd.content_unreachable:
+            # The parts could not be checked, which leaves the file without a
+            # size or with the one of an older version. The descriptor still
+            # says what was written.
+            fd = await self._file_desc_api.get_file_desc(fr, validate=False)
+            fd.complete = False
+        if not fd.complete and not fd.get_versions():
+            return False, FileStat.unknown()
+        try:
+            return fd.complete, await self.stat_of(fd)
+        except Exception as ex:
+            # With encryption on, the size takes a read of the file's header.
+            if not is_unreachable(ex):
+                raise
+            logger.warning(f"The size of {fr.name} is not known right now: {ex}")
+            return False, FileStat.unknown()
 
     async def _fill(self, fr: TGFSFileRef) -> FileStat:
         epoch = fr.stat_epoch
         async with self._read_slots:
-            fd = await self._file_desc_api.get_file_desc(fr, validate=self._validate)
-            stat = await self.stat_of(fd)
+            complete, stat = await self._read_from_store(fr)
         # A descriptor that could not be read is served but never stored,
         # and neither is one read before the file changed.
-        if fd.complete and fr.stat_epoch == epoch and _in_tree(fr):
+        if complete and fr.stat_epoch == epoch and _in_tree(fr):
             fr.stat = stat
             self._mark(fr.location)
         return stat

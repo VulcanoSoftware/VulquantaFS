@@ -1,11 +1,12 @@
 import asyncio
 import base64
+import contextlib
 import datetime
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any, Callable, List, Optional, Sequence, Set, TypeVar
+from typing import Any, Callable, Coroutine, List, Optional, Sequence, Set, TypeVar
 
 import requests
 from github import Github, GithubException, InputGitTreeElement
@@ -893,25 +894,88 @@ class GithubDirectory(TGFSDirectory):
         self._require_no_removing_descendant()
         if self.parent:
             # Remove all files and subdirectories from GitHub
-            self._delete_github_directory()
+            with contextlib.suppress(Exception):  # logged there
+                self._delete_github_directory()
         super().delete()
 
     async def delete_empty_async(self) -> None:
-        # Finish the in-memory change even if the SFTP connection closes
-        # while the thread is committing the removal.
-        operation = asyncio.create_task(self._delete_empty_on_writer())
+        await self._to_the_end(self._delete_empty_on_writer())
+
+    async def delete_async(self) -> None:
+        await self._to_the_end(self._delete_on_writer())
+
+    async def move_to_async(
+        self, new_parent: TGFSDirectory, new_name: Optional[str] = None
+    ) -> None:
+        await self._to_the_end(self._move_on_writer(new_parent, new_name))
+
+    @classmethod
+    async def _to_the_end(cls, change: Coroutine[Any, Any, None]) -> None:
+        """Finish the in-memory change even if the client's connection closes
+        while the writer thread is committing it."""
+        operation = asyncio.create_task(change)
         try:
             await asyncio.shield(operation)
         except asyncio.CancelledError:
-            operation.add_done_callback(self._log_cancelled_removal)
+            operation.add_done_callback(cls._log_cancelled_change)
             raise
 
     @staticmethod
-    def _log_cancelled_removal(operation: asyncio.Task[None]) -> None:
+    def _log_cancelled_change(operation: asyncio.Task[None]) -> None:
         if not operation.cancelled() and (error := operation.exception()) is not None:
             logger.warning(
-                "Directory removal failed after the client disconnected: %s", error
+                "Directory change failed after the client disconnected: %s", error
             )
+
+    async def _delete_on_writer(self) -> None:
+        async with self._ghc.lock:
+            self._require_no_removing_descendant()
+            if not self.is_attached():
+                raise FileOrDirectoryDoesNotExist(self.absolute_path)
+            if self.parent is not None:
+                await self._ghc.write(self._commit, self._delete_github_directory)
+            super().delete()
+
+    async def _move_on_writer(
+        self, new_parent: TGFSDirectory, new_name: Optional[str]
+    ) -> None:
+        async with self._ghc.lock:
+            before = self._begin_move(new_parent, new_name)
+            if before is None:
+                return
+            old_prefix, new_prefix = before[2], self._github_path
+            try:
+                await self._ghc.write(
+                    self._commit, self._move_github_directory, old_prefix, new_prefix
+                )
+            except BaseException:
+                self._undo_move(*before[:2])
+                raise
+
+            # What still has to leave the repository moved along.
+            def moved(path: str) -> str:
+                inside = path.startswith(f"{old_prefix}/")
+                return new_prefix + path[len(old_prefix) :] if inside else path
+
+            drops = [moved(path) for path in self._ghc.pending_drops]
+            self._ghc.pending_drops.clear()
+            self._ghc.pending_drops.update(drops)
+            for update in self._ghc.pending_ref_updates:
+                update.committed_path = moved(update.committed_path)
+
+    @staticmethod
+    def _commit(change: Callable[..., None], *args: Any) -> None:
+        """Run a commit again when the branch moved under it or GitHub had a
+        hiccup: every attempt starts from the branch as it is then."""
+        for attempt in range(PUT_ATTEMPTS):
+            try:
+                change(*args)
+                return
+            except Exception as ex:
+                moved = getattr(ex, "status", None) == 422 and "fast forward" in str(ex)
+                if attempt == PUT_ATTEMPTS - 1 or not (moved or _is_transient(ex)):
+                    raise
+                time.sleep(PUT_RETRY_DELAY * (attempt + 1))
 
     async def _delete_empty_on_writer(self) -> None:
         async with self._ghc.lock:
@@ -1001,27 +1065,66 @@ class GithubDirectory(TGFSDirectory):
     def move_to(
         self, new_parent: TGFSDirectory, new_name: Optional[str] = None
     ) -> None:
+        before = self._begin_move(new_parent, new_name)
+        if before is None:
+            return
+        try:
+            self._move_github_directory(before[2], self._github_path)
+        except Exception:
+            self._undo_move(*before[:2])
+            raise
+
+    def _begin_move(
+        self, new_parent: TGFSDirectory, new_name: Optional[str]
+    ) -> Optional[tuple[TGFSDirectory, str, str]]:
+        """Move in memory; the old parent, name and repo path, or ``None``
+        when the repository has nothing to move."""
         self._require_no_removing_descendant()
         if isinstance(new_parent, GithubDirectory):
             new_parent._require_not_removing()
         old_parent, old_name = self.parent, self.name
         old_prefix = self._github_path
         super().move_to(new_parent, new_name)
-        new_prefix = self._github_path
-        if not old_prefix or not new_prefix or old_prefix == new_prefix:
-            return
-        try:
-            self._move_github_directory(old_prefix, new_prefix)
-        except Exception:
-            # The repo *is* the metadata here, so an in-memory tree that the
-            # repo does not back would only survive until the next reload.
-            # Put the directory back where it was instead.
-            if old_parent is not None and self.parent is not None:
-                self.parent.children.remove(self)
-                self.name = old_name
-                self.parent = old_parent
-                old_parent.children.append(self)
-            raise
+        if old_parent is None or old_prefix == self._github_path:
+            return None
+        return old_parent, old_name, old_prefix
+
+    def _undo_move(self, old_parent: TGFSDirectory, old_name: str) -> None:
+        """The repo *is* the metadata here, so an in-memory tree that the
+        repo does not back would only survive until the next reload."""
+        if self.parent is not None:
+            self.parent.children.remove(self)
+            self.name = old_name
+            self.parent = old_parent
+            old_parent.children.append(self)
+
+    def _subtree_blobs(self, prefix: str) -> list[tuple[str, str, str]]:
+        """``(path, mode, sha)`` of every blob under ``prefix``."""
+        repo = self._ghc.repo
+        base_commit = repo.get_git_commit(
+            repo.get_git_ref(f"heads/{self._ghc.commit}").object.sha
+        )
+        root = base_commit.tree.sha
+        tree, above = repo.get_git_tree(root, recursive=True), ""
+        if tree.truncated is True:
+            # Too much for one answer, which says nothing about what is
+            # missing: ask for this folder alone.
+            for name in prefix.split("/"):
+                level = repo.get_git_tree(root)
+                entry = next((e for e in level.tree if e.path == name), None)
+                if entry is None and not level.truncated:
+                    return []
+                if entry is None or entry.type != "tree":
+                    raise TechnicalError(f"Cannot list {prefix} in the repository")
+                root = entry.sha
+            tree, above = repo.get_git_tree(root, recursive=True), f"{prefix}/"
+            if tree.truncated is True:
+                raise TechnicalError(f"{prefix} is too large to change in one go")
+        return [
+            (above + e.path, e.mode, e.sha)
+            for e in tree.tree
+            if e.type == "blob" and f"{above}{e.path}/".startswith(f"{prefix}/")
+        ]
 
     def _move_github_directory(self, old_prefix: str, new_prefix: str) -> None:
         """Re-path this directory's subtree in a commit that names only the
@@ -1037,32 +1140,21 @@ class GithubDirectory(TGFSDirectory):
         large" once the repository outgrew it.
         """
         try:
-            base_commit = self._ghc.repo.get_git_commit(
-                self._ghc.repo.get_git_ref(f"heads/{self._ghc.commit}").object.sha
-            )
-            tree = self._ghc.repo.get_git_tree(base_commit.tree.sha, recursive=True)
-
             overlay: list[InputGitTreeElement] = []
             moved = 0
-            for entry in tree.tree:
-                if entry.type != "blob":
-                    continue
-                path = entry.path
-                if path == old_prefix or path.startswith(old_prefix + "/"):
-                    overlay.append(
-                        InputGitTreeElement(
-                            path=path, mode="100644", type="blob", sha=None
-                        )
+            for path, mode, sha in self._subtree_blobs(old_prefix):
+                overlay.append(
+                    InputGitTreeElement(path=path, mode="100644", type="blob", sha=None)
+                )
+                overlay.append(
+                    InputGitTreeElement(
+                        path=new_prefix + path[len(old_prefix) :],
+                        mode=mode,
+                        type="blob",
+                        sha=sha,
                     )
-                    overlay.append(
-                        InputGitTreeElement(
-                            path=new_prefix + path[len(old_prefix) :],
-                            mode=entry.mode,
-                            type="blob",
-                            sha=entry.sha,
-                        )
-                    )
-                    moved += 1
+                )
+                moved += 1
 
             if moved == 0:
                 return
@@ -1329,17 +1421,7 @@ class GithubDirectory(TGFSDirectory):
         if not prefix:
             return  # guard: never wipe the whole repo via the root
         try:
-            base_commit = self._ghc.repo.get_git_commit(
-                self._ghc.repo.get_git_ref(f"heads/{self._ghc.commit}").object.sha
-            )
-            tree = self._ghc.repo.get_git_tree(base_commit.tree.sha, recursive=True)
-
-            removed = [
-                entry.path
-                for entry in tree.tree
-                if entry.type == "blob"
-                and (entry.path == prefix or entry.path.startswith(prefix + "/"))
-            ]
+            removed = [path for path, _, _ in self._subtree_blobs(prefix)]
             if not removed:
                 return
 
@@ -1362,3 +1444,4 @@ class GithubDirectory(TGFSDirectory):
                 f"Failed to delete directory {prefix} "
                 f"from {self._ghc.repo_name}: {ex}"
             )
+            raise
