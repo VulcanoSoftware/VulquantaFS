@@ -28,6 +28,7 @@ from vulquantafs.errors import (
     FileOrDirectoryDoesNotExist,
     PendingCommitError,
     TechnicalError,
+    is_store_outage,
 )
 from vulquantafs.reqres import (
     FileContent,
@@ -41,6 +42,9 @@ from .metadata import MetaDataApi
 from .stat import FileStatApi
 
 logger = logging.getLogger(__name__)
+
+# How often in a row a broken-off download looks for another copy.
+RESUME_ATTEMPTS = 2
 
 # {mirror store key -> message ids to delete there}
 MirrorMessageIds = Dict[str, List[int]]
@@ -668,20 +672,62 @@ class FileApi:
 
             return empty_file()
         self.ensure_readable(fr, fd)
-        fv = fd.get_latest_version()
 
         async def chunks():
-            inner = await self._file_desc_api.download_file_at_version(
-                fv, begin, end, as_name or fr.name
-            )
-            try:
-                async for chunk in inner:
-                    yield chunk
-            finally:
-                # Closing this stream (SFTP awaits it) closes the source too.
-                await aclose_content(inner)
+            fv = fd.get_latest_version()
+            served = failures = 0
+            while True:
+                inner = await self._file_desc_api.download_file_at_version(
+                    fv, begin + served, end, as_name or fr.name
+                )
+                try:
+                    async for chunk in inner:
+                        served += len(chunk)
+                        failures = 0
+                        yield chunk
+                    return
+                except Exception as ex:
+                    failures += 1
+                    if (
+                        not served
+                        or failures > RESUME_ATTEMPTS
+                        or not is_store_outage(ex)
+                    ):
+                        raise
+                    # The copies to read from were chosen when the file was
+                    # opened. One that did not answer at that moment was left
+                    # out, and may be fine by now: look again and go on from
+                    # here, or a long download ends with its only store.
+                    logger.warning(
+                        f"Download of {fr.name} broke off after {served} bytes "
+                        f"({str(ex) or type(ex).__name__}); looking for another "
+                        "copy"
+                    )
+                    current = await self._same_version(fr, fv.id)
+                    if current is None:
+                        raise
+                    fv = current
+                finally:
+                    # Closing this stream (SFTP awaits it) closes the source too.
+                    await aclose_content(inner)
 
         return chunks()
+
+    async def _same_version(
+        self, fr: TGFSFileRef, version_id: str
+    ) -> Optional[TGFSFileVersion]:
+        """``version_id`` as its stores hold it now; ``None`` when it cannot
+        be read, or when the file has a newer version."""
+        try:
+            fd = await self.desc(fr)
+            self.ensure_readable(fr, fd)
+        except Exception as ex:
+            logger.warning(f"Could not look {fr.name} up again: {ex}")
+            return None
+        if isinstance(fd, FileMessageEmpty):
+            return None
+        fv = fd.get_latest_version()
+        return fv if fv.id == version_id else None
 
     async def retrieve_version(
         self,

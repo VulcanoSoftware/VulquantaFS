@@ -1,7 +1,7 @@
 import asyncio
 import datetime
 import os.path
-from typing import Optional
+from typing import AsyncIterator, Optional
 
 from asgidav.resource import Resource as _Resource
 from asgidav.resource import ResourceProperties
@@ -11,6 +11,35 @@ from vulquantafs.core import Client, Ops
 from vulquantafs.core.model import TGFSFileDesc, TGFSFileRef
 from vulquantafs.errors import TechnicalError
 from vulquantafs.reqres import FileContent
+from vulquantafs.utils.trickle import trickled
+
+
+async def store_upload(
+    ops: Ops, path: str, content: AsyncIterator[bytes], size: Optional[int]
+) -> None:
+    """Store a PUT body the way an SFTP upload is stored.
+
+    The stores get it as a stream of unknown length even when ``size`` is
+    known. For a known length they buffer up to a hundred megabytes, which
+    is fine for a background copy; a client would wait in silence for all
+    of it to be sent on after its last byte, and give up.
+    """
+
+    async def checked() -> AsyncIterator[bytes]:
+        received = 0
+        async for chunk in trickled(content):
+            received += len(chunk)
+            yield chunk
+        if size is not None and received != size:
+            raise TechnicalError(
+                f"The upload of {path} ended after {received} of {size} bytes"
+            )
+
+    body = checked()
+    try:
+        await ops.upload_from_stream(body, -1, path, journal_file_ref=True)
+    finally:
+        await body.aclose()  # type: ignore[attr-defined]
 
 
 class Resource(_Resource):
@@ -78,9 +107,9 @@ class Resource(_Resource):
             os.path.basename(self.__relative_path),
         )
 
-    async def overwrite(self, content: FileContent, size: int) -> None:
+    async def overwrite(self, content: FileContent, size: Optional[int]) -> None:
         self.__fs_cache.reset(self.__relative_path)
-        await self.__ops.upload_from_stream(content, size, self.__relative_path)
+        await store_upload(self.__ops, self.__relative_path, content, size)
 
     async def set_last_modified(self, timestamp: int) -> None:
         # Naive local time, as every other version timestamp in the model.

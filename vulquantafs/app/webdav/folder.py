@@ -1,13 +1,12 @@
-from typing import Mapping, Optional, Tuple
+from typing import AsyncIterator, Mapping, Optional, Tuple
 
 from asgidav.folder import Folder as _Folder
-from asgidav.member import Member
 from vulquantafs.app.fs_cache import FSCache, gfc
 from vulquantafs.app.utils import strip_webdav_prefix
 from vulquantafs.core import Client, Ops
 from vulquantafs.utils.time import FIRST_DAY_OF_EPOCH, ts
 
-from .resource import Resource
+from .resource import Resource, store_upload
 
 
 class Folder(_Folder):
@@ -51,27 +50,20 @@ class Folder(_Folder):
     def _sub_path(self, name: str):
         return f"{self.__relative_path}{name}"
 
-    async def create_empty_resource(self, path: str):
+    async def create_resource(
+        self, path: str, content: Optional[AsyncIterator[bytes]], size: Optional[int]
+    ) -> None:
         self.fs_cache.reset(self.__relative_path)
-        names = path.split("/", 1)
-
-        if len(names) > 1:
-            sub_folder = await self.member(names[0])
-            if not isinstance(sub_folder, Folder):
-                raise ValueError(f"{self._sub_path(names[0])} is not a folder")
-            return await sub_folder.create_empty_resource(names[1])
-
-        if names[0] == "":
-            raise ValueError("the requested path is a folder")
-
-        if names[0] not in self.__sub_files:
-            await self.__ops.touch(self._sub_path(names[0]))
-
-        return Resource(self._sub_path(names[0]), self.__client)
+        target = self._sub_path(path)
+        self.fs_cache.reset_parent(target)
+        if content is None:
+            await self.__ops.touch(target, journal_file_ref=True)
+        else:
+            await store_upload(self.__ops, target, content, size)
 
     async def create_folder(self, name: str):
         self.fs_cache.reset(self.__relative_path)
-        return await self.__ops.mkdir(self._sub_path(name), False)
+        return await self.__ops.ensure_dir(self._sub_path(name))
 
     async def creation_date(self) -> int:
         return self.__folder.created_at_timestamp
@@ -139,11 +131,13 @@ class RootFolder(_Folder):
             return None
         return await folder.member(sub_path)
 
-    async def create_empty_resource(self, path: str) -> Member:
+    async def create_resource(
+        self, path: str, content: Optional[AsyncIterator[bytes]], size: Optional[int]
+    ) -> None:
         folder, sub_path = self._route(path)
         if folder is None:
             raise NotImplementedError(_NO_NEW_MEMBERS)
-        return await folder.create_empty_resource(sub_path)
+        await folder.create_resource(sub_path, content, size)
 
     async def create_folder(self, name: str) -> Folder:
         raise NotImplementedError(_NO_NEW_MEMBERS)

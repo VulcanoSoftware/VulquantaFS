@@ -65,12 +65,11 @@ class TestFolder:
         assert not_found is None
 
     @pytest.mark.asyncio
-    async def test_create_empty_resource(self):
+    async def test_create_resource(self):
         folder = MockFolder("/test")
-        resource = await folder.create_empty_resource("new_file.txt")
+        await folder.create_resource("new_file.txt", None, 0)
 
-        assert resource is not None
-        assert resource.path == "new_file.txt"
+        assert folder._members["new_file.txt"].path == "new_file.txt"
         assert "new_file.txt" in folder._members
 
     @pytest.mark.asyncio

@@ -1,5 +1,5 @@
 from abc import abstractmethod
-from typing import Tuple
+from typing import AsyncIterator, Optional, Tuple
 
 from asgidav.member import Member, Properties, ResourceType
 
@@ -26,7 +26,15 @@ class Folder(Member):
         raise NotImplementedError
 
     @abstractmethod
-    async def create_empty_resource(self, path: str) -> Member:
+    async def create_resource(
+        self, path: str, content: Optional[AsyncIterator[bytes]], size: Optional[int]
+    ) -> None:
+        """Create ``path`` with ``content``, empty when that is ``None``.
+
+        ``size`` is ``None`` when the client did not announce it. The file
+        may only appear once it is complete: an empty one that is there from
+        the start is what a client finds, and asks its user about, when it
+        tries an interrupted upload again."""
         raise NotImplementedError
 
     async def create_folder(self, name: str) -> "Folder":

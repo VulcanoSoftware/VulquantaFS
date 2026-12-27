@@ -2,7 +2,7 @@ import asyncio
 import os
 from dataclasses import dataclass, field
 from io import IOBase
-from typing import AsyncIterator, Dict, List, Optional, Tuple
+from typing import AsyncIterator, Callable, Dict, List, Optional, Tuple
 
 from vulquantafs.tasks.integrations import TaskTracker
 
@@ -214,6 +214,9 @@ class UploadableFileMessage(FileMessage):
     # Number of the first message this upload becomes; above 1 when it
     # continues a copy that was interrupted.
     first_part: int = field(default=1, kw_only=True)
+    # Whether another store is still taking the same bytes. ``None`` when
+    # the upload never had one beside it.
+    has_other_copy: Optional[Callable[[], bool]] = field(default=None, kw_only=True)
 
     def _get_size(self) -> int:
         return 0

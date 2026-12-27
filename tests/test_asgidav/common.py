@@ -36,7 +36,7 @@ class MockResource(Resource):
 
         return dummy_iterator()
 
-    async def overwrite(self, content: AsyncIterator[bytes], size: int) -> None:
+    async def overwrite(self, content: AsyncIterator[bytes], size) -> None:
         pass
 
     async def remove(self) -> None:
@@ -72,10 +72,11 @@ class MockFolder(Folder):
     async def member(self, path: str) -> Member | None:
         return self._members.get(path)
 
-    async def create_empty_resource(self, path: str) -> Member:
+    async def create_resource(self, path, content, size) -> None:
         resource = MockResource(path)
+        if content is not None:
+            await resource.overwrite(content, size)
         self._members[path] = resource
-        return resource
 
     async def create_folder(self, name: str) -> "Folder":
         folder = MockFolder(f"{self.path}/{name}".rstrip("/"))

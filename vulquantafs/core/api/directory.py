@@ -2,7 +2,10 @@ from typing import List, Optional
 
 from vulquantafs.backends.base import IStore
 from vulquantafs.core.model import TGFSDirectory, TGFSFileRef
-from vulquantafs.errors import FileOrDirectoryDoesNotExist
+from vulquantafs.errors import (
+    FileOrDirectoryAlreadyExists,
+    FileOrDirectoryDoesNotExist,
+)
 
 from .file import FileApi
 from .metadata import MetaDataApi
@@ -28,8 +31,31 @@ class DirectoryApi:
         # variant that keeps its retry pauses off the event loop.
         acreate = getattr(under, "acreate_dir", None)
         new_dir = await acreate(name) if acreate else under.create_dir(name)
-        await self.__metadata_api.push()
+        if under.file_refs_persist_on_create:
+            # The placeholder is committed already. The rest of the push is
+            # the mirrors and whatever others have pending, which can take
+            # longer than a client waits for its folder.
+            self.__metadata_api.request_push()
+        else:
+            await self.__metadata_api.push()
         return new_dir
+
+    async def ensure(self, name: str, under: TGFSDirectory) -> TGFSDirectory:
+        """The directory ``name``, created unless it exists.
+
+        Parallel transfers into a new folder all start by creating it. The
+        one that comes second waits for the first instead of failing."""
+        while True:
+            try:
+                return await self.create(name, under)
+            except FileOrDirectoryAlreadyExists:
+                settled = getattr(under, "pending_dir_settled", None)
+                waited = await settled(name) if settled is not None else False
+                if found := under.find_dirs([name]):
+                    return found[0]
+                if not waited:
+                    raise
+                # The other creation failed: try it ourselves.
 
     @staticmethod
     def ls(directory: TGFSDirectory) -> List[TGFSDirectory | TGFSFileRef]:

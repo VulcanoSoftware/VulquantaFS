@@ -1166,3 +1166,29 @@ class TestStreamedFailureLeavesNoCycle:
                 await uploader.upload()
             await asyncio.sleep(0.1)
         assert cycles == []
+
+
+class TestSoleCopyPatience:
+    """A connection that hung for 15 s ended an upload of 1.4 GB, long after
+    the mirror had dropped out of it."""
+
+    @pytest.mark.parametrize(
+        "other, uploaded, patient",
+        [
+            (None, 1 << 30, False),
+            (True, 1 << 30, False),
+            (False, 1 << 30, True),
+            (False, 1 << 20, False),
+        ],
+    )
+    def test_only_a_large_upload_without_another_copy_waits(
+        self, mocker, other, uploaded, patient
+    ):
+        from vulquantafs.backends.telegram import uploader as module
+
+        message = FileMessageFromBuffer.new(b"x", "f")
+        if other is not None:
+            message.has_other_copy = lambda: other
+        uploader = FileUploader(mocker.Mock(spec=ITDLibClient), message)
+        uploader._uploaded_size = uploaded
+        assert (uploader._silence_bound() == module.SOLE_COPY_PATIENCE_S) is patient

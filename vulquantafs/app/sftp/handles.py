@@ -9,6 +9,7 @@ from typing import AsyncIterator, Awaitable, Callable, List, Optional
 
 from vulquantafs.core import Ops
 from vulquantafs.errors import TechnicalError
+from vulquantafs.utils import trickle
 
 logger = logging.getLogger(__name__)
 
@@ -457,7 +458,7 @@ class WriteHandle(Handle):
         self,
     ) -> "tuple[asyncio.Queue[Optional[bytes]], asyncio.Task]":
         if self._task is None or self._queue is None:
-            self._queue = asyncio.Queue(maxsize=1)
+            self._queue = asyncio.Queue()
             self._cond = asyncio.Condition()
             self._task = asyncio.create_task(
                 self._run_upload(), name=f"sftp-upload-{self._path}"
@@ -466,6 +467,7 @@ class WriteHandle(Handle):
 
     async def _enqueue(self, data: Optional[bytes]) -> None:
         queue, task = self._ensure_task()
+        overdue = False
         while True:
             self._raise_if_failed()
             if task.done():
@@ -473,7 +475,13 @@ class WriteHandle(Handle):
                 raise TechnicalError(
                     f"The upload of {self._path} ended before the file was complete"
                 )
-            if queue.qsize() == 0:
+            # One slot, so the client feels the pace of the stores -- but not
+            # as a standstill: see ``vulquantafs.utils.trickle``.
+            if queue.qsize() == 0 or (
+                overdue
+                and data is not None
+                and self._queued_bytes + len(data) <= trickle.TRICKLE_BACKLOG_BYTES
+            ):
                 queue.put_nowait(data)
                 if data is not None:
                     self._queued_bytes += len(data)
@@ -481,8 +489,11 @@ class WriteHandle(Handle):
             cond = self._cond
             if cond is None:
                 raise TechnicalError(f"The upload of {self._path} is not running")
-            async with cond:
-                await cond.wait()
+            try:
+                async with cond, asyncio.timeout(trickle.TRICKLE_INTERVAL_S):
+                    await cond.wait()
+            except TimeoutError:
+                overdue = True
 
     async def _run_upload(self) -> None:
         queue, cond = self._queue, self._cond

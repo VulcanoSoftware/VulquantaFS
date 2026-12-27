@@ -61,6 +61,10 @@ With `sync: tee` and `strict: false`, a slow primary does not hold up the end of
 
 While the upload is running, a store that has taken no bytes for 15 seconds although another store is waiting for more is left out of that upload; its copy follows through the replication queue. This is logged when it happens. If all stores are equally busy (a saturated uplink), none is left out. With `strict: true` every store is waited for.
 
+A client that is waiting for busy stores is not left in silence: every five seconds the server accepts a little more of the upload (at most 8 MB in all), so a slow store does not look like a dead connection. Over WebDAV and SFTP alike, a new file appears once it is stored completely. An upload that breaks off, or whose client stops waiting, leaves nothing behind.
+
+A download that breaks off because its store became unreachable continues from another copy of the same version, if there is one.
+
 A primary that fell behind this way is skipped for 20 seconds, one that failed for 60 seconds. Uploads that complete on a mirror in the meantime do not extend that time.
 
 ---

@@ -4,6 +4,7 @@ import os
 import random
 from itertools import cycle
 from typing import (
+    Any,
     AsyncIterator,
     Awaitable,
     Callable,
@@ -114,6 +115,17 @@ class _RPCOnlyTelegramClient(TelegramClient):
         # here reads them, so they are dropped on arrival.
         self._updates_queue = _DiscardingQueue()
         self._sender._updates_queue = self._updates_queue
+        # Telethon takes an unanswered keep-alive ping for a dead connection,
+        # but keeps waiting for that same ping after it reconnected: once one
+        # answer was lost it reconnects every minute until the restart, and
+        # cancels whatever is being transferred each time.
+        start_reconnect = self._sender._start_reconnect
+
+        def reconnect_with_a_new_ping(error: Any) -> None:
+            self._sender._ping = None
+            start_reconnect(error)
+
+        setattr(self._sender, "_start_reconnect", reconnect_with_a_new_ping)
 
     async def _update_loop(self) -> None:
         # Telethon 1.40 starts a difference/catch-up loop even when the

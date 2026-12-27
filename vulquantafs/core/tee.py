@@ -309,6 +309,7 @@ class TeeUpload:
         primary_branch = TeeBranch(primary_key, capacity)
         size = self.message.get_size()
         source_finished = False
+        mirror_branches = list(self.message.branches)
         if upload_primary is not None:
             self.message.branches.insert(0, primary_branch)
 
@@ -321,6 +322,9 @@ class TeeUpload:
             msg.tags = self.message.tags
             msg.task_tracker = self.message.task_tracker
             msg.version_id = self.message.version_id
+            msg.has_other_copy = lambda: any(
+                not branch.detached for branch in mirror_branches
+            )
             try:
                 return await upload_primary(msg)
             finally:

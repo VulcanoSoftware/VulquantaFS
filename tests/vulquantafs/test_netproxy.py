@@ -200,6 +200,25 @@ class TestAdapters:
         )
         assert client._proxy is None
 
+    async def test_a_lost_ping_does_not_reconnect_telegram_forever(self):
+        """Telethon went on waiting for the ping of the old connection, and
+        so reconnected once a minute for the rest of the run."""
+        from telethon.sessions import StringSession
+
+        from vulquantafs.backends.telegram.impl.telethon import _RPCOnlyTelegramClient
+
+        client = _RPCOnlyTelegramClient(
+            StringSession(), 1, "a" * 32, receive_updates=False
+        )
+        sender = client._sender
+        setattr(sender, "send", lambda request: None)
+        sender._keepalive_ping(1)
+        assert sender._ping == 1
+        sender._keepalive_ping(2)  # no pong: reconnects
+        assert sender._ping is None
+        sender._keepalive_ping(3)  # the new connection gets a ping of its own
+        assert sender._ping == 3
+
     def test_github_requests_use_the_proxy_and_ignore_the_environment(self):
         from github import Github
 

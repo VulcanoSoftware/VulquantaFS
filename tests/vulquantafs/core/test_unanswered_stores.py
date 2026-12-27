@@ -464,3 +464,82 @@ async def test_names_are_encoded_off_the_event_loop(monkeypatch):
 
     assert threads and threading.get_ident() not in threads
     assert written == [{"docs/a.txt.7.mZGM6OQ=8", "empty/.gitkeep"}]
+
+
+class TestDownloadGoesOn:
+    """A 10 GB download was opened while Telegram did not answer for a moment,
+    so it read from Discord alone, and ended with it two gigabytes later."""
+
+    DATA = bytes(range(200))
+
+    def _api(self, first_error, versions=("v1", "v1")):
+        looked_up: list = []
+        begins: list = []
+        data = self.DATA
+
+        class Descriptors:
+            async def get_file_desc(self, fr, include_all_versions=False):
+                name = versions[min(len(looked_up), len(versions) - 1)]
+                looked_up.append(name)
+                version = type("V", (), {"id": name, "message_ids": [1]})()
+                return type("D", (), {"get_latest_version": lambda self: version})()
+
+            async def download_file_at_version(self, fv, begin, end, name):
+                begins.append(begin)
+                fails = len(begins) == 1
+
+                async def stream():
+                    for i in range(begin, len(data), 50):
+                        if fails and i >= 100:
+                            raise first_error
+                        yield data[i : i + 50]
+
+                return stream()
+
+        api = FileApi.__new__(FileApi)
+        api._file_desc_api = Descriptors()  # type: ignore[assignment]
+        return api, begins
+
+    async def _read(self, api):
+        fr = TGFSDirectory.root_dir().create_file_ref("a.bin", 1)
+        got = b""
+        async for chunk in await api.retrieve(fr, 0, -1, "a.bin"):
+            got += chunk
+        return got
+
+    async def test_it_continues_from_another_copy(self):
+        api, begins = self._api(ConnectionResetError("discord is away"))
+        assert await self._read(api) == self.DATA
+        assert begins == [0, 100]
+
+    async def test_it_never_mixes_two_versions(self):
+        api, begins = self._api(ConnectionResetError("away"), versions=("v1", "v2"))
+        with pytest.raises(ConnectionResetError):
+            await self._read(api)
+        assert begins == [0]
+
+    async def test_an_error_that_is_no_outage_is_not_retried(self):
+        api, begins = self._api(ValueError("corrupt"))
+        with pytest.raises(ValueError):
+            await self._read(api)
+        assert begins == [0]
+
+
+class TestMkdirAnswersBeforeTheMirrors:
+    async def test_a_committed_folder_does_not_wait_for_the_push(self):
+        from vulquantafs.core.api.directory import DirectoryApi
+
+        requested = []
+
+        class Metadata:
+            async def push(self):
+                raise AssertionError("waited for the push")
+
+            def request_push(self):
+                requested.append(True)
+
+        root = TGFSDirectory.root_dir()
+        root.file_refs_persist_on_create = True  # type: ignore[misc]
+        api = DirectoryApi(Metadata(), None, None)  # type: ignore[arg-type]
+        created = await api.create("new", root)
+        assert created.name == "new" and requested == [True]

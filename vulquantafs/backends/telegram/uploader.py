@@ -37,6 +37,10 @@ RETRY_MAX_DELAY = 30.0
 # retrying, without spending attempts, until this much time has passed.
 RECONNECT_PATIENCE_S = 300.0
 RECONNECT_MAX_DELAY = 5.0
+# Patience with a silent Telegram once it holds the only copy of an upload of
+# which at least this much has arrived.
+SOLE_COPY_PATIENCE_S = 90.0
+SOLE_COPY_MIN_BYTES = 32 * 1024 * 1024
 
 
 @dataclass
@@ -125,8 +129,26 @@ class FileUploader:
         """
         return self._silence_remaining() > 0
 
-    def _silence_remaining(self) -> float:
+    def _silence_bound(self) -> float:
+        """How long Telegram may stay silent before the upload is given up.
+
+        The configured bound is short because another store can take over.
+        When the other copies have dropped out of a large upload there is
+        nothing to take over: giving up throws away everything sent so far,
+        so a connection that hangs for a moment gets the time to recover."""
         bound = get_config().vulquantafs.transfer.upload_part_timeout_s
+        has_other_copy = self._file_msg.has_other_copy
+        if (
+            bound > 0
+            and has_other_copy is not None
+            and self._uploaded_size >= SOLE_COPY_MIN_BYTES
+            and not has_other_copy()
+        ):
+            return max(bound, SOLE_COPY_PATIENCE_S)
+        return bound
+
+    def _silence_remaining(self) -> float:
+        bound = self._silence_bound()
         if bound <= 0 or self._last_part_answered is None:
             return 0.0
         return self._last_part_answered + bound - time.monotonic()
@@ -140,7 +162,6 @@ class FileUploader:
         Don't let that restart the clock: the first gap with no answers
         for a whole bound ends the upload, even during a retry.
         """
-        bound = get_config().vulquantafs.transfer.upload_part_timeout_s
         rpc = asyncio.ensure_future(call)
         try:
             while (remaining := self._silence_remaining()) > 0:
@@ -149,7 +170,8 @@ class FileUploader:
                     return rpc.result()
                 # Another worker may have extended the deadline.
             raise RpcTimeoutError(
-                f"Telegram did not answer {what} within {bound}s of its last response"
+                f"Telegram did not answer {what} within "
+                f"{self._silence_bound()}s of its last response"
             )
         finally:
             rpc.cancel()

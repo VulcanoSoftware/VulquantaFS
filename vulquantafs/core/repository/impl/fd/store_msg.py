@@ -813,7 +813,7 @@ class StoreFDRepository(IFDRepository):
                 if self._mirror_group is not None:
                     self._mirror_group.note_primary_read()
                 return message.text
-        if fr.store is not None and fr.store != self.key:
+        if fr.store is not None and fr.store != self.key and acting is None:
             # Nothing was even asked: the ref names a store this file system
             # does not have (a renamed or removed store). Say so instead of
             # leaving a bare "not found" and an empty file behind it.

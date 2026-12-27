@@ -1,5 +1,5 @@
 from abc import abstractmethod
-from typing import AsyncIterator
+from typing import AsyncIterator, Optional
 
 from asgidav.member import Member, Properties
 
@@ -28,5 +28,7 @@ class Resource(Member):
         )
 
     @abstractmethod
-    async def overwrite(self, content: AsyncIterator[bytes], size: int) -> None:
+    async def overwrite(
+        self, content: AsyncIterator[bytes], size: Optional[int]
+    ) -> None:
         raise NotImplementedError

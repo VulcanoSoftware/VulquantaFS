@@ -859,13 +859,14 @@ class GithubDirectory(TGFSDirectory):
         # Refuse a bad name before anything is written: the placeholder would
         # otherwise stay in the repository and break the next load.
         validate_name(name)
-        pending = self.__dict__.setdefault("_pending_dirs", set())
+        pending = self.__dict__.setdefault("_pending_dirs", {})
         if name in pending or self.find_dirs([name]):
             raise FileOrDirectoryAlreadyExists(name)
         key = self._ghc.name_key
         child_segment = stored_path_name(key, name) if key is not None else name
         dir_path = self.join_path(self._github_path, child_segment, ".gitkeep")
-        pending.add(name)
+        settled = asyncio.get_running_loop().create_future()
+        pending[name] = settled
         try:
             try:
                 await self._ghc.write(self._put_gitkeep, dir_path, child_segment, name)
@@ -873,9 +874,20 @@ class GithubDirectory(TGFSDirectory):
                 logger.error(f"Failed to create directory {name} in GitHub: {ex}")
                 raise
             child = TGFSDirectory.create_dir(self, name)
+            return self._finish_create_dir(child)
         finally:
-            pending.discard(name)
-        return self._finish_create_dir(child)
+            del pending[name]
+            if not settled.done():
+                settled.set_result(None)
+
+    async def pending_dir_settled(self, name: str) -> bool:
+        """Wait for a creation of ``name`` that is under way; whether there
+        was one. How it ended shows in the tree."""
+        settled = self.__dict__.get("_pending_dirs", {}).get(name)
+        if settled is None:
+            return False
+        await asyncio.shield(settled)
+        return True
 
     def delete(self) -> None:
         self._require_no_removing_descendant()

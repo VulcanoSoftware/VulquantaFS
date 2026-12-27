@@ -740,6 +740,24 @@ class TestMkdirOnlyJoinsTheTreeOnceStored:
             await first
         assert ghc.repo.create_file.call_count == 1
 
+    @pytest.mark.parametrize("fails", [False, True])
+    async def test_a_second_request_can_wait_for_the_first(self, ghc, fails):
+        directory = GithubDirectory(ghc, "d", None)
+        started, release = _hold_writes(ghc)
+        first = asyncio.create_task(directory.acreate_dir("a"))
+        await _write_in_flight(started)
+        waiting = asyncio.create_task(directory.pending_dir_settled("a"))
+        await asyncio.sleep(0.01)
+        assert not waiting.done()
+        if fails:
+            ghc.repo.create_file.side_effect = ValueError("refused")
+            first.cancel()
+        release.set()
+        await asyncio.gather(first, return_exceptions=True)
+        assert await asyncio.wait_for(waiting, 2)
+        assert bool(directory.find_dirs(["a"])) is not fails
+        assert not await directory.pending_dir_settled("a")
+
     async def test_an_invalid_name_writes_nothing(self, ghc):
         from vulquantafs.errors import InvalidName
 

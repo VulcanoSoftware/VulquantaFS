@@ -128,13 +128,25 @@ class Ops:
                     d = await self._client.dir_api.create(part, d)
         return await self._client.dir_api.create(basename, d)
 
+    async def ensure_dir(self, path: str) -> TGFSDirectory:
+        """:meth:`mkdir` that accepts a directory which is there already or
+        is just being created by somebody else."""
+        self._validate_path(path)
+        dirname, basename = os.path.dirname(path), os.path.basename(path)
+        return await self._client.dir_api.ensure(basename, self.cd(dirname))
+
     async def set_last_modified(
         self, path: str, when: datetime.datetime
     ) -> TGFSFileDesc:
         self._validate_path(path)
         return await self._client.file_api.set_last_modified(self.stat_file(path), when)
 
-    async def touch(self, path: str, defer_file_ref: bool = False) -> None:
+    async def touch(
+        self,
+        path: str,
+        defer_file_ref: bool = False,
+        journal_file_ref: bool = False,
+    ) -> None:
         self._validate_path(path)
         dirname, basename = os.path.dirname(path), os.path.basename(path)
 
@@ -147,6 +159,7 @@ class Ops:
                 d,
                 FileMessageEmpty.new(name=basename),
                 defer_file_ref=defer_file_ref,
+                journal_file_ref=journal_file_ref,
             )
 
     async def mv_dir(self, path_from: str, path_to: str) -> TGFSDirectory:

@@ -2,8 +2,9 @@ import asyncio
 import logging
 from collections.abc import Awaitable
 from http import HTTPStatus
-from typing import Callable, Optional
+from typing import AsyncIterator, Callable, Optional
 from urllib.parse import unquote, urlparse
+from weakref import WeakValueDictionary
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import StreamingResponse
@@ -105,12 +106,12 @@ def create_app(
     async def client_disconnected(request: Request, exc: ClientDisconnect):
         # The client hung up while its body was still being read. Nobody is
         # left to answer, so this is not a server error worth a traceback.
-        # An aborted upload is worth a line, though: the file stays behind
-        # incomplete and the client log is often the only other trace.
+        # An aborted upload is worth a line, though: the client log is often
+        # the only other trace.
         if request.method == "PUT":
             logger.warning(
                 f"Client disconnected during PUT {request.url.path}; "
-                f"the upload was aborted before the whole body arrived"
+                f"the upload was aborted and nothing of it is kept"
             )
         else:
             logger.debug(
@@ -262,43 +263,115 @@ def create_app(
 
         return NOT_FOUND
 
-    async def _discard_empty(member: Resource, path: str) -> None:
+    # One upload per path at a time: a second one finds the file the first
+    # one created instead of creating it as well.
+    path_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+    async def store_body(
+        request: Request,
+        size: Optional[int],
+        store: Callable[[Optional[AsyncIterator[bytes]]], Awaitable[None]],
+    ) -> None:
+        """Run ``store`` with the request's body, ``None`` for an empty one,
+        and stop it when the client goes away.
+
+        That includes a client that sent everything and gave up waiting for
+        the answer: it is going to send the file again, and must not find
+        the one of this request in its way.
+        """
+        source = request.stream()
+        first = b""
+        if size != 0:
+            async for first in source:
+                if first:
+                    break
+        if size and not first:
+            raise ClientDisconnect()
+
+        received = asyncio.Event()
+        gone = asyncio.Event()
+
+        async def body() -> AsyncIterator[bytes]:
+            yield first
+            try:
+                async for chunk in source:
+                    if chunk:
+                        yield chunk
+            except ClientDisconnect:
+                # An error here would count as one of the stores. The upload
+                # is cancelled below instead.
+                gone.set()
+                await asyncio.Event().wait()
+            received.set()
+
+        async def client_gone() -> None:
+            waits = [asyncio.create_task(e.wait()) for e in (received, gone)]
+            try:
+                await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for wait in waits:
+                    wait.cancel()
+            while not gone.is_set():
+                if (await request.receive())["type"] == "http.disconnect":
+                    gone.set()
+
+        content = body() if first else None
+        if content is None:
+            async for _ in source:
+                pass
+            received.set()
+        upload = asyncio.ensure_future(store(content))
+        watcher = asyncio.create_task(client_gone())
         try:
-            await member.remove()
-        except Exception as ex:
-            logger.warning(f"Could not remove the unfinished upload {path}: {ex}")
+            await asyncio.wait({upload, watcher}, return_when=asyncio.FIRST_COMPLETED)
+            if not upload.done():
+                raise ClientDisconnect()
+            upload.result()
+        finally:
+            for task in (upload, watcher):
+                task.cancel()
+            await asyncio.gather(upload, watcher, return_exceptions=True)
 
     @app.put("/{path:path}")
     async def put(request: Request, path: str):
-        content_length = request.headers.get("Content-Length", "0")
-        size = int(content_length)
-        created = False
-        if not (member := await get_member(path)):
+        size: Optional[int] = None
+        if (announced := request.headers.get("Content-Length")) is not None:
+            if not announced.isdecimal():
+                return BAD_REQUEST("Invalid Content-Length.")
+            size = int(announced)
+        elif "Transfer-Encoding" not in request.headers:
+            size = 0
+        path = path.strip("/")
+        lock = path_locks.setdefault(path, asyncio.Lock())
+        async with lock:
+            member = await get_member(path)
+            if isinstance(member, Resource):
+                existing = member
+
+                async def overwrite(content: Optional[AsyncIterator[bytes]]) -> None:
+                    if content is not None:
+                        await existing.overwrite(content, size)
+
+                await store_body(request, size, overwrite)
+                return CREATED
+            if member is not None:
+                return CONFLICT("Cannot PUT to a directory")
             parent_path, _ = split_path(path)
             if not isinstance(await get_member(parent_path), Folder):
                 # RFC 4918 9.7.1: a PUT does not create the collections on
                 # the way to the resource.
                 return CONFLICT(f"Parent folder {parent_path} does not exist.")
+            top = await root()
+
+            async def create(content: Optional[AsyncIterator[bytes]]) -> None:
+                await top.create_resource(path, content, size)
+
             try:
-                member = await (await root()).create_empty_resource(path)
+                await store_body(request, size, create)
             except NotImplementedError as e:
                 logger.info("Cannot create %s: %s", path, e)
                 return FORBIDDEN(f"Cannot create {path}.")
-            created = True
-        if isinstance(member, Resource):
-            if size > 0:
-                try:
-                    await member.overwrite(request.stream(), size=size)
-                except BaseException:
-                    # The client gave up (timeout, reset) or the write
-                    # failed: do not leave the empty file this request
-                    # created behind. Clients list it as an existing 0 B
-                    # file and ask to overwrite it on every retry.
-                    if created:
-                        await asyncio.shield(_discard_empty(member, path))
-                    raise
             return CREATED
-        return CONFLICT("Cannot PUT to a directory")
 
     @app.delete("/{path:path}")
     async def delete(request: Request, path: str):
