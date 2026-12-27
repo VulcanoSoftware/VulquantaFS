@@ -1,7 +1,6 @@
 import asyncio
 import datetime
 import os.path
-from contextlib import aclosing
 from typing import AsyncIterator, Optional
 
 from asgidav.resource import Resource as _Resource
@@ -26,22 +25,19 @@ async def store_upload(
     of it to be sent on after its last byte, and give up.
     """
 
-    async def checked() -> AsyncIterator[bytes]:
-        received = 0
-        async with aclosing(trickled(content)) as chunks:
+    async with trickled(content) as chunks:
+
+        async def checked() -> AsyncIterator[bytes]:
+            received = 0
             async for chunk in chunks:
                 received += len(chunk)
                 yield chunk
-        if size is not None and received != size:
-            raise TechnicalError(
-                f"The upload of {path} ended after {received} of {size} bytes"
-            )
+            if size is not None and received != size:
+                raise TechnicalError(
+                    f"The upload of {path} ended after {received} of {size} bytes"
+                )
 
-    body = checked()
-    try:
-        await ops.upload_from_stream(body, -1, path, journal_file_ref=True)
-    finally:
-        await body.aclose()  # type: ignore[attr-defined]
+        await ops.upload_from_stream(checked(), -1, path, journal_file_ref=True)
 
 
 class Resource(_Resource):

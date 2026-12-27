@@ -167,6 +167,34 @@ class TestPut:
             await _until(lambda: stores.cancelled)
         assert names() == [] and not stores.received
 
+    async def test_a_client_can_leave_while_its_upload_waits_for_memory(
+        self, app, client, names, monkeypatch
+    ):
+        from vulquantafs.core import ops as ops_module
+
+        monkeypatch.setattr(trickle, "TRICKLE_INTERVAL_S", 0.02)
+        admitted, waiting = asyncio.Event(), 0
+
+        async def admit(what):
+            nonlocal waiting
+            waiting += 1
+            try:
+                await admitted.wait()
+            finally:
+                waiting -= 1
+
+        monkeypatch.setattr(ops_module.memlimit, "admit", admit)
+        async with _serving(app) as port:
+            size = {"Content-Length": 9_000_000}
+            path = "/webdav/test/dir/a"
+            _, writer = await _send(port, "PUT", path, b"x" * 5000, size)
+            await _until(lambda: waiting == 1)
+            writer.close()
+            await _until(lambda: waiting == 0)
+            admitted.set()
+            assert await _request(port, "PUT", path, b"y") == 201
+        assert names() == ["a"]
+
     async def test_a_chunked_body_is_stored(self, app, client, names):
         """Without a Content-Length it was stored as an empty file, and the
         client was told that everything went well."""
@@ -284,16 +312,15 @@ class TestTrickle:
                 taken += 1
                 yield b"x" * 10
 
-        stream = trickle.trickled(source())
-        assert await anext(stream) == b"x" * 10
-        await asyncio.sleep(0.02)
-        at_once = taken
-        await asyncio.sleep(0.1)
-        assert at_once < taken  # still moving, though nothing was read
-        await asyncio.sleep(1)
-        assert taken <= 23  # but not without a limit
-        rest = [chunk async for chunk in stream]
-        assert len(rest) == 99
+        async with trickle.trickled(source()) as stream:
+            await asyncio.sleep(0.02)
+            at_once = taken
+            assert at_once  # reading does not wait for the store to begin
+            await asyncio.sleep(0.1)
+            assert at_once < taken  # still moving, though nothing was read
+            await asyncio.sleep(1)
+            assert taken <= 23  # but not without a limit
+            assert len([chunk async for chunk in stream]) == 100
 
     async def test_an_error_of_the_source_comes_after_its_bytes(self):
         async def source():
@@ -302,6 +329,7 @@ class TestTrickle:
 
         got = []
         with pytest.raises(ConnectionError):
-            async for chunk in trickle.trickled(source()):
-                got.append(chunk)
+            async with trickle.trickled(source()) as stream:
+                async for chunk in stream:
+                    got.append(chunk)
         assert got == [b"a"]

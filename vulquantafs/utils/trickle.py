@@ -11,6 +11,7 @@ is still there.
 
 import asyncio
 from collections import deque
+from contextlib import asynccontextmanager
 from typing import AsyncGenerator, AsyncIterator, Deque
 
 # How long a full buffer keeps the client waiting before it takes one more
@@ -22,8 +23,16 @@ TRICKLE_BACKLOG_BYTES = 8 * 1024 * 1024
 TRICKLE_BUFFER_BYTES = 256 * 1024
 
 
-async def trickled(source: AsyncIterator[bytes]) -> AsyncGenerator[bytes, None]:
-    """``source``, read ahead a little and never left alone for long."""
+@asynccontextmanager
+async def trickled(
+    source: AsyncIterator[bytes],
+) -> AsyncGenerator[AsyncIterator[bytes], None]:
+    """``source``, read ahead a little and never left alone for long.
+
+    Reading starts on entry, not with the first chunk that is asked for: an
+    upload may have to wait for memory first, and its client counts those
+    seconds too. It has stopped when the block is left.
+    """
     chunks: Deque[bytes] = deque()
     buffered = 0
     filled, space = asyncio.Event(), asyncio.Event()
@@ -47,7 +56,9 @@ async def trickled(source: AsyncIterator[bytes]) -> AsyncGenerator[bytes, None]:
 
     task = asyncio.create_task(pump())
     task.add_done_callback(lambda _: filled.set())
-    try:
+
+    async def read() -> AsyncGenerator[bytes, None]:
+        nonlocal buffered
         while True:
             while chunks:
                 chunk = chunks.popleft()
@@ -60,6 +71,9 @@ async def trickled(source: AsyncIterator[bytes]) -> AsyncGenerator[bytes, None]:
                 return
             filled.clear()
             await filled.wait()
+
+    try:
+        yield read()
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)

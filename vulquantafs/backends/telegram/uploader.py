@@ -104,6 +104,10 @@ class FileUploader:
         # When the last part came back, ``None`` while none has; see
         # :meth:`_store_alive`.
         self._last_part_answered: Optional[float] = None
+        if file_msg.sent_before:
+            # A later part of a file: Telegram confirmed the one before it a
+            # moment ago, so a first silence is no sign of a dead store.
+            self._last_part_answered = time.monotonic()
 
         self._num_workers = self._workers.big if self._is_big else self._workers.small
         self._lock = asyncio.Lock()

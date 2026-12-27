@@ -1192,3 +1192,19 @@ class TestSoleCopyPatience:
         uploader = FileUploader(mocker.Mock(spec=ITDLibClient), message)
         uploader._uploaded_size = uploaded
         assert (uploader._silence_bound() == module.SOLE_COPY_PATIENCE_S) is patient
+
+    async def test_a_later_part_may_begin_with_a_silence(self, mocker, no_backoff):
+        """Every 2 GB part has an uploader of its own; the first request of
+        the second one failed the upload after a single timeout."""
+        client = mocker.AsyncMock(spec=ITDLibClient)
+        answers = [RpcTimeoutError("silent"), SaveFilePartResp(success=True)]
+        client.save_big_file_part = mocker.AsyncMock(side_effect=answers)
+
+        async def tail():
+            yield b"tail"
+
+        message = FileMessageFromStream.new(tail(), -1, "f")
+        message.has_other_copy = lambda: False
+        message.sent_before = 2 << 30
+        assert await FileUploader(client, message).upload() == 4
+        assert client.save_big_file_part.await_count == 2
