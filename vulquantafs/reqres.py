@@ -217,6 +217,8 @@ class UploadableFileMessage(FileMessage):
     # Whether another store is still taking the same bytes. ``None`` when
     # the upload never had one beside it.
     has_other_copy: Optional[Callable[[], bool]] = field(default=None, kw_only=True)
+    # Bytes of the same file that were sent in earlier parts.
+    sent_before: int = field(default=0, kw_only=True)
 
     def _get_size(self) -> int:
         return 0

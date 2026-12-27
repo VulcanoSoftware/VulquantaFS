@@ -111,7 +111,7 @@ def create_app(
         if request.method == "PUT":
             logger.warning(
                 f"Client disconnected during PUT {request.url.path}; "
-                f"the upload was aborted and nothing of it is kept"
+                f"the upload was cancelled"
             )
         else:
             logger.debug(

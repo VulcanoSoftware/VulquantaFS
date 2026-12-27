@@ -1,6 +1,7 @@
 import asyncio
 import datetime
 import os.path
+from contextlib import aclosing
 from typing import AsyncIterator, Optional
 
 from asgidav.resource import Resource as _Resource
@@ -27,9 +28,10 @@ async def store_upload(
 
     async def checked() -> AsyncIterator[bytes]:
         received = 0
-        async for chunk in trickled(content):
-            received += len(chunk)
-            yield chunk
+        async with aclosing(trickled(content)) as chunks:
+            async for chunk in chunks:
+                received += len(chunk)
+                yield chunk
         if size is not None and received != size:
             raise TechnicalError(
                 f"The upload of {path} ended after {received} of {size} bytes"

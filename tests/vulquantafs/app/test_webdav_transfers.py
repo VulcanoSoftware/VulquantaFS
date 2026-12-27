@@ -208,6 +208,29 @@ class TestPut:
             assert await _request(port, "PUT", "/webdav/test/dir/a", b"x") == 500
         assert names() == []
 
+    async def test_reading_the_body_has_stopped_when_a_store_fails(self):
+        from vulquantafs.app.webdav.resource import store_upload
+
+        stopped = False
+
+        async def body():
+            nonlocal stopped
+            try:
+                while True:
+                    yield b"x" * 1000
+                    await asyncio.sleep(0)
+            finally:
+                stopped = True
+
+        class FailingOps:
+            async def upload_from_stream(self, stream, size, path, **kwargs):
+                await anext(stream)
+                raise TechnicalError("store down")
+
+        with pytest.raises(TechnicalError):
+            await store_upload(cast(Ops, FailingOps()), "/a", body(), None)
+        assert stopped
+
 
 class TestMkcol:
     async def test_parallel_transfers_may_both_create_the_folder(self, app, client):

@@ -141,7 +141,7 @@ class FileUploader:
         if (
             bound > 0
             and has_other_copy is not None
-            and self._uploaded_size >= SOLE_COPY_MIN_BYTES
+            and self._file_msg.sent_before + self._uploaded_size >= SOLE_COPY_MIN_BYTES
             and not has_other_copy()
         ):
             return max(bound, SOLE_COPY_PATIENCE_S)

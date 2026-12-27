@@ -596,7 +596,9 @@ class TelegramStore(MessageBroker, IStore):
                 remaining -= len(data)
                 yield data
 
-        return FileMessageFromStream.new(stream=part_stream(), size=-1, name=name)
+        part = FileMessageFromStream.new(stream=part_stream(), size=-1, name=name)
+        part.has_other_copy = file_msg.has_other_copy
+        return part
 
     async def _upload_streamed(
         self, file_msg: UploadableFileMessage
@@ -614,6 +616,7 @@ class TelegramStore(MessageBroker, IStore):
                     first,
                     f"[part{index + 1}]{file_name}",
                 )
+                part_msg.sent_before = index * STREAM_PART_SIZE
                 uploader, uploaded = await self._upload_part(
                     part_msg, use_account_api=False
                 )
