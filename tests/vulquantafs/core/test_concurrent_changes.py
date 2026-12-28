@@ -149,6 +149,64 @@ class TestWhileACopyIsMade:
         fd = await stack.fd_repo.get(fr, True)
         assert [v.size for v in fd.get_versions(sort=True)] == [180, 150]
 
+    async def test_a_copy_that_missed_a_change_is_not_read(self, stack: Stack):
+        """The mirror was away for an overwrite, and the primary went away
+        next: the old content came back, and the next overwrite made that
+        final."""
+        stack.mirror_group._strict = False
+        await stack.put("a", b"old" * 50)
+        worker = ReplicationWorker(stack, stack.queue)  # type: ignore[arg-type]
+        assert await worker.process_one("/a")
+        await asyncio.sleep(0.005)
+        writes = {"edit_message_text", "send_text", "upload"}
+        stack.mirror.fail |= writes
+        await stack.put("a", b"new" * 60)
+        stack.mirror.fail.clear()
+        fr = stack.root.find_file("a")
+        assert fr.mirrors["dc:9"] < 0
+        stack.primary.fail.add("get_messages")
+        with pytest.raises(TechnicalError):
+            await stack.read("a")
+        with pytest.raises(TechnicalError, match="cannot be read right now"):
+            await stack.put("a", b"next" * 60)
+        stack.primary.fail.clear()
+        assert await worker.process_one("/a")
+        assert fr.mirrors["dc:9"] > 0
+        stack.primary.fail |= {"get_messages", "download_file"}
+        assert await stack.read("a") == b"new" * 60
+
+    async def test_a_new_date_reaches_every_store(self, stack: Stack):
+        stack.mirror_group._strict = False
+        await stack.put("a", b"x" * 50)
+        worker = ReplicationWorker(stack, stack.queue)  # type: ignore[arg-type]
+        assert await worker.process_one("/a")
+        assert stack.queue.pending("fs") == []  # type: ignore[union-attr]
+        fr = stack.root.find_file("a")
+        before = fr.changes
+        stack.mirror.fail.add("edit_message_text")
+        when = datetime.datetime(2020, 1, 2)
+        await stack.file_api.set_last_modified(fr, when)
+        stack.mirror.fail.clear()
+        assert fr.changes == before + 1  # for an upload that began earlier
+        assert await worker.process_one("/a")
+        assert fr.changes == before + 2
+        stack.primary.fail.add("get_messages")
+        fd = await stack.fd_repo.get(fr, validate=False)
+        assert fd.get_latest_version().updated_at == when
+
+    async def test_an_outdated_copy_is_better_than_none(self, stack: Stack):
+        await stack.put("a", b"x" * 50)
+        fr = stack.root.find_file("a")
+        fr.mirrors = {"dc:9": -fr.mirrors["dc:9"]}
+        stack.primary.messages.pop(fr.message_id)
+        assert await stack.read("a") == b"x" * 50
+
+    def test_an_outdated_copy_is_not_named_on_github(self):
+        """An older version would not recognize the file."""
+        segment = gh_directory.file_ref_segment("a", 7, {"dc:9": -3, "tg:2": 4})
+        assert gh_directory.parse_ref_segment(segment) == ("a", 7, {"tg:2": 4})
+        assert gh_directory.file_ref_segment("a", 7, {"dc:9": -3}) == "a.7"
+
     async def test_a_descriptor_that_is_gone_can_be_replaced(self, stack: Stack):
         await stack.put("a", b"old" * 50)
         fr = stack.root.find_file("a")
@@ -594,6 +652,16 @@ class TestGithubFolders:
         root.create_file_ref_async = slow  # type: ignore[method-assign]
         moved = await root.relocate_file_ref_async(fr, root, "b")
         assert (moved.message_id, moved.mirrors) == (2, {"dc:9": 6})
+
+        async def copied(name, message_id):
+            made = await create(name, message_id)
+            made.changes += 1  # by the background copy
+            made.repoint(message_id, {"dc:9": 7}, None)
+            return made
+
+        root.create_file_ref_async = copied  # type: ignore[method-assign]
+        again = await root.relocate_file_ref_async(moved, root, "c")
+        assert again.mirrors == {"dc:9": 7}
 
     async def test_a_name_that_is_used_again_is_not_dropped(self, ghc):
         root = GithubDirectory(ghc, "root", None)

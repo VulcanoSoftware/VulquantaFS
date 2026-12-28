@@ -56,12 +56,15 @@ REF_MIRROR_MARK = "m"
 
 
 def file_ref_segment(name: str, message_id: int, mirrors: dict[str, int]) -> str:
-    """The on-repo file name ``<name>.<id>[.m<payload>]``."""
+    """The on-repo file name ``<name>.<id>[.m<payload>]``.
+
+    A copy that is out of date (a negative id) is left out, as one that is
+    missing: older versions do not know such ids and would skip the file."""
     segment = f"{name}.{message_id}"
     payload = ",".join(
         f"{base64.urlsafe_b64encode(key.encode()).decode().rstrip('=')}={mid}"
         for key, mid in sorted(mirrors.items())
-        if mid
+        if mid > 0
     )
     if payload:
         segment = f"{segment}.{REF_MIRROR_MARK}{payload}"

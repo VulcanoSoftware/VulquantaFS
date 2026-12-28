@@ -732,7 +732,7 @@ class StoreFDRepository(IFDRepository):
         skip_primary = (
             self._mirror_group is not None
             and self._mirror_group.primary_dead()
-            and bool(fr.mirrors)
+            and any(mid > 0 for mid in fr.mirrors.values())
         )
         try:
             if acting is None and fr.owned_by(self.key) and not skip_primary:
@@ -779,9 +779,18 @@ class StoreFDRepository(IFDRepository):
             return message.text
 
         group = self._mirror_group
-        for store_key, mirror_mid in fr.mirrors.items():
+        # Copies that missed a change come last, and only when no store
+        # failed: they do not say what the file is now, but are better than
+        # nothing once the descriptor itself is gone.
+        for store_key, mirror_mid in sorted(
+            fr.mirrors.items(), key=lambda item: item[1] < 0
+        ):
             if group is None or (api := group.store_for(store_key)) is None:
                 continue
+            if mirror_mid < 0:
+                if failure is not None or skip_primary:
+                    break
+                mirror_mid = -mirror_mid
             try:
                 mirror_message = (
                     await _bounded_read(

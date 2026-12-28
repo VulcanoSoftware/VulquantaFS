@@ -290,7 +290,8 @@ class MirrorGroup:
     ) -> List[str]:
         """Stores that hold no copy of a file's descriptor.
 
-        ``recorded`` is the file ref's ``mirrors`` map; the store the
+        ``recorded`` is the file ref's ``mirrors`` map, in which a negative
+        id is a copy that missed a change; the store the
         descriptor itself lives in counts as having it. When that is a
         mirror, because the primary refused the write, the primary is one of
         the stores without: the file cannot be read while that mirror is
@@ -763,16 +764,21 @@ class MirrorGroup:
         """Send or update the FD text message in every mirror store.
 
         Returns the map of current FD message ids per store: existing
-        entries merged with this round's successful writes, so a store
-        that fails transiently keeps its (stale but recoverable) copy.
+        entries merged with this round's successful writes. A store that
+        did not take the text keeps its message under the negative of its id:
+        a copy that is out of date, which counts as missing (see
+        :meth:`missing_fd_stores`) until a later write reaches it.
         With ``skip`` the write failover leaves out the store that holds
         the descriptor itself: it would receive the same text twice.
         """
         res: Dict[str, int] = dict(existing or {})
         for ch in self._stores:
-            if ch.key == skip or time.monotonic() < self._fd_mirror_dead_until.get(
-                ch.key, 0
-            ):
+            if ch.key == skip:
+                continue
+            mid = abs(res.get(ch.key, 0))
+            if mid:
+                res[ch.key] = -mid
+            if time.monotonic() < self._fd_mirror_dead_until.get(ch.key, 0):
                 continue
             try:
                 # A failed optional mirror may not block the authoritative
@@ -781,7 +787,7 @@ class MirrorGroup:
                 async with asyncio.timeout(
                     TEE_DESCRIPTOR_TIMEOUT_S if self._bound_mirror_descriptors else None
                 ):
-                    if mid := res.get(ch.key):
+                    if mid:
                         try:
                             res[ch.key] = await ch.store.edit_message_text(
                                 message_id=mid, message=text

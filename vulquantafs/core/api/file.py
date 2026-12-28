@@ -118,6 +118,16 @@ class FileApi:
                 return
         await self._on_written(fr)
 
+    async def _descriptor_written(self, fr: TGFSFileRef) -> None:
+        """Queue a file of which only the descriptor changed, when a store
+        missed that."""
+        if (
+            self._on_written is not None
+            and self._mirror_group is not None
+            and self._mirror_group.missing_fd_stores(fr.store, fr.mirrors)
+        ):
+            await self._on_written(fr)
+
     async def collect_message_ids(self, fr: TGFSFileRef) -> List[int]:
         """Return every primary-store message id backing ``fr``.
 
@@ -176,7 +186,8 @@ class FileApi:
                 ids.append(fr.message_id)
             elif fr.store:
                 mirror_ids.setdefault(fr.store, []).append(fr.message_id)
-        _merge_mirror_ids(mirror_ids, fr.mirrors)
+        # A copy that is out of date has a negative id.
+        _merge_mirror_ids(mirror_ids, {k: abs(mid) for k, mid in fr.mirrors.items()})
 
     def _collect_version_ids(
         self, version: TGFSFileVersion, ids: List[int], mirror_ids: MirrorMessageIds
@@ -455,7 +466,7 @@ class FileApi:
                 fr.former_places = places
                 self._metadata_api.end_move(move)
                 raise
-            moved_fr.changes = fr.changes
+            moved_fr.changes += fr.changes
             fr.successor = moved_fr
             moved_fr.former = {*fr.former}
             moved_fr.former_places = {
@@ -665,12 +676,14 @@ class FileApi:
         """
         try:
             async with fr.hold() as fr:
+                fr.changes += 1
                 resp = await self._file_desc_api.set_last_modified(fr, when)
                 await self._sync_file_ref(fr, resp)
         except BaseException:
             self.stats.invalidate(fr)
             raise
         await self.stats.refresh(fr, resp.fd)
+        await self._descriptor_written(fr)
         return resp.fd
 
     async def _rm_file(self, fr: TGFSFileRef) -> None:
@@ -716,6 +729,7 @@ class FileApi:
                     await self._sync_file_ref(fr, resp)
             finally:
                 self.stats.invalidate(fr)
+            await self._descriptor_written(fr)
             await self._message_api.delete_messages(message_ids)
             await self.delete_mirrored(mirror_ids)
 

@@ -89,7 +89,7 @@ class TGFSFileRef:
         default_factory=list, compare=False, repr=False
     )
 
-    # How often its content changed: what was read before may miss a version.
+    # How often its descriptor changed: what was read before may miss that.
     changes: int = field(default=0, compare=False, repr=False)
 
     @asynccontextmanager
@@ -513,8 +513,8 @@ class TGFSDirectory:
             return fr
 
         moved = await to.create_file_ref_async(name, fr.message_id)
-        if moved.message_id == fr.message_id:
-            # Unless something was uploaded to the new name meanwhile.
+        if moved.message_id == fr.message_id and not moved.changes:
+            # Unless the file was changed under its new name meanwhile.
             moved.mirrors = dict(fr.mirrors)
             moved.store = fr.store
             moved.stat = fr.stat

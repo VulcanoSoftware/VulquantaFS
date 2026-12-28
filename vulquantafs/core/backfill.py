@@ -421,6 +421,7 @@ async def _save(
             elif copied is None and read.get(version.id) == _content_of(version):
                 # Given up: its bytes are gone from the cache.
                 now.delete_version(version.id)
+        fr.changes += 1
         await _sync_ref(client, fr, await fd_repo.save(now, fr))
 
 
