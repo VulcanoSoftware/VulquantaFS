@@ -134,7 +134,7 @@ SFTP keeps the name of an open upload in memory, not in the file tree.
 Other SFTP sessions cannot open the same path for writing until the handle
 is closed or aborted. A new file can only enter the tree after the storage
 backend accepts its complete stream; an explicit close without writes
-creates an empty file. With a GitHub tree as the primary metadata store, CLOSE
+creates an empty file. With a GitHub or GitLab tree as the primary metadata store, CLOSE
 confirms a new file after the content backend accepts it and its reference
 is committed to the local SQLite upload journal. That holds for a file the
 acting store took over while the primary was down just as much as for one

@@ -75,8 +75,8 @@ jobs:
         token: ${{ secrets.CODECOV_TOKEN }}
         slug: ${{ github.repository }}
 
-  # The whole server in its own process, with only Telegram, Discord and
-  # GitHub replaced: under load, killed half-way, with other people's clients.
+  # The whole server in its own process, with only Telegram, Discord,
+  # GitHub and GitLab replaced: under load, killed half-way, with other people's clients.
   # Beside the job above, so neither waits for the other.
   system:
     runs-on: ubuntu-latest

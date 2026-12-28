@@ -98,7 +98,7 @@ class DirectoryApi:
         """
 
         async def move() -> None:
-            await self.__metadata_api.flush_removals()
+            await self.__metadata_api.settle_removals()
             await self.__metadata_api.flush_uploads(directory=directory)
             await directory.move_to_async(to_parent, name, self.__file_api.on_moved)
             await self.__metadata_api.push()

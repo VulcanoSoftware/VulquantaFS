@@ -1,4 +1,4 @@
-"""Everything outside the server: Telegram, Discord and GitHub, faked.
+"""Everything outside the server: Telegram, Discord, GitHub and GitLab, faked.
 
 Runs in the test process and is reached over HTTP, so what a store accepted
 is still there after the server was killed, as it is for the real ones. A
@@ -13,12 +13,16 @@ import threading
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Tuple
+from urllib.parse import unquote
 
 from aiohttp import web
 
 from tests.system.fake_github import FakeGithub
+from tests.system.fake_gitlab import FakeGitlab
 
 DOWN_REFUSES = "refuses"  # the connection breaks at once
+# GitLab answers, but its storage does not: an error after a while.
+DOWN_STORAGE = "storage"
 DOWN_SILENT = "silent"  # nothing is answered: what a blocked network does
 
 
@@ -30,6 +34,8 @@ class Service:
     # Share of the requests that break off without an answer.
     flaky: float = 0.0
     down: Optional[str] = None
+    # Share of the requests refused for being too many.
+    limited: float = 0.0
     requests: Counter = field(default_factory=Counter)
     broken: int = 0
 
@@ -51,6 +57,7 @@ class Channel:
 class World:
     def __init__(self, seed: int = 0) -> None:
         self.repos = {"me/tree": FakeGithub(), "me/document": FakeGithub()}
+        self.projects = {"me/tree": FakeGitlab(), "me/document": FakeGitlab()}
         # Telegram counts, Discord hands out 19-digit snowflakes.
         self.channels = {
             "tg:-1001": Channel(next_id=1),
@@ -59,6 +66,7 @@ class World:
         self.telegram = Service()
         self.discord = Service()
         self.github = Service()
+        self.gitlab = Service()
         self.url = ""
         self._random = random.Random(seed)
         self._loop = asyncio.new_event_loop()
@@ -80,6 +88,7 @@ class World:
         asyncio.set_event_loop(self._loop)
         app = web.Application(client_max_size=1 << 30)
         app.router.add_route("*", "/repos/{tail:.*}", self._on_github)
+        app.router.add_route("*", "/api/v4/projects/{tail:.*}", self._on_gitlab)
         app.router.add_post("/store/{key}/{op}", self._on_store)
         runner = web.AppRunner(app, access_log=None)
         self._loop.run_until_complete(runner.setup())
@@ -118,6 +127,31 @@ class World:
             repo.handle, request.method, request.path_qs, body, self.url
         )
         return web.json_response(answer, status=status)
+
+    async def _on_gitlab(self, request: web.Request) -> web.Response:
+        body = await request.read()
+        service = self.gitlab
+        if service.down == DOWN_STORAGE:
+            service.broken += 1
+            await asyncio.sleep(0.5)
+            error = {"message": "4:Stream removed (Deadline Exceeded)"}
+            return web.json_response(error, status=500)
+        await self._suffer(service, request.method, request)
+        if self._random.random() < service.limited:
+            service.broken += 1
+            return web.json_response(
+                {"message": "429 Too Many Requests"},
+                status=429,
+                headers={"Retry-After": "1"},
+            )
+        # The project and every path in it are one quoted segment each.
+        project, slash, rest = request.path_qs.split("/", 4)[4].partition("/")
+        status, answer, headers = await asyncio.to_thread(
+            self.projects[unquote(project)].handle, request.method, slash + rest, body
+        )
+        if status == 204:
+            return web.Response(status=204)
+        return web.json_response(answer, status=status, headers=headers)
 
     async def _on_store(self, request: web.Request) -> web.Response:
         key, op = request.match_info["key"], request.match_info["op"]

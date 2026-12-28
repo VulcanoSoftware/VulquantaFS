@@ -24,7 +24,9 @@ class Refused(Exception):
         self.status = status
 
 
-class FakeGithub:
+class GitObjects:
+    """Blobs, trees, commits and branches of one repository."""
+
     def __init__(self) -> None:
         self.lock = threading.RLock()
         self.blobs: Dict[str, bytes] = {}
@@ -117,7 +119,8 @@ class FakeGithub:
             tree = self._tree_of(branch)
             return [e["path"] for e in self._walk(tree, True) if e["type"] == "blob"]
 
-    # -- answers -----------------------------------------------------------
+
+class FakeGithub(GitObjects):
 
     def _commit_json(self, url: str, sha: str) -> dict:
         commit = self.commits[sha]

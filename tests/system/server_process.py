@@ -21,6 +21,8 @@ from vulquantafs.core.repository.impl.metadata import (
     breaker,
     github_document,
     github_repo,
+    gitlab_repo,
+    gitlab_tree,
 )
 from vulquantafs.errors import MessageNotFound, NoPinnedMessage, RpcTimeoutError
 from vulquantafs.reqres import (
@@ -232,6 +234,8 @@ def install() -> None:
     # An outage in a test lasts seconds instead of minutes, so everything
     # that waits before it tries again does so in proportion.
     breaker.PROBE_COOLDOWN_SECONDS = 1.0
+    gitlab_repo.REQUEST_TIMEOUT_SECONDS = 3.0
+    gitlab_tree.REQUEST_TIMEOUT_SECONDS = 3.0
     metadata_healing.MetadataHealWorker.__init__.__defaults__ = (1.0,)
     mirror.PRIMARY_DEAD_SECONDS = 2.0
     file_content.PRIMARY_SLOW_SECONDS = 1.0

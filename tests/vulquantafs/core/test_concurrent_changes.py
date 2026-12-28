@@ -28,6 +28,10 @@ from vulquantafs.core.repository.impl.metadata.github_repo.gh_directory import (
     GithubConfig,
     GithubDirectory,
 )
+from vulquantafs.core.repository.impl.metadata.replicated import (
+    MetadataStore,
+    ReplicatedMetadataRepository,
+)
 from vulquantafs.core.repository.interface import IMetaDataRepository
 from vulquantafs.errors import (
     FileOrDirectoryAlreadyExists,
@@ -227,6 +231,53 @@ class TestWhileACopyIsMade:
         held.go_on.set()
         assert not await copying
         assert [m.text for m in stack.primary.messages.values() if m.text] == before
+
+
+async def test_a_folder_move_does_not_wait_for_a_copy_of_the_metadata(tmp_path):
+    """Renaming a folder failed for as long as a copy on GitLab was away."""
+
+    class Store(IMetaDataRepository):
+        def __init__(self) -> None:
+            super().__init__()
+            self.away, self.full = False, 0
+
+        async def get(self):
+            return TGFSMetadata(TGFSDirectory.root_dir())
+
+        async def push(self):
+            if self.away:
+                raise TechnicalError("away")
+
+        async def push_full(self):
+            await self.push()
+            self.full += 1
+
+    primary, copy = Store(), Store()
+    layer = ReplicatedMetadataRepository(
+        [MetadataStore("primary", primary, primary=True), MetadataStore("copy", copy)]
+    )
+    journal = RemovalJournal(str(tmp_path / "removals.sqlite3"), None)
+    api = MetaDataApi(layer, push_mode="coalesced", removal_journal=journal)
+    await api.init()
+    assert layer._initial_push is not None
+    await layer._initial_push
+    assert api.defer_removal(api.get_root_directory().create_file_ref("a", 1))
+    copy.away, primary.full = True, 0
+    await api.settle_removals()
+    await api.settle_removals()
+    assert primary.full == 1
+    # The copy still has to hear of it.
+    assert journal.load()[1]
+    with pytest.raises(TechnicalError, match="copy"):
+        await api.flush_removals()
+    primary.away = True
+    assert api.defer_removal(api.get_root_directory().create_file_ref("b", 2))
+    with pytest.raises(TechnicalError, match="away"):
+        await api.settle_removals()
+    primary.away = copy.away = False
+    await api.flush_removals()
+    assert journal.load() == (0, set())
+    await api.close()
 
 
 def test_the_queue_follows_what_is_renamed():

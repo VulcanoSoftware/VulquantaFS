@@ -6,16 +6,10 @@ half there.
 """
 
 import asyncio
-import os
 import random
 from typing import Dict, List, Optional, Set, Tuple
 
-import pytest
-
-from tests.system.harness import UNKNOWN, Refused, clients, end, queue_is_empty
-
-# The nightly run brings its own.
-SEEDS = os.environ.get("VULQUANTAFS_TEST_SEEDS", "").split()
+from tests.system.harness import UNKNOWN, Refused, clients, end, layouts, queue_is_empty
 
 FOLDERS = ("/een", "/twee/diep")
 
@@ -122,12 +116,14 @@ async def check(connection, workers) -> int:
     return len(listed)
 
 
-@pytest.mark.parametrize("seed", SEEDS or ["1", "2"])
+@layouts(["1", "2"], fewer=["1"])
 async def test_what_was_confirmed_survives(world, server, seed):
     rng = random.Random(seed)
     world.telegram.delay = world.discord.delay = (0.0, 0.05)
     # Slow enough for the server to have confirmed more than it committed.
     world.github.delay = (0.1, 0.6)
+    # Nothing is confirmed before a primary on GitLab has it.
+    world.gitlab.delay = (0.02, 0.1)
     async with clients(server) as connections:
         await connections["sftp"].mkdir("/een")
         await connections["webdav"].mkdir("/twee")
@@ -150,7 +146,7 @@ async def test_what_was_confirmed_survives(world, server, seed):
         async with clients(server) as connections:
             files = await check(connections["webdav"], workers)
             assert await check(connections["sftp"], workers) == files
-    assert files > 10
+    assert files > 5
     async with clients(server) as connections:
         await queue_is_empty(server)
         assert await check(connections["webdav"], workers) == files

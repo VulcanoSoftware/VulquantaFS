@@ -130,17 +130,29 @@ async def check_all(connections, files: Dict[str, bytes], steady: bool = True) -
 
 
 @pytest.mark.parametrize(
-    "outage",
-    ["telegram", "discord", "github", "telegram+discord"],
-)
-@pytest.mark.parametrize(
-    "server", [{"env": {"VULQUANTAFS_TEST_GITHUB_PAUSE": "1"}}], indirect=True, ids=[""]
+    "server, outage",
+    [
+        pytest.param(
+            {"env": {"VULQUANTAFS_TEST_GITHUB_PAUSE": "1"}, "metadata": metadata},
+            outage,
+            id=f"{metadata}-{outage}",
+        )
+        for metadata, outage in (
+            ("github", "telegram"),
+            ("github", "discord"),
+            ("github", "github"),
+            ("github", "telegram+discord"),
+            ("github, copy on gitlab", "gitlab"),
+            ("gitlab", "gitlab"),
+        )
+    ],
+    indirect=["server"],
 )
 async def test_every_file_arrives_intact(world, server, outage):
     rng = random.Random(7)
     files = make_files(rng, 150)
     world.telegram.delay = world.discord.delay = (0.0, 0.08)
-    world.github.delay = (0.05, 0.3)
+    world.github.delay = world.gitlab.delay = (0.05, 0.3)
     world.telegram.flaky = world.discord.flaky = 0.02
     affected = [getattr(world, name) for name in outage.split("+")]
     failures: Counter = Counter()

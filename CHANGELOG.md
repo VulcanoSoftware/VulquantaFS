@@ -107,6 +107,10 @@ the fact on the commits that shipped them.
   content where that is deleted as well), and a renamed file could come back
   under its old name. Both are now recorded on the local disk first, so a
   rename does not wait for GitHub either.
+- Renaming or moving a folder failed for as long as a copy of the metadata on
+  GitLab could not be reached.
+- With GitLab as the primary metadata store, uploads failed while it was away.
+  They are journaled locally now, as they were with GitHub.
 - Moving or removing a folder with GitHub metadata no longer stops every other
   transfer until GitHub has answered, is tried again when another commit came
   in between, and no longer leaves half of a folder behind in a repository too

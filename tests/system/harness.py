@@ -10,11 +10,12 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, Iterable, List, Optional, Tuple
+from typing import Any, AsyncIterator, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import quote
 
 import aiohttp
 import asyncssh
+import pytest
 import yaml
 
 from tests.system.world import World
@@ -24,6 +25,25 @@ USER, PASSWORD = "me", "secret"
 FILESYSTEM = "files"
 # The size of a file no store answers for at the moment.
 UNKNOWN = -1
+
+
+# Where the metadata is kept; see ``ServerProcess._config``.
+LAYOUTS = ("github", "github, copy on gitlab", "gitlab", "gitlab only")
+
+
+def layouts(seeds: Sequence[str], fewer: Sequence[str]) -> Any:
+    """Run a test for every layout and seed. Ordinary runs, which bring no
+    seeds of their own, try the layouts with GitLab with ``fewer`` of them."""
+    asked = os.environ.get("VULQUANTAFS_TEST_SEEDS", "").split()
+    return pytest.mark.parametrize(
+        "server, seed",
+        [
+            pytest.param({"metadata": layout}, seed, id=f"{layout}-{seed}")
+            for layout in LAYOUTS
+            for seed in asked or (seeds if layout == "github" else fewer)
+        ],
+        indirect=["server"],
+    )
 
 
 def _free_ports() -> Tuple[int, int]:
@@ -55,10 +75,38 @@ class ServerProcess:
         (folder / "data").mkdir(parents=True, exist_ok=True)
         (folder / "config.yaml").write_text(yaml.safe_dump(self._config(**settings)))
 
-    def _config(self, vulquantafs: Optional[dict] = None, **filesystem) -> dict:
+    def _config(
+        self,
+        vulquantafs: Optional[dict] = None,
+        metadata: str = "github",
+        **filesystem,
+    ) -> dict:
         def github(repo: str, **more) -> dict:
             settings = {"repo": repo, "commit": "main", "access_token": "x", **more}
             return {"type": "github_repo", "github_repo": settings}
+
+        def gitlab(repo: str, **more) -> dict:
+            settings = {
+                "repo": repo,
+                "branch": "main",
+                "access_token": "x",
+                "base_url": self.world.url,
+                "requests_per_second": 100,
+                **more,
+            }
+            return {"type": "gitlab_repo", "gitlab_repo": settings}
+
+        # The first is the primary, the others hold a copy.
+        tree, *copies = {
+            "github": [github("me/tree"), github("me/document", layout="document")],
+            "github, copy on gitlab": [github("me/tree"), gitlab("me/tree")],
+            "gitlab": [
+                gitlab("me/tree"),
+                github("me/tree"),
+                gitlab("me/document", layout="document"),
+            ],
+            "gitlab only": [gitlab("me/tree")],
+        }[metadata]
 
         return {
             "backends": {
@@ -79,8 +127,8 @@ class ServerProcess:
                     "primary": "tg",
                     "mirrors": ["dc"],
                     "sync": "tee",
-                    "metadata": github("me/tree"),
-                    "metadata_mirrors": [github("me/document", layout="document")],
+                    "metadata": tree,
+                    "metadata_mirrors": copies,
                     **filesystem,
                 }
             },

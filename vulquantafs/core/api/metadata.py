@@ -61,6 +61,7 @@ class MetaDataApi:
         self.__write_worker: Optional[asyncio.Task] = None
         self.__removals = removal_journal
         self.__remove_checkpoint = 0
+        self.__remove_settled = 0
         self.__remove_worker: asyncio.Task[None] | None = None
         self.__remove_closing = False
         self.__uploads = upload_journal
@@ -360,9 +361,19 @@ class MetaDataApi:
             if self.__remove_checkpoint == checkpoint:
                 self.__remove_checkpoint = 0
 
+    async def settle_removals(self) -> None:
+        """Have the primary store drop what was removed.
+
+        A directory move may copy its remote subtree verbatim, and must not
+        bring earlier removals back under the new path. The other stores are
+        written from the tree itself: the move does not wait for those."""
+        async with self.__write_lock:
+            checkpoint = self.__remove_checkpoint
+            if checkpoint > self.__remove_settled:
+                await self.__metadata_repo.push_removals_to_primary()
+                self.__remove_settled = checkpoint
+
     async def flush_removals(self) -> None:
-        # A directory move may copy its remote subtree verbatim. Commit
-        # earlier unlinks first so it cannot resurrect them under a new path.
         while self.__remove_checkpoint:
             await self.__flush_removal_batch()
 

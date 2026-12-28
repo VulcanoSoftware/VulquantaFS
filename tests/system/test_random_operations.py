@@ -7,16 +7,12 @@ protocol comes up. A failure prints the seed and the operations before it.
 """
 
 import asyncio
-import os
 import random
 from typing import Dict, List, Optional
 
 import pytest
 
-from tests.system.harness import clients, queue_is_empty
-
-# The nightly run brings its own.
-SEEDS = os.environ.get("VULQUANTAFS_TEST_SEEDS", "").split()
+from tests.system.harness import clients, layouts, queue_is_empty
 
 NAMES = ("a", "b", "c d", "é%20", "x.1.2", ".verborgen", "日本", "#?&+")
 SIZES = (0, 0, 1, 3_000, 299_999, 300_000, 1_048_577)
@@ -138,10 +134,10 @@ class Tree:
                 assert await client.get(path) == self.entries[path], path
 
 
-@pytest.mark.parametrize("seed", SEEDS or ["1", "2", "3"])
+@layouts(["1", "2", "3"], fewer=["1"])
 async def test_the_server_agrees_with_a_dictionary(world, server, seed):
     world.telegram.delay = world.discord.delay = (0.0, 0.01)
-    world.github.delay = (0.0, 0.05)
+    world.github.delay = world.gitlab.delay = (0.0, 0.05)
     trees = [Tree(f"/thuis{i}", f"{seed}-{i}") for i in range(4)]
 
     async def everyone(work) -> None:
