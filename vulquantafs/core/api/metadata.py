@@ -135,6 +135,8 @@ class MetaDataApi:
             found = directory.find_files([entry.name])
             if found and found[0].message_id == entry.message_id:
                 ref = found[0]
+                if ref.store != entry.store:
+                    ref.former.add((ref.message_id, ref.store))
                 if any(mid < 0 for mid in entry.mirrors.values()):
                     # The stored reference may still name that copy.
                     self.__upload_full_sync = True

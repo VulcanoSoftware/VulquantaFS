@@ -271,22 +271,34 @@ def test_a_file_that_came_back_is_not_removed(tmp_path):
     assert journal.names(a).isdisjoint(left) and not journal.names(b).isdisjoint(left)
 
 
-async def test_a_removal_after_a_replayed_upload_holds(tmp_path):
+@pytest.mark.parametrize("newer", [(9, None), (1, "tg:2")])
+async def test_a_removal_after_a_replayed_upload_holds(tmp_path, newer):
     """The stores still had the version before it, which came back."""
     paths = str(tmp_path / "uploads.sqlite3"), str(tmp_path / "removals.sqlite3")
     earlier = UploadJournal(paths[0], None)
-    earlier.add(TGFSDirectory.root_dir().create_file_ref("a", 9))
+    ref = TGFSDirectory.root_dir().create_file_ref("a", newer[0])
+    ref.store = newer[1]
+    earlier.add(ref)
     earlier.close()
-    for expected in (["a"], []):
+    remote = Remote({"a": 1})
+    stored = await remote.get()
+    stored.dir.find_file("a").store = "tg:3"
+
+    async def get():
+        return TGFSMetadata.from_dict(stored.to_dict())
+
+    remote.get = get  # type: ignore[method-assign]
+    for expected in ([newer], []):
+        remote.metadata = None
         api = MetaDataApi(
-            Remote({"a": 1}),
+            remote,
             push_mode="coalesced",
             upload_journal=UploadJournal(paths[0], None),
             removal_journal=RemovalJournal(paths[1], None),
         )
         await api.init()
         found = api.get_root_directory().find_files()
-        assert [ref.name for ref in found] == expected
+        assert [(ref.message_id, ref.store) for ref in found] == expected
         for ref in found:
             assert api.defer_removal(ref)
         await api.close()
