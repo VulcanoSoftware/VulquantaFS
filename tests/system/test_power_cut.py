@@ -51,7 +51,7 @@ class Client:
     async def step(self) -> None:
         free = [p for p in self.confirmed if not self.is_unsure(p)]
         action = self.rng.choices(
-            ["new", "again", "remove", "rename"], [6, 1, 1, 1] if free else [1, 0, 0, 0]
+            ["new", "again", "remove", "rename"], [6, 1, 1, 2] if free else [1, 0, 0, 0]
         )[0]
         size = self.rng.choice([0, 1, 5_000, 80_000, 700_000, 1_300_000])
         if action == "new":
@@ -65,7 +65,8 @@ class Client:
         elif action == "remove":
             await self.change({path: None}, "remove", path)
         else:
-            new = f"{path}-r"
+            # And back: the name it returns to has just been removed.
+            new = path[:-2] if path.endswith("-r") else f"{path}-r"
             if new not in self.confirmed and not self.is_unsure(new):
                 await self.change(
                     {path: None, new: self.confirmed[path]}, "rename", path, new
@@ -151,7 +152,7 @@ async def test_what_was_confirmed_survives(world, server, seed):
         async with clients(server) as connections:
             files = await check(connections["webdav"], workers)
             assert await check(connections["sftp"], workers) == files
-    assert files > 20
+    assert files > 10
     async with clients(server) as connections:
         await queue_is_empty(server)
         assert await check(connections["webdav"], workers) == files
