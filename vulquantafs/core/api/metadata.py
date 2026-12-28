@@ -58,7 +58,8 @@ class MetaDataApi:
         self.__copy_due = False  # at the end of the batch
         self.__folder_changes = 0
         self.__copied_changes = 0
-        self.__write_failed = False
+        self.__stored_changes = 0
+        self.__copying: set[asyncio.Task[None]] = set()
         if tree_copy is not None:
             metadata_repo.allow_local_folders()
         self.__batch_depth = 0
@@ -145,6 +146,8 @@ class MetaDataApi:
             )
             return
         logger.info("Changed folders did not reach the metadata stores yet")
+        # Until a write of the stores covers it, whatever they say till then.
+        self.__folder_changes = self.__copied_changes = 1
         self.__copy_exists = True
         self.__metadata_repo.adopt(copy)
 
@@ -152,19 +155,20 @@ class MetaDataApi:
         """Make a change of a folder durable: in the primary store or, when
         that is away, on the local disk. ``stored`` when the store has it
         already, unless it is behind."""
+        self.__folder_changes += 1
+        change = self.__folder_changes
         if not self.__metadata_repo.behind or self.__copy is None:
             if stored:
                 self.request_push()
                 return
-            if self.__copy is None:
-                await self.push()
+            if self.__copy is None or self.__batch_depth:
+                await self.push()  # a batch looks after its copy itself
                 return
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout(FOLDER_PUSH_PATIENCE):
                     await self.push()
-            if not self.__metadata_repo.behind and not self.__write_failed:
+            if self.__stored_changes >= change:
                 return
-        self.__folder_changes += 1
         if self.__batch_depth:
             self.__copy_due = True
             return
@@ -172,15 +176,21 @@ class MetaDataApi:
         self.request_push()
 
     async def __copy_tree(self) -> None:
-        copy = self.__copy
-        change = self.__folder_changes
+        # To the end, also when the client goes away: a copy that is written
+        # after a newer one would take its place.
+        writing = asyncio.create_task(self.__write_copy(self.__folder_changes))
+        self.__copying.add(writing)
+        writing.add_done_callback(self.__copying.discard)
+        await asyncio.shield(writing)
+
+    async def __write_copy(self, change: int) -> None:
         async with self.__copy_lock:
             tree = self.__metadata_repo.metadata
-            if copy is None or tree is None or self.__copied_changes >= change:
+            if self.__copy is None or tree is None or self.__copied_changes >= change:
                 return
             covers = self.__folder_changes
             document = {**tree.to_dict(), "revision": time.time()}
-            await asyncio.to_thread(copy.write, document)
+            await asyncio.to_thread(self.__copy.write, document)
             self.__copied_changes, self.__copy_exists = covers, True
 
     @asynccontextmanager
@@ -190,29 +200,30 @@ class MetaDataApi:
         a copy that stays has to include those, as it goes before the stores
         at the next start."""
         self.__touch_copy()
-        try:
-            yield
-        except BaseException:
-            self.__write_failed = True
-            raise
-        self.__write_failed = False
-        await self.__drop_copy()
+        # What changes from here on may not be in this write.
+        covers = self.__folder_changes
+        yield
+        await self.__landed(covers)
         if journaled and self.__copy_exists:
             self.__folder_changes += 1
             await self.__copy_tree()
+
+    async def __landed(self, covers: int) -> None:
+        """The stores have the tree with this many changes of folders."""
+        if self.__metadata_repo.behind:
+            return
+        self.__stored_changes = max(self.__stored_changes, covers)
+        if self.__copy is None or not self.__copy_exists:
+            return
+        async with self.__copy_lock:
+            if self.__copied_changes <= self.__stored_changes:
+                self.__copy.clear()
+                self.__copy_exists = False
 
     def __touch_copy(self) -> None:
         if self.__copy is not None and self.__copy_exists:
             with contextlib.suppress(OSError):
                 self.__copy.touch()
-
-    async def __drop_copy(self) -> None:
-        if self.__copy is None or not self.__copy_exists:
-            return
-        async with self.__copy_lock:
-            if not self.__metadata_repo.behind and not self.__write_failed:
-                self.__copy.clear()
-                self.__copy_exists = False
 
     def __finish_moves(self, journal: RemovalJournal) -> None:
         """Drop the old name of a file whose move a crash interrupted after
@@ -747,12 +758,14 @@ class MetaDataApi:
         Zilla gives up after 20 s of nothing).
         """
         self.__touch_copy()
+        behind, covers = self.__metadata_repo.behind, self.__folder_changes
         try:
             await self.__metadata_repo.heal()
         except Exception as ex:
             logger.warning(f"The metadata store is still behind: {ex}")
-        await self.__drop_copy()
-        if self.__write_failed and self.__copy_exists:
+        if behind:
+            await self.__landed(covers)
+        if self.__copy_exists:
             self.request_push()
         try:
             await self.__metadata_repo.maintain()

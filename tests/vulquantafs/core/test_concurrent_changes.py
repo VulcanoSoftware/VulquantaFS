@@ -16,6 +16,7 @@ from github import GithubException
 from tests.fakes.store import FakeStore
 from tests.vulquantafs.core.test_replication import Stack, discord_like, telegram_like
 from vulquantafs.core.api import DirectoryApi, FileApi, FileDescApi, MetaDataApi
+from vulquantafs.core.api import metadata as metadata_module
 from vulquantafs.core.api.metadata import COPY_TRUST
 from vulquantafs.core.api.removal_journal import RemovalJournal
 from vulquantafs.core.api.tree_copy import TreeCopy
@@ -596,6 +597,80 @@ class TestFoldersWithoutTheStore:
             while (tmp_path / "trees" / "x.json").exists():
                 await asyncio.sleep(0.01)
         assert [d["name"] for d in remote.document["dir"]["children"]] == [*"abc"]
+        await api.close()
+
+    async def test_an_older_write_does_not_drop_a_newer_copy(
+        self, start, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(metadata_module, "FOLDER_PUSH_PATIENCE", 0.05)
+        path = tmp_path / "trees" / "x.json"
+        gate = asyncio.Event()
+
+        class Slow(Whole):
+            async def push(self) -> None:
+                assert self.metadata is not None
+                document = self.metadata.to_dict()
+                await gate.wait()
+                self.document = document
+
+        remote = Slow()
+        api, dirs = await start(remote)
+        root = api.get_root_directory()
+        # No answer in time is no answer: it has to be on the disk.
+        await dirs.create("first", root)
+        assert path.exists()
+        await dirs.create("second", root)
+        # The write of the first one lands.
+        gate.set()
+        async with asyncio.timeout(5):
+            while path.exists():
+                await asyncio.sleep(0)
+        assert [d["name"] for d in remote.document["dir"]["children"]] == [
+            "first",
+            "second",
+        ]
+        await api.close()
+
+    async def test_a_heal_without_a_write_keeps_the_copy(self, start, tmp_path):
+        remote = Whole()
+        api, dirs = await start(remote)
+        remote.away = True
+        await dirs.create("a", api.get_root_directory())
+        after = Whole(remote.document)
+        after.away = True
+        again, _ = await start(after)
+        await again.heal()
+        assert (tmp_path / "trees" / "x.json").exists()
+        for each in (api, again):
+            await each.close()
+
+    async def test_a_client_that_leaves_does_not_mix_up_the_copies(
+        self, start, tmp_path, monkeypatch
+    ):
+        remote = Whole()
+        api, dirs = await start(remote)
+        remote.away = True
+        write, go_on = TreeCopy.write, threading.Event()
+
+        def slow(copy, document):
+            go_on.wait(5)
+            write(copy, document)
+
+        monkeypatch.setattr(TreeCopy, "write", slow)
+        root = api.get_root_directory()
+        leaving = asyncio.create_task(dirs.create("first", root))
+        await asyncio.sleep(0.1)
+        leaving.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await leaving
+        monkeypatch.setattr(TreeCopy, "write", write)
+        second = asyncio.create_task(dirs.create("second", root))
+        await asyncio.sleep(0.1)
+        go_on.set()
+        await second
+        copy = TreeCopy(str(tmp_path / "trees" / "x.json"), NAME_KEY).load()
+        assert copy is not None
+        assert [d.name for d in copy.dir.find_dirs()] == ["first", "second"]
         await api.close()
 
     async def test_a_copy_includes_what_leaves_the_journal(self, start, tmp_path):

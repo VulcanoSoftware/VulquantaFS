@@ -216,6 +216,7 @@ async def test_without_another_store_nothing_is_confirmed_in_vain(world, server,
             for i in range(3):
                 files[f"/{name}{i}"] = b"again"
                 await client.put(f"/{name}{i}", b"again")
+    await in_step(server, [world.projects["me/tree"]], files)
     assert await server.stop() == 0
     lose_data(server)
     await server.start()

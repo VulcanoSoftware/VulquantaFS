@@ -299,7 +299,7 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
             ) from first_error
 
         winner, tree = selected
-        self._loaded_revision = next(
+        self._loaded_revision = tree.revision or next(
             (dated.revision for store, dated in candidates if store is winner), None
         )
         for store, _ in candidates:
