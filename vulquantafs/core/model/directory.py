@@ -49,6 +49,11 @@ class TGFSFileRef:
         default_factory=set, compare=False, repr=False
     )
 
+    # The places it had before, as ``(folder, name)``, for the same reason.
+    former_places: Set[Tuple[str, str]] = field(
+        default_factory=set, compare=False, repr=False
+    )
+
     _lock: Optional[asyncio.Lock] = field(default=None, compare=False, repr=False)
 
     @property

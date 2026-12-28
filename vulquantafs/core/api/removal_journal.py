@@ -49,12 +49,17 @@ class RemovalJournal:
         self, ref: TGFSFileRef, where: str | None = None, name: str | None = None
     ) -> set[bytes]:
         """Every form in which the stored metadata may still hold ``ref``:
-        with an older descriptor, or without its store (a tree store's file
-        names have no room for it). ``where`` and ``name`` for the same file
-        in another place."""
-        where = ref.location.absolute_path if where is None else where
+        with an older descriptor, under an older name, or without its store (a
+        tree store's file names have no room for it). ``where`` and ``name``
+        for the same file in another place only."""
+        places = (
+            {(ref.location.absolute_path, ref.name), *ref.former_places}
+            if where is None
+            else {(where, name or ref.name)}
+        )
         return {
-            self._fingerprint(where, name or ref.name, message_id, store)
+            self._fingerprint(folder, called, message_id, store)
+            for folder, called in places
             for message_id, recorded in {(ref.message_id, ref.store), *ref.former}
             for store in (recorded, None)
         }

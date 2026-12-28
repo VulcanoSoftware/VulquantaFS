@@ -27,7 +27,11 @@ from vulquantafs.core.repository.impl.metadata.github_repo.gh_directory import (
     GithubDirectory,
 )
 from vulquantafs.core.repository.interface import IMetaDataRepository
-from vulquantafs.errors import FileOrDirectoryDoesNotExist, TechnicalError
+from vulquantafs.errors import (
+    FileOrDirectoryAlreadyExists,
+    FileOrDirectoryDoesNotExist,
+    TechnicalError,
+)
 
 
 @pytest.fixture
@@ -232,9 +236,14 @@ class TestAfterACrash:
             assert self.names((await started(a=1))[0]) == {"a": 1}
             raise TechnicalError("no store took it")
 
-        api.push = crash
-        await files.move(root.find_file("a"), root, "b")
+        push, api.push = api.push, crash
+        moved = await files.move(root.find_file("a"), root, "b")
         assert self.names((await started(a=1))[0]) == {"a": 1}
+        # Removed under the new name, it does not come back under the old.
+        api.push = push
+        moved = await files.move(moved, root, "c")
+        await files.rm(moved)
+        assert self.names((await started(a=1))[0]) == {}
 
     async def test_renaming_a_file_to_its_own_name_keeps_it(self, started):
         api, files, _ = await started(a=1)
@@ -333,6 +342,24 @@ class TestGithubFolders:
         await asyncio.gather(root.acreate_dir("new"), repo.push_full())
         assert paths == [{"new/.gitkeep"}]
 
+    async def test_already_there_is_said_once_it_is(self, ghc):
+        """Parallel SFTP transfers into a new folder all make it. Those that
+        were told that it exists could not find it yet, and failed."""
+        root = GithubDirectory(ghc, "root", None)
+        api = DirectoryApi(Mock(spec=MetaDataApi), Mock(spec=FileApi), Mock())
+        answer = threading.Event()
+        ghc.repo.create_file.side_effect = lambda **_: answer.wait(5)
+        first = asyncio.create_task(api.create("new", root))
+        await asyncio.sleep(0.02)
+        second = asyncio.create_task(api.create("new", root))
+        await asyncio.sleep(0.02)
+        assert not second.done()
+        answer.set()
+        await first
+        with pytest.raises(FileOrDirectoryAlreadyExists):
+            await second
+        assert [d.name for d in root.find_dirs()] == ["new"]
+
     async def test_no_folder_is_made_in_one_that_is_going_away(self, ghc):
         root = GithubDirectory(ghc, "root", None)
         folder = root.create_dir_skip_github_ops("a")
@@ -356,9 +383,15 @@ class TestGithubFolders:
         heard: list = []
         ghc.repo.get_git_ref.side_effect = GithubException(403, "no")
 
+        fr = folder.attach_file_ref("x", 1)
+
         def moved(old, new):
             heard.append((old, new, [d.name for d in root.find_dirs()]))
+            if new == "/b":
+                fr.repoint(2, {}, None)
 
         with pytest.raises(GithubException):
             await folder.move_to_async(root, "b", moved)
         assert heard == [("/a", "/b", ["b"]), ("/b", "/a", ["a"])]
+        # The reference that has to be replaced is still in the old folder.
+        assert [u.committed_path for u in ghc.pending_ref_updates] == ["a/x.1"]

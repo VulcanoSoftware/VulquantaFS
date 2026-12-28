@@ -427,6 +427,11 @@ class FileApi:
             except Exception:
                 self._metadata_api.end_move(move)
                 raise
+            moved_fr.former = {*fr.former}
+            moved_fr.former_places = {
+                *fr.former_places,
+                (from_dir.absolute_path, fr.name),
+            }
             self.on_moved(old_path, f"{where.absolute_path}/{moved_fr.name}")
             if stored := where.file_refs_persist_on_create:
                 # The old name goes later, in a batch.

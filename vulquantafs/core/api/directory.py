@@ -31,6 +31,21 @@ class DirectoryApi:
         return self.__metadata_api.get_root_directory()
 
     async def create(self, name: str, under: TGFSDirectory) -> TGFSDirectory:
+        """A new directory; ``FileOrDirectoryAlreadyExists`` when there is one.
+
+        That answer waits for a creation that is under way: whoever gets it
+        goes on to use the directory."""
+        while True:
+            try:
+                return await self._create(name, under)
+            except FileOrDirectoryAlreadyExists:
+                settled = getattr(under, "pending_dir_settled", None)
+                waited = await settled(name) if settled is not None else False
+                if not waited or under.find_dirs([name]):
+                    raise
+                # The other creation failed: try it ourselves.
+
+    async def _create(self, name: str, under: TGFSDirectory) -> TGFSDirectory:
         # A backend whose placeholder write blocks (GitHub) offers an async
         # variant that keeps its retry pauses off the event loop.
         acreate = getattr(under, "acreate_dir", None)
@@ -49,17 +64,12 @@ class DirectoryApi:
 
         Parallel transfers into a new folder all start by creating it. The
         one that comes second waits for the first instead of failing."""
-        while True:
-            try:
-                return await self.create(name, under)
-            except FileOrDirectoryAlreadyExists:
-                settled = getattr(under, "pending_dir_settled", None)
-                waited = await settled(name) if settled is not None else False
-                if found := under.find_dirs([name]):
-                    return found[0]
-                if not waited:
-                    raise
-                # The other creation failed: try it ourselves.
+        try:
+            return await self.create(name, under)
+        except FileOrDirectoryAlreadyExists:
+            if found := under.find_dirs([name]):
+                return found[0]
+            raise
 
     @staticmethod
     def ls(directory: TGFSDirectory) -> List[TGFSDirectory | TGFSFileRef]:

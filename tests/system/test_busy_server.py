@@ -6,6 +6,8 @@ that sends a file again when it failed.
 """
 
 import asyncio
+import contextlib
+import itertools
 import random
 import time
 from collections import Counter
@@ -13,10 +15,11 @@ from typing import Dict, List
 
 import pytest
 
-from tests.system.harness import UNKNOWN, Refused, clients, queue_is_empty
+from tests.system.harness import UNKNOWN, Refused, queue_is_empty, sftp, webdav
 from tests.system.world import DOWN_REFUSES, DOWN_SILENT
 
 ATTEMPTS = 12
+# As FileZilla does it: over SFTP every transfer has a connection of its own.
 SESSIONS = 6
 
 
@@ -30,6 +33,15 @@ def make_files(rng: random.Random, count: int) -> Dict[str, bytes]:
         folder = f"/map {i % 7}" if i % 3 else f"/map {i % 7}/dieper é"
         files[f"{folder}/bestand-{i:04d} (1).bin"] = rng.randbytes(size)
     return files
+
+
+@contextlib.asynccontextmanager
+async def all_sessions(server):
+    """Per protocol the connections its sessions use."""
+    async with contextlib.AsyncExitStack() as stack:
+        dav = await stack.enter_async_context(webdav(server))
+        ssh = [await stack.enter_async_context(sftp(server)) for _ in range(SESSIONS)]
+        yield [[dav] * SESSIONS, ssh]
 
 
 async def ensure_folder(client, path: str) -> None:
@@ -61,9 +73,8 @@ async def upload_all(connections, files: Dict[str, bytes], failures: Counter) ->
                 pytest.fail(f"{path} failed {ATTEMPTS} times: {failures}")
 
     async with asyncio.TaskGroup() as group:
-        for client in connections:
-            for _ in range(SESSIONS):
-                group.create_task(session(client))
+        for client in itertools.chain(*connections):
+            group.create_task(session(client))
 
 
 async def complete_or_absent(client, path: str, size: int) -> None:
@@ -85,7 +96,7 @@ async def check_all(connections, files: Dict[str, bytes], steady: bool = True) -
     for path, data in files.items():
         folder, name = path.rsplit("/", 1)
         expected.setdefault(folder, {})[name] = len(data)
-    for client in connections:
+    for client, *_ in connections:
         for folder, names in expected.items():
             found = await client.list(folder)
             sizes = {name: size for name, size in found.items() if size is not None}
@@ -111,9 +122,9 @@ async def check_all(connections, files: Dict[str, bytes], steady: bool = True) -
                 wrong.append(f"{path}: {len(data)} of {len(files[path])} bytes")
 
     async with asyncio.TaskGroup() as group:
-        for client in connections:
+        for protocol in connections:
             waiting = list(files)
-            for _ in range(SESSIONS):
+            for client in protocol:
                 group.create_task(session(client, waiting))
     assert not wrong
 
@@ -142,8 +153,7 @@ async def test_every_file_arrives_intact(world, server, outage):
         for service in affected:
             service.down = None
 
-    async with clients(server) as connections:
-        both = list(connections.values())
+    async with all_sessions(server) as both:
         started = time.monotonic()
         async with asyncio.TaskGroup() as group:
             group.create_task(trouble())
@@ -166,5 +176,5 @@ async def test_every_file_arrives_intact(world, server, outage):
     # And so does the metadata, also for a server that starts afresh.
     assert await server.stop() == 0
     await server.start()
-    async with clients(server) as connections:
-        await check_all(list(connections.values()), files)
+    async with all_sessions(server) as both:
+        await check_all(both, files)

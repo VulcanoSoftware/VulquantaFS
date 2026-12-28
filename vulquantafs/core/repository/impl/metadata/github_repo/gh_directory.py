@@ -452,6 +452,19 @@ class GithubConfig:
         repr=False,
     )
 
+    def follow_move(self, old_prefix: str, new_prefix: str) -> None:
+        """What still has to leave the repository moved along."""
+
+        def moved(path: str) -> str:
+            inside = path.startswith(f"{old_prefix}/")
+            return new_prefix + path[len(old_prefix) :] if inside else path
+
+        drops = [moved(path) for path in self.pending_drops]
+        self.pending_drops.clear()
+        self.pending_drops.update(drops)
+        for update in self.pending_ref_updates:
+            update.committed_path = moved(update.committed_path)
+
     async def write(self, fn: Callable[..., T], *args) -> T:
         """Run the blocking GitHub write ``fn`` off the event loop, after
         the writes queued before it."""
@@ -967,18 +980,10 @@ class GithubDirectory(TGFSDirectory):
             except BaseException:
                 self._undo_move(*before[:2])
                 notify(new_path, old_path)
+                # What was noted meanwhile has the path that did not come.
+                self._ghc.follow_move(new_prefix, old_prefix)
                 raise
-
-            # What still has to leave the repository moved along.
-            def moved(path: str) -> str:
-                inside = path.startswith(f"{old_prefix}/")
-                return new_prefix + path[len(old_prefix) :] if inside else path
-
-            drops = [moved(path) for path in self._ghc.pending_drops]
-            self._ghc.pending_drops.clear()
-            self._ghc.pending_drops.update(drops)
-            for update in self._ghc.pending_ref_updates:
-                update.committed_path = moved(update.committed_path)
+            self._ghc.follow_move(old_prefix, new_prefix)
 
     @staticmethod
     def _commit(change: Callable[..., None], *args: Any) -> None:

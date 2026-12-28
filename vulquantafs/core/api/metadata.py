@@ -99,8 +99,8 @@ class MetaDataApi:
             for ref in directory.find_files():
                 refs[journal.fingerprint(ref)] = ref
         for _, old, new in moves:
-            if refs.keys() & new and (left := refs.keys() & old):
-                ref = refs.pop(left.pop())
+            for left in refs.keys() & old if refs.keys() & new else ():
+                ref = refs.pop(left)
                 self.__remove_checkpoint = journal.add(ref)
                 ref.location.unlink_file_ref(ref)
                 self.__schedule_removal_flush()
