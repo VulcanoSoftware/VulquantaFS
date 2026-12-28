@@ -204,6 +204,9 @@ def _signals_belong_to_shutdown():
     yield
 
 
+KEEP_ALIVE_S = 75
+
+
 async def run_server(app, host: str, port: int, name: str):
     """Run a server with proper configuration"""
     logger = logging.getLogger(__name__)
@@ -215,6 +218,9 @@ async def run_server(app, host: str, port: int, name: str):
         port=port,
         loop="none",
         log_level="info",
+        # Uvicorn's own 5 seconds end a connection between two requests of a
+        # client that is busy elsewhere, sometimes just as it sends the next.
+        timeout_keep_alive=KEEP_ALIVE_S,
     )
     server = Server(config=server_config)
     server.capture_signals = _signals_belong_to_shutdown  # type: ignore[method-assign]

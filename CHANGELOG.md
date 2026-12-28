@@ -120,6 +120,8 @@ the fact on the commits that shipped them.
   416. `Last-Modified` is a valid HTTP date.
 - A listing no longer shows a size of 0 for a file whose store does not answer:
   it shows the recorded size, or none.
+- An idle WebDAV connection stays open for 75 seconds instead of 5, which ended
+  it between two requests of a client that paused.
 - WebDAV: `PROPFIND` without a depth or with an infinite one, copying over an
   existing folder, and `COPY` with `Depth: 0`.
 - Security findings from CodeQL: WebDAV request bodies are parsed without

@@ -1,5 +1,6 @@
 """What a WebDAV client gets back for the ways it can ask for a file."""
 
+import asyncio
 import email.utils
 import os
 import time
@@ -80,3 +81,20 @@ async def test_a_folder_is_not_a_download(world, server):
         dav = c["webdav"]
         async with dav.session.get(f"{dav.base}/") as resp:
             assert resp.status == 405
+
+
+async def test_a_connection_survives_a_pause(world, server):
+    """The server hung up after five seconds, at times just when the client
+    sent its next request."""
+    reader, writer = await asyncio.open_connection("127.0.0.1", server.http)
+    request = b"OPTIONS /webdav/ HTTP/1.1\r\nHost: x\r\n\r\n"
+    for pause in (6, 0):
+        writer.write(request)
+        assert (await reader.readline()).startswith(b"HTTP/1.1 ")
+        await asyncio.sleep(pause)
+        length = 0
+        while line := (await reader.readline()).strip().lower():
+            if line.startswith(b"content-length:"):
+                length = int(line.split(b":")[1])
+        await reader.readexactly(length)
+    writer.close()
