@@ -83,6 +83,12 @@ class TGFSFileRef:
     # under the old name ends up there.
     successor: Optional["TGFSFileRef"] = field(default=None, compare=False, repr=False)
 
+    # Other files stored under the same name, which this one was chosen over.
+    # When this one turns out to have been removed, the name is theirs.
+    shadows: List["TGFSFileRef"] = field(
+        default_factory=list, compare=False, repr=False
+    )
+
     # How often its content changed: what was read before may miss a version.
     changes: int = field(default=0, compare=False, repr=False)
 

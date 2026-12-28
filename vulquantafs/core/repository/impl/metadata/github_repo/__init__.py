@@ -112,6 +112,12 @@ def _blob_sha(content: str) -> str:
     ).hexdigest()
 
 
+def _has_shadows(directory: TGFSDirectory) -> bool:
+    return any(fr.shadows for fr in directory.find_files()) or any(
+        _has_shadows(child) for child in directory.find_dirs()
+    )
+
+
 class GithubRepoMetadataRepository(IMetaDataRepository):
     supports_upload_journal = True
 
@@ -248,6 +254,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                     store=fr.store,
                     stat=fr.stat,
                     stat_epoch=fr.stat_epoch,
+                    shadows=fr.shadows,
                 )
             )
 
@@ -1023,7 +1030,9 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         # during the read fails the load anyway; an empty repository has no
         # head and simply dates as unknown.
         metadata.revision = head.epoch if head else None
-        if head is not None:
+        # A copy has room for one file per name; with two of them stored, which
+        # one was removed only shows later.
+        if head is not None and not _has_shadows(root_dir):
             await asyncio.to_thread(
                 self._snapshot.save,
                 self._ghc.repo_name,
@@ -1227,18 +1236,28 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         until a full sync removes it; of two segments for one name the
         freshest wins -- the highest descriptor id, then the one that
         carries mirror copies.
+
+        The other one is kept with it: an older file may have been given the
+        name of a newer one that was removed.
         """
         existing = directory.find_files([name])
+        shadows: list[TGFSFileRef] = []
         if existing:
             current = existing[0]
             if (message_id, bool(mirrors)) <= (
                 current.message_id,
                 bool(current.mirrors),
             ):
+                current.shadows.append(
+                    TGFSFileRef(message_id, name, directory, mirrors=mirrors)
+                )
                 return
             directory.files.remove(current)
+            shadows = [current, *current.shadows]
+            current.shadows = []
         fr = directory.attach_file_ref(name, message_id)
         fr.mirrors = mirrors
+        fr.shadows = shadows
 
     def _build_from_tree(
         self, entries: Sequence[_TreeEntry], root: GithubDirectory

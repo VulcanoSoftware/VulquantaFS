@@ -79,8 +79,22 @@ class MetaDataApi:
                     directory = pending.pop()
                     pending.extend(directory.find_dirs())
                     for ref in tuple(directory.find_files()):
-                        if self.__removals.fingerprint(ref) in fingerprints:
-                            directory.unlink_file_ref(ref)
+                        if self.__removals.fingerprint(ref) not in fingerprints:
+                            continue
+                        directory.unlink_file_ref(ref)
+                        left = [
+                            other
+                            for other in ref.shadows
+                            if self.__removals.fingerprint(other) not in fingerprints
+                        ]
+                        if left:
+                            best = max(
+                                left, key=lambda o: (o.message_id, len(o.mirrors))
+                            )
+                            named = directory.attach_file_ref(
+                                best.name, best.message_id
+                            )
+                            named.mirrors = dict(best.mirrors)
                 self.__schedule_removal_flush()
         self.__restore_uploads()
         if self.__removals is not None:

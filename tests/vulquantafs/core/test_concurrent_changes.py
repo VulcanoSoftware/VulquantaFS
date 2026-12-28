@@ -347,6 +347,31 @@ class TestAfterACrash:
             for stored in ({"a": 1}, {"a": 1, "b": 1}, {name: 1}):
                 assert self.names((await started(**stored))[0]) == {name: 1}
 
+    async def test_an_older_file_gets_the_name_of_a_removed_one(self, started):
+        """Both were stored under that name after a crash. The newer one won,
+        was found to be removed, and the name was gone altogether."""
+        ghc = GithubConfig(gh=Mock(), repo_name="o/r", repo=Mock(), commit="main")
+        repo = GithubRepoMetadataRepository.__new__(GithubRepoMetadataRepository)
+        repo._ghc = ghc
+        api, files, _ = await started(a=9, b=1)
+        root = api.get_root_directory()
+        await files.rm(root.find_file("a"))
+        await files.move(root.find_file("b"), root, "a")
+        for order in ((1, 9), (9, 1)):
+            again, _, _ = await started(uploads=False)
+            tree = GithubDirectory(ghc, "root", None)
+            for message_id in order:
+                repo._attach_loaded_ref(tree, "a", message_id, {"dc:9": 5})
+            assert self.names(Mock(get_root_directory=lambda: tree)) == {"a": 9}
+
+            async def get(tree=tree):
+                return TGFSMetadata(tree)
+
+            again._MetaDataApi__metadata_repo.get = get
+            await again.init()
+            assert self.names(again) == {"a": 1}
+            assert again.get_root_directory().find_file("a").mirrors == {"dc:9": 5}
+
     async def test_a_name_that_moved_on_is_not_removed(self, started):
         api, files, _ = await started(a=1)
         root = api.get_root_directory()

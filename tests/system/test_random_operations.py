@@ -174,3 +174,27 @@ async def test_the_server_agrees_with_a_dictionary(world, server, seed):
         await queue_is_empty(server)
         world.telegram.down = "refuses"
         await everyone(lambda tree: tree.check(connections))
+
+
+async def test_an_older_file_takes_the_name_of_a_removed_one(world, server):
+    """For a moment both are stored under it. The removed one, being newer,
+    won after a crash and took the name along; a second start read that from
+    the local copy of the tree."""
+    async with clients(server) as connections:
+        dav = connections["webdav"]
+        await dav.put("/old", b"kept")
+        await dav.put("/name", b"gone")
+        repo = world.repos["me/tree"]
+        while len([p for p in repo.paths() if "/" not in p]) < 2:
+            await asyncio.sleep(0.05)
+        # Uploads and renames are committed at once, removals wait a little.
+        await dav.remove("/name")
+        await dav.rename("/old", "/name")
+        while len([p for p in repo.paths() if p.startswith("name.")]) < 2:
+            await asyncio.sleep(0.01)
+    for _ in range(3):
+        await server.kill()
+        await server.start()
+        async with clients(server) as connections:
+            assert await connections["webdav"].get("/name") == b"kept"
+            assert await connections["sftp"].list("/") == {"name": 4}
