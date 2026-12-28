@@ -87,8 +87,12 @@ jobs:
         include:
         - name: load
           tests: tests/system/test_busy_server.py
+        - name: crash
+          tests: tests/system/test_power_cut.py
         - name: rest
-          tests: tests/system --ignore tests/system/test_busy_server.py
+          tests: >-
+            tests/system --ignore tests/system/test_busy_server.py
+            --ignore tests/system/test_power_cut.py
 
     steps:
     - uses: actions/checkout@v5

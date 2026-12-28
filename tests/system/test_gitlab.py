@@ -78,6 +78,10 @@ async def test_nothing_is_lost_while_gitlab_is_away(world, server, primary, kind
             for i in range(first, 8, 2):
                 files[f"/voor/{protocol}-{i}"] = data = b"new" * (i + 1) * 100
                 await client.put(f"/voor/{protocol}-{i}", data)
+            files[f"/voor/{protocol}-leeg"] = b""
+            await client.put(f"/voor/{protocol}-leeg", b"")
+            await client.put(f"/voor/{protocol}-toch-niet", b"no")
+            await client.remove(f"/voor/{protocol}-toch-niet")
             files[f"/voor/{first}"] = b"over"
             await client.put(f"/voor/{first}", b"over")
             files[f"/voor/{protocol}"] = files.pop(f"/voor/{first + 2}")

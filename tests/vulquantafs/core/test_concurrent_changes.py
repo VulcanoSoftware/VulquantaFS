@@ -28,10 +28,6 @@ from vulquantafs.core.repository.impl.metadata.github_repo.gh_directory import (
     GithubConfig,
     GithubDirectory,
 )
-from vulquantafs.core.repository.impl.metadata.replicated import (
-    MetadataStore,
-    ReplicatedMetadataRepository,
-)
 from vulquantafs.core.repository.interface import IMetaDataRepository
 from vulquantafs.errors import (
     FileOrDirectoryAlreadyExists,
@@ -233,50 +229,47 @@ class TestWhileACopyIsMade:
         assert [m.text for m in stack.primary.messages.values() if m.text] == before
 
 
-async def test_a_folder_move_does_not_wait_for_a_copy_of_the_metadata(tmp_path):
-    """Renaming a folder failed for as long as a copy on GitLab was away."""
+async def test_an_upload_is_removed_before_it_reached_the_metadata(tmp_path):
+    """That needs the metadata store no more than either of the two."""
 
-    class Store(IMetaDataRepository):
+    class Away(Remote):
         def __init__(self) -> None:
-            super().__init__()
-            self.away, self.full = False, 0
+            super().__init__({})
+            self.pushed: list = []
+            self.answer = asyncio.Event()
 
-        async def get(self):
-            return TGFSMetadata(TGFSDirectory.root_dir())
-
-        async def push(self):
-            if self.away:
-                raise TechnicalError("away")
+        async def push_upload_refs(self, refs, *, full=False):
+            self.pushed.append([ref.name for ref in refs])
+            await self.answer.wait()
 
         async def push_full(self):
-            await self.push()
-            self.full += 1
+            raise TechnicalError("away")
 
-    primary, copy = Store(), Store()
-    layer = ReplicatedMetadataRepository(
-        [MetadataStore("primary", primary, primary=True), MetadataStore("copy", copy)]
+    remote = Away()
+    uploads = UploadJournal(str(tmp_path / "uploads.sqlite3"), None)
+    removals = RemovalJournal(str(tmp_path / "removals.sqlite3"), None)
+    api = MetaDataApi(
+        remote, push_mode="coalesced", upload_journal=uploads, removal_journal=removals
     )
-    journal = RemovalJournal(str(tmp_path / "removals.sqlite3"), None)
-    api = MetaDataApi(layer, push_mode="coalesced", removal_journal=journal)
     await api.init()
-    assert layer._initial_push is not None
-    await layer._initial_push
-    assert api.defer_removal(api.get_root_directory().create_file_ref("a", 1))
-    copy.away, primary.full = True, 0
-    await api.settle_removals()
-    await api.settle_removals()
-    assert primary.full == 1
-    # The copy still has to hear of it.
-    assert journal.load()[1]
-    with pytest.raises(TechnicalError, match="copy"):
-        await api.flush_removals()
-    primary.away = True
-    assert api.defer_removal(api.get_root_directory().create_file_ref("b", 2))
-    with pytest.raises(TechnicalError, match="away"):
-        await api.settle_removals()
-    primary.away = copy.away = False
-    await api.flush_removals()
-    assert journal.load() == (0, set())
+    root = api.get_root_directory()
+    first = api.stage_upload(root, "first", 1, {}, None)
+    assert first is not None
+    async with asyncio.timeout(5):
+        while not remote.pushed:
+            await asyncio.sleep(0.01)
+    # On its way to the store right now.
+    assert api.defer_removal(first)
+    assert uploads.load() == [] and len(removals.load()[1]) == 1
+    # Takes over the number of the entry; the answer is not about this one.
+    assert api.stage_upload(root, "second", 2, {}, None) is not None
+    remote.answer.set()
+    remote.answer = asyncio.Event()
+    async with asyncio.timeout(5):
+        while len(remote.pushed) < 2:
+            await asyncio.sleep(0.01)
+    assert remote.pushed == [["first"], ["second"]]
+    assert [entry.name for entry in uploads.load()] == ["second"]
     await api.close()
 
 
@@ -621,6 +614,35 @@ class TestGithubFolders:
             await folder.delete_async()
             assert root.find_dirs() == []
         assert len(threads) == 2 and threading.main_thread() not in threads
+
+    async def test_a_move_leaves_removed_files_behind(self, ghc, monkeypatch):
+        """Their journal has the old path, so nothing would find them."""
+        paths = ["x.1", "x.2", "gone.3", "now.4", ".gitkeep", "sub/gone.5", ".other"]
+        ghc.repo.get_git_tree.return_value.tree = [
+            Mock(path=f"a/{path}", type="blob", sha="s", mode="100644")
+            for path in paths
+        ]
+        root = GithubDirectory(ghc, "root", None)
+        folder = root.create_dir_skip_github_ops("a")
+        folder.create_dir_skip_github_ops("sub")
+        folder.attach_file_ref("x", 2)
+        # Has another descriptor, which GitHub does not know yet.
+        folder.attach_file_ref("now", 4).former.add((4, None))
+        folder.find_file("now").message_id = 6
+        written: list = []
+        monkeypatch.setattr(
+            gh_directory,
+            "commit_tree_overlay",
+            lambda repo, branch, overlay, message: written.extend(
+                element._identity for element in overlay
+            ),
+        )
+        await folder.move_to_async(root, "b")
+        gone = {e["path"] for e in written if e.get("sha", 1) is None}
+        assert gone == {f"a/{path}" for path in paths}
+        there = {e["path"] for e in written if e.get("sha", 1) is not None}
+        expected = {"b/x.2", "b/now.4", "b/.gitkeep", "b/.other", "b/sub/.gitkeep"}
+        assert there == expected
 
     @pytest.mark.parametrize("change", ["move", "delete"])
     async def test_a_failed_change_changes_nothing(self, ghc, change):

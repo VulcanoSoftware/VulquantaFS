@@ -1000,6 +1000,7 @@ class GithubDirectory(TGFSDirectory):
                     # Removed, with what is above it, while this waited.
                     raise FileOrDirectoryDoesNotExist(folder.absolute_path)
             old_path = self.absolute_path
+            files = self._files_below()
             waiting = {*self._ghc.pending_drops}, len(self._ghc.pending_ref_updates)
             before = self._begin_move(new_parent, new_name)
             new_path = self.absolute_path
@@ -1009,7 +1010,11 @@ class GithubDirectory(TGFSDirectory):
             old_prefix, new_prefix = before[2], self._github_path
             try:
                 await self._ghc.write(
-                    self._commit, self._move_github_directory, old_prefix, new_prefix
+                    self._commit,
+                    self._move_github_directory,
+                    old_prefix,
+                    new_prefix,
+                    files,
                 )
             except BaseException:
                 self._undo_move(*before[:2])
@@ -1124,11 +1129,12 @@ class GithubDirectory(TGFSDirectory):
     def move_to(
         self, new_parent: TGFSDirectory, new_name: Optional[str] = None
     ) -> None:
+        files = self._files_below()
         before = self._begin_move(new_parent, new_name)
         if before is None:
             return
         try:
-            self._move_github_directory(before[2], self._github_path)
+            self._move_github_directory(before[2], self._github_path, files)
         except Exception:
             self._undo_move(*before[:2])
             raise
@@ -1185,7 +1191,28 @@ class GithubDirectory(TGFSDirectory):
             if e.type == "blob" and f"{above}{e.path}/".startswith(f"{prefix}/")
         ]
 
-    def _move_github_directory(self, old_prefix: str, new_prefix: str) -> None:
+    def _files_below(self) -> list[tuple[str, str, Set[int]]]:
+        """Folder path, name and descriptor ids of every file in here. A file
+        may still be stored under a descriptor it had before."""
+        found = [
+            (
+                self._github_path,
+                fr.name,
+                {fr.message_id, *(id_ for id_, _ in fr.former)},
+            )
+            for fr in self.find_files()
+        ]
+        for child in self.find_dirs():
+            if isinstance(child, GithubDirectory):
+                found += child._files_below()
+        return found
+
+    def _move_github_directory(
+        self,
+        old_prefix: str,
+        new_prefix: str,
+        files: Sequence[tuple[str, str, Set[int]]],
+    ) -> None:
         """Re-path this directory's subtree in a commit that names only the
         moved entries.
 
@@ -1197,14 +1224,46 @@ class GithubDirectory(TGFSDirectory):
         commit overlays the branch's current tree) -- the whole-tree rewrite
         a single request used to carry refused with "your input was too
         large" once the repository outgrew it.
+
+        A file that is not among ``files`` was removed, which the repository
+        does not know yet. It stays behind: under its new path the journaled
+        removal would not find it after a crash.
         """
+        present = {
+            (folder, self._message_name(name), id_)
+            for folder, name, ids in files
+            for id_ in ids
+        }
+
+        def removed(path: str) -> bool:
+            folder, _, segment = path.rpartition("/")
+            try:
+                name, id_, _ = parse_ref_segment(segment)
+            except ValueError:
+                return False
+            return (folder, name, id_) not in present
+
         try:
             overlay: list[InputGitTreeElement] = []
             moved = 0
-            for path, mode, sha in self._subtree_blobs(old_prefix):
+            blobs = self._subtree_blobs(old_prefix)
+            staying = {path for path, _, _ in blobs if removed(path)}
+            kept = [path for path, _, _ in blobs if path not in staying]
+            for folder in {path.rpartition("/")[0] for path in staying}:
+                if not any(path.startswith(f"{folder}/") for path in kept):
+                    # Git has no empty folders.
+                    marker = f"{new_prefix}{folder[len(old_prefix) :]}/.gitkeep"
+                    overlay.append(
+                        InputGitTreeElement(
+                            path=marker, mode="100644", type="blob", content=""
+                        )
+                    )
+            for path, mode, sha in blobs:
                 overlay.append(
                     InputGitTreeElement(path=path, mode="100644", type="blob", sha=None)
                 )
+                if path in staying:
+                    continue
                 overlay.append(
                     InputGitTreeElement(
                         path=new_prefix + path[len(old_prefix) :],
@@ -1215,7 +1274,7 @@ class GithubDirectory(TGFSDirectory):
                 )
                 moved += 1
 
-            if moved == 0:
+            if not overlay:
                 return
 
             commit_tree_overlay(

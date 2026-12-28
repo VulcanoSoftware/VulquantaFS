@@ -1136,6 +1136,9 @@ class TestGithubDirectory:
         root.children.extend([src, dest])
         moving = GithubDirectory(mock_ghc, "moving", src)
         src.children.append(moving)
+        sub = GithubDirectory(mock_ghc, "sub", moving)
+        moving.children.append(sub)
+        sub.attach_file_ref("note.txt", 7)
 
         moving.move_to(dest)
 

@@ -175,6 +175,15 @@ class TestWriteHandle:
 
         ops.upload_from_stream.assert_not_awaited()
 
+    async def test_an_empty_new_file_is_journaled(self, ops, mocker):
+        """It was the only upload that a restart could lose."""
+        ops.touch = mocker.AsyncMock()
+        handle = WriteHandle(
+            ops, "/file.bin", buffer_max_bytes=1024, create_empty_on_close=True
+        )
+        await handle.close()
+        ops.touch.assert_awaited_once_with("/file.bin", journal_file_ref=True)
+
     @pytest.mark.parametrize("exists", [True, False])
     async def test_a_refused_write_changes_nothing(self, ops, mocker, exists):
         """CLOSE took the handle for an upload of an empty file."""

@@ -225,6 +225,11 @@ class FakeGitlab(GitObjects):
                 "encoding": "base64",
                 "content": content,
             }
+        if method == "PUT" and data["branch"] in self.refs:
+            there = self._blob_at(self._tree_of(data["branch"]), path)
+            if there and self.blobs[there] == data["content"].encode():
+                # Not so for an action of a commit, which may change nothing.
+                raise Refused(400, "The file has not changed")
         action = {"POST": "create", "PUT": "update", "DELETE": "delete"}[method]
         self._apply(data, [{**data, "action": action, "file_path": path}])
         if method == "DELETE":

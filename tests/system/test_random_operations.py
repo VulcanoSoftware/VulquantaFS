@@ -172,6 +172,29 @@ async def test_the_server_agrees_with_a_dictionary(world, server, seed):
         await everyone(lambda tree: tree.check(connections))
 
 
+@layouts(["1"], fewer=["1"])
+async def test_what_was_removed_does_not_move_along(world, server, seed):
+    """Removals reach the metadata store later than the folder's new name."""
+    for turn in range(3):
+        async with clients(server) as connections:
+            dav = connections["webdav"]
+            await dav.mkdir(f"/{turn}")
+            await dav.mkdir(f"/{turn}/leeg")
+            for name in ("a", "b", "leeg/c"):
+                await dav.put(f"/{turn}/{name}", b"data")
+            await asyncio.sleep(1.5)
+            for name in ("a", "leeg/c"):
+                await dav.remove(f"/{turn}/{name}")
+            await dav.rename(f"/{turn}", f"/{turn}-nieuw")
+        await server.kill()
+        await server.start()
+        async with clients(server) as connections:
+            dav = connections["webdav"]
+            assert await dav.list(f"/{turn}-nieuw") == {"b": 4, "leeg": None}
+            assert await dav.list(f"/{turn}-nieuw/leeg") == {}
+            assert await dav.get(f"/{turn}-nieuw/b") == b"data"
+
+
 async def test_an_older_file_takes_the_name_of_a_removed_one(world, server):
     """For a moment both are stored under it. The removed one, being newer,
     won after a crash and took the name along; a second start read that from

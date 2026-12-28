@@ -61,7 +61,6 @@ class MetaDataApi:
         self.__write_worker: Optional[asyncio.Task] = None
         self.__removals = removal_journal
         self.__remove_checkpoint = 0
-        self.__remove_settled = 0
         self.__remove_worker: asyncio.Task[None] | None = None
         self.__remove_closing = False
         self.__uploads = upload_journal
@@ -255,10 +254,16 @@ class MetaDataApi:
                 list(batch.values()), full=self.__upload_full_sync
             )
             self.__upload_full_sync = False
-            self.__uploads.clear(batch)
-            for id_ in batch:
-                # Unless the file got another name meanwhile.
-                self.__pending_uploads.pop(id_, None)
+            # Unless the file got another name meanwhile, or was removed: the
+            # number of its entry may be in use again.
+            done = [
+                id_
+                for id_, sent in batch.items()
+                if self.__pending_uploads.get(id_) is sent
+            ]
+            self.__uploads.clear(done)
+            for id_ in done:
+                del self.__pending_uploads[id_]
             self.request_push()
             return True
 
@@ -293,6 +298,12 @@ class MetaDataApi:
             raise FileOrDirectoryDoesNotExist(ref.name)
         self.__remove_checkpoint = self.__removals.add(ref)
         ref.location.unlink_file_ref(ref)
+        # Its upload does not have to reach the metadata stores any more.
+        waiting = [i for i, r in self.__pending_uploads.items() if r is ref]
+        if waiting and self.__uploads is not None:
+            self.__uploads.clear(waiting)
+            for id_ in waiting:
+                del self.__pending_uploads[id_]
         self.__schedule_removal_flush()
         return True
 
@@ -360,18 +371,6 @@ class MetaDataApi:
             self.__removals.clear_through(checkpoint)
             if self.__remove_checkpoint == checkpoint:
                 self.__remove_checkpoint = 0
-
-    async def settle_removals(self) -> None:
-        """Have the primary store drop what was removed.
-
-        A directory move may copy its remote subtree verbatim, and must not
-        bring earlier removals back under the new path. The other stores are
-        written from the tree itself: the move does not wait for those."""
-        async with self.__write_lock:
-            checkpoint = self.__remove_checkpoint
-            if checkpoint > self.__remove_settled:
-                await self.__metadata_repo.push_removals_to_primary()
-                self.__remove_settled = checkpoint
 
     async def flush_removals(self) -> None:
         while self.__remove_checkpoint:

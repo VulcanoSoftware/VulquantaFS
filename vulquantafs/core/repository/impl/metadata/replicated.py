@@ -418,13 +418,6 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
             # boot. Keep the journal until it has the removals as well.
             raise TechnicalError("Waiting for metadata stores: " + ", ".join(stale))
 
-    async def push_removals_to_primary(self) -> None:
-        primary = self._stores[0]
-        async with self._store_locks[primary.key]:
-            ok, error = await self._write(primary, full=True)
-        if not ok:
-            raise TechnicalError(f"Writing the metadata failed: {error}")
-
     async def store_replication_backup(self, data: bytes) -> bool:
         stored = False
         for store in self._stores:

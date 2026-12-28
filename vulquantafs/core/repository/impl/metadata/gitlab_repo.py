@@ -120,7 +120,8 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
     async def _request(
         self, method: str, url: str, *, json_body: Optional[dict] = None
     ) -> Optional[dict]:
-        """One API call; ``None`` for a 404, the parsed body otherwise."""
+        """One API call; ``None`` when the file (or project) does not exist,
+        the parsed body otherwise."""
         session = await self._ensure_session()
         ticket = await self._gate.acquire_async()
         answered = False
@@ -143,6 +144,13 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
                 if resp.status == 404:
                     return None
                 body = await resp.text()
+                if (
+                    method == "PUT"
+                    and resp.status == 400
+                    and "with this name doesn't exist" in body
+                ):
+                    # What GitLab says to an update of a file it lacks.
+                    return None
                 if resp.status >= 400:
                     raise TechnicalError(
                         f"GitLab API {method} {url.split('/api/v4/')[-1]} "

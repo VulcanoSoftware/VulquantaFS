@@ -150,10 +150,6 @@ class IMetaDataRepository(metaclass=ABCMeta):
         """
         await self.push()
 
-    async def push_removals_to_primary(self) -> None:
-        """Like :meth:`push_removals`, without the redundant copies."""
-        await self.push_removals()
-
     async def push_removals(self) -> None:
         """Persist journaled removals, which bypass incremental writes."""
         await self.push_full()

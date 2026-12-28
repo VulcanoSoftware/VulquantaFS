@@ -298,7 +298,7 @@ class WriteHandle(Handle):
                             await asyncio.gather(self._task, return_exceptions=True)
                             self._raise_if_failed()
                         if self._create_empty_on_close:
-                            await self._ops.touch(self._path)
+                            await self._ops.touch(self._path, journal_file_ref=True)
                         elif self._truncate_on_close:
                             await self._ops.truncate(self._path)
                         return

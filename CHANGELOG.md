@@ -109,6 +109,10 @@ the fact on the commits that shipped them.
   rename does not wait for GitHub either.
 - Renaming or moving a folder failed for as long as a copy of the metadata on
   GitLab could not be reached.
+- A file removed just before its folder was renamed could come back after a
+  crash.
+- A file could not be removed while its upload still waited for a metadata
+  store that was away, and an empty file sent over SFTP could be lost then.
 - With GitLab as the primary metadata store, uploads failed while it was away.
   They are journaled locally now, as they were with GitHub.
 - Moving or removing a folder with GitHub metadata no longer stops every other

@@ -698,12 +698,12 @@ class FileApi:
         message_ids, mirror_ids = await self.collect_deletable_message_ids(
             [fr], version_ids if clean_cache else None
         )
-        await self._metadata_api.flush_uploads(ref=fr)
         # A tree store drops the reference in a batch some seconds later.
         # Recorded locally first: a crash in between would bring the file
         # back, without its content if that was deleted.
         recorded = self._metadata_api.defer_removal(fr)
         if not recorded:
+            await self._metadata_api.flush_uploads(ref=fr)
             await fr.delete_async()
             await self._metadata_api.push()
         self.stats.changed(fr.location, pushed=True)
