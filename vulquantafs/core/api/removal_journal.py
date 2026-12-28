@@ -61,7 +61,8 @@ class RemovalJournal:
     ) -> set[bytes]:
         """Every form in which the stored metadata may still hold ``ref``:
         with an older descriptor, under an older name, or without its store (a
-        tree store's file names have no room for it). ``where`` and ``name``
+        tree store's file names have no room for it). The files it was chosen
+        over go with it: nobody could see that there were more. ``where`` and ``name``
         for the same file in another place only."""
         places = (
             {(ref.location.absolute_path, ref.name), *ref.former_places}
@@ -71,7 +72,11 @@ class RemovalJournal:
         return {
             self._fingerprint(folder, called, message_id, store, keyed)
             for folder, called in places
-            for message_id, recorded in {(ref.message_id, ref.store), *ref.former}
+            for message_id, recorded in {
+                (ref.message_id, ref.store),
+                *ref.former,
+                *((other.message_id, other.store) for other in ref.shadows),
+            }
             for store in (recorded, None)
         }
 
@@ -113,6 +118,16 @@ class RemovalJournal:
         if last_id is None:
             raise sqlite3.DatabaseError("The removal journal did not record an ID")
         return last_id
+
+    def keep(self, refs: Iterable[TGFSFileRef]) -> None:
+        """Forget removals that would hit ``refs``, which are there now."""
+        recorded = self.load()[1]
+        back = {f for ref in refs for f in self.names(ref) if f in recorded}
+        if back:
+            with self._connection() as db:
+                db.executemany(
+                    "DELETE FROM removes WHERE fingerprint = ?", ((f,) for f in back)
+                )
 
     def begin_move(self, ref: TGFSFileRef, where: str, name: str) -> int:
         """Record that ``ref`` is about to get another name.

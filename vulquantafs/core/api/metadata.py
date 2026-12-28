@@ -125,6 +125,12 @@ class MetaDataApi:
     def __restore_uploads(self) -> None:
         if self.__uploads is None:
             return
+        removed: set[bytes] = set()
+        if self.__removals is not None:
+            # Except where a move back was interrupted: that is a new name.
+            removed = self.__removals.load()[1]
+            for _, _, new in self.__removals.moves():
+                removed -= new
         for entry in self.__uploads.load():
             directory = self.get_root_directory()
             for part in filter(None, entry.parent.split("/")):
@@ -155,6 +161,11 @@ class MetaDataApi:
                     ref.former |= {(o.message_id, o.store) for o in (old, *old.shadows)}
             ref.mirrors = entry.mirrors
             ref.store = entry.store
+            if self.__removals and not self.__removals.names(ref).isdisjoint(removed):
+                # Removed as well, right before the server stopped.
+                directory.unlink_file_ref(ref)
+                self.__uploads.clear([entry.id])
+                continue
             self.__pending_uploads[entry.id] = ref
         if self.__pending_uploads:
             self.__schedule_upload_flush()
@@ -345,6 +356,12 @@ class MetaDataApi:
         self.__remove_checkpoint = self.__removals.add(*refs)
         self.__schedule_removal_flush()
         return True
+
+    def came_back(self, refs: Sequence[TGFSFileRef]) -> None:
+        """``refs`` got their place with their folder. One of them may have
+        been moved out of a folder of that very name before."""
+        if self.__removals is not None and self.__remove_checkpoint:
+            self.__removals.keep(refs)
 
     def begin_move(
         self, ref: TGFSFileRef, where: TGFSDirectory, name: str

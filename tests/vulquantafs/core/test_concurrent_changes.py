@@ -7,7 +7,7 @@ running server, and a server that is killed in the middle of its work.
 import asyncio
 import datetime
 import threading
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from github import GithubException
@@ -18,7 +18,12 @@ from vulquantafs.core.api import DirectoryApi, FileApi, FileDescApi, MetaDataApi
 from vulquantafs.core.api.removal_journal import RemovalJournal
 from vulquantafs.core.api.upload_journal import UploadJournal
 from vulquantafs.core.backfill import BackfillReport, backfill_file
-from vulquantafs.core.model import TGFSDirectory, TGFSFileDesc, TGFSMetadata
+from vulquantafs.core.model import (
+    TGFSDirectory,
+    TGFSFileDesc,
+    TGFSFileRef,
+    TGFSMetadata,
+)
 from vulquantafs.core.replication import ReplicationQueue, ReplicationWorker
 from vulquantafs.core.repository.impl.metadata.github_repo import (
     GithubRepoMetadataRepository,
@@ -316,6 +321,72 @@ async def test_another_store_is_another_descriptor(stack, tmp_path, store, journ
     resp = FDRepositoryResp(message_id=1, fd=fd, mirrors={}, store=store)
     await files._sync_file_ref(fr, resp)
     assert [e.store for e in journal.load()] == ([store] if journaled else [])
+    await api.close()
+
+
+def journaled(tmp_path, remote: "Remote") -> MetaDataApi:
+    return MetaDataApi(
+        remote,
+        push_mode="coalesced",
+        upload_journal=UploadJournal(str(tmp_path / "uploads.sqlite3"), None),
+        removal_journal=RemovalJournal(str(tmp_path / "removals.sqlite3"), None),
+    )
+
+
+async def test_a_file_goes_with_all_that_is_stored_under_its_name(tmp_path):
+    """The next one took its place after a restart."""
+    api = journaled(tmp_path, Remote({}))
+    await api.init()
+    root = api.get_root_directory()
+    ref = root.create_file_ref("a", 9)
+    ref.shadows.append(TGFSFileRef(4, "a", root))
+    assert api.defer_removal(ref)
+    await api.close()
+    again = journaled(tmp_path, Remote({"a": 4}))
+    await again.init()
+    assert again.get_root_directory().find_files() == []
+    await again.close()
+
+
+async def test_a_file_returns_with_a_folder(stack: Stack, tmp_path):
+    """Moved out of ``/x``, and the folder it went to became ``/x``."""
+    remote = Remote({})
+    remote.push_upload_refs = AsyncMock()  # type: ignore[method-assign]
+    api = journaled(tmp_path, remote)
+    await api.init()
+    root = api.get_root_directory()
+    x, y = root.create_dir("x"), root.create_dir("y")
+    assert api.stage_upload(x, "a", 1, {}, None)
+    files = FileApi(api, FileDescApi(stack.fd_repo, stack.fc_repo), stack.primary)
+    await files.move(x.find_file("a"), y)
+    journal = RemovalJournal(str(tmp_path / "removals.sqlite3"), None)
+    assert not journal.names(TGFSFileRef(1, "a", x)).isdisjoint(journal.load()[1])
+    root.children.remove(x)
+    await DirectoryApi(api, files, stack.primary).move(y, root, "x")
+    here = root.find_dir("x").find_file("a")
+    assert journal.names(here).isdisjoint(journal.load()[1])
+    await api.close()
+
+
+async def test_a_removal_wins_from_the_upload_it_interrupted(tmp_path):
+    root = TGFSDirectory.root_dir()
+    uploads = UploadJournal(str(tmp_path / "uploads.sqlite3"), None)
+    removals = RemovalJournal(str(tmp_path / "removals.sqlite3"), None)
+    gone, back, b = (
+        root.create_file_ref(name, i) for i, name in enumerate(("gone", "back", "b"), 1)
+    )
+    uploads.add(gone)
+    removals.add(gone)
+    # Moved back to where it was, but not to the end.
+    removals.add(back)
+    b.message_id = back.message_id
+    removals.begin_move(b, root.absolute_path, "back")
+    uploads.add(back)
+    uploads.close()
+    removals.close()
+    api = journaled(tmp_path, Remote({}))
+    await api.init()
+    assert [ref.name for ref in api.get_root_directory().find_files()] == ["back"]
     await api.close()
 
 
