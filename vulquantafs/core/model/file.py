@@ -340,6 +340,9 @@ class TGFSFileDesc:
     # the primary store, and what is served is a stand-in. Not serialized;
     # a stat derived from such a descriptor is never stored.
     complete: bool = field(default=True, compare=False, repr=False)
+    # Set when reading the descriptor failed: it may well exist, with versions
+    # this stand-in knows nothing about, so nothing may be saved in its place.
+    unreadable: bool = field(default=False, compare=False, repr=False)
     # Set when a store that may hold the content gave no answer: the parts
     # are unverified, not gone.
     content_unreachable: bool = field(default=False, compare=False, repr=False)

@@ -132,7 +132,16 @@ class FileDescApi:
                 f"{now.name} was changed during the upload and cannot be read "
                 f"right now; try again"
             )
-        return now, before
+        if before.complete or not fd.unreadable:
+            return now, before
+        raise self._unreadable(now)
+
+    @staticmethod
+    def _unreadable(fr: TGFSFileRef) -> TechnicalError:
+        """Saving a new list of versions would lose the ones it has."""
+        return TechnicalError(
+            f"The versions of {fr.name} cannot be read right now; try again"
+        )
 
     async def append_file_version(
         self,
@@ -144,6 +153,8 @@ class FileDescApi:
         # not a proof that the recorded parts still exist -- checking
         # them here would point every store RPC of a dead primary at a
         # write that is about to produce a working replacement version.
+        # Counted before the read: a change during it counts as well.
+        changes = fr.changes if fr else 0
         fd = (
             await self.get_file_desc(fr, validate=False)
             if fr
@@ -152,7 +163,6 @@ class FileDescApi:
 
         # The version id is chosen before the bytes move so the content
         # repository can stage them in the local cache under it.
-        changes = fr.changes if fr else 0
         version = await self._new_version(file_msg, str(uuid()))
         if fr and held:
             try:
@@ -173,8 +183,8 @@ class FileDescApi:
         version_id: str,
         held: Optional[AsyncExitStack] = None,
     ) -> FDRepositoryResp:
-        fd = await self.get_file_desc(fr, validate=False)
         changes = fr.changes
+        fd = await self.get_file_desc(fr, validate=False)
         fv = await self._new_version(file_msg, version_id)
         if held:
             try:
@@ -194,7 +204,11 @@ class FileDescApi:
         self, fr: TGFSFileRef, when: datetime.datetime
     ) -> FDRepositoryResp:
         """Re-date the latest version and write the descriptor back."""
-        fd = await self.get_file_desc(fr)
+        # As recorded: a check during an outage may set versions aside, and
+        # that must not be saved.
+        fd = await self.get_file_desc(fr, validate=False)
+        if fd.unreadable:
+            raise self._unreadable(fr)
         fd.set_last_modified(when)
         return await self.__fd_repo.save(fd, fr)
 
@@ -202,6 +216,8 @@ class FileDescApi:
         self, fr: TGFSFileRef, version_id: str
     ) -> FDRepositoryResp:
         fd = await self.get_file_desc(fr, validate=False)
+        if fd.unreadable:
+            raise self._unreadable(fr)
         fd.delete_version(version_id)
         resp = await self.__fd_repo.save(fd, fr)
         await self.__fc_repo.forget([version_id])

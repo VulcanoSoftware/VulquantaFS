@@ -5,6 +5,7 @@ running server, and a server that is killed in the middle of its work.
 """
 
 import asyncio
+import datetime
 import threading
 from unittest.mock import Mock
 
@@ -127,6 +128,34 @@ class TestWhileACopyIsMade:
         stack.primary.fail.clear()
         stack.mirror.fail.clear()
         assert await stack.read("a") == b"old" * 50
+
+    async def test_versions_that_cannot_be_read_are_not_replaced(self, stack: Stack):
+        """No other upload is needed for that: the stores only have to fail
+        when the list is read, and to work again when it is written."""
+        await stack.put("a", b"old" * 50)
+        await asyncio.sleep(0.005)
+        fr = stack.root.find_file("a")
+        for store in (stack.primary, stack.mirror):
+            store.fail.add("get_messages")
+        with pytest.raises(TechnicalError, match="cannot be read right now"):
+            await stack.put("a", b"new" * 60)
+        with pytest.raises(TechnicalError, match="cannot be read right now"):
+            await stack.file_api.set_last_modified(fr, datetime.datetime.now())
+        for store in (stack.primary, stack.mirror):
+            store.fail.clear()
+        sent = [m.document for m in stack.primary.messages.values()]
+        assert b"new" * 60 not in sent
+        await stack.put("a", b"new" * 60)
+        fd = await stack.fd_repo.get(fr, True)
+        assert [v.size for v in fd.get_versions(sort=True)] == [180, 150]
+
+    async def test_a_descriptor_that_is_gone_can_be_replaced(self, stack: Stack):
+        await stack.put("a", b"old" * 50)
+        fr = stack.root.find_file("a")
+        stack.primary.messages.pop(fr.message_id)
+        fr.mirrors = {}
+        await stack.put("a", b"new" * 60)
+        assert await stack.read("a") == b"new" * 60
 
     async def test_a_removed_file_does_not_get_a_new_descriptor(self, stack: Stack):
         await stack.put("a", b"x" * 100)

@@ -877,6 +877,7 @@ class StoreFDRepository(IFDRepository):
             )
             missing = TGFSFileDesc.empty(fr.name)
             missing.complete = False
+            missing.unreadable = True
             return missing
 
         if not text:
