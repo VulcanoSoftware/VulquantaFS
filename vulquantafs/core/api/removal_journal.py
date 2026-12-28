@@ -100,15 +100,18 @@ class RemovalJournal:
         """Record that ``ref`` is about to get another name.
 
         The new name is stored before the old one goes. A crash in between
-        leaves two names for one file: emptying one of them empties both."""
+        leaves two names for one file: emptying one of them empties both.
+        An earlier removal of the new name, from which the file comes back,
+        does not count any more."""
+        new = self._fingerprints(ref, where, name)
         payload = json.dumps(
-            [
-                [f.hex() for f in self._fingerprints(ref)],
-                [f.hex() for f in self._fingerprints(ref, where, name)],
-            ]
+            [[f.hex() for f in self._fingerprints(ref)], [f.hex() for f in new]]
         )
         db = self._connection()
         with db:
+            db.executemany(
+                "DELETE FROM removes WHERE fingerprint = ?", ((f,) for f in new)
+            )
             row = db.execute("INSERT INTO moves(payload) VALUES (?)", (payload,))
         if row.lastrowid is None:
             raise sqlite3.DatabaseError("The removal journal did not record an ID")

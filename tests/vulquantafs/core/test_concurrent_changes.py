@@ -245,6 +245,24 @@ class TestAfterACrash:
         await files.rm(moved)
         assert self.names((await started(a=1))[0]) == {}
 
+    @pytest.mark.parametrize("tree_store", [True, False])
+    async def test_a_file_renamed_there_and_back_is_there(self, started, tree_store):
+        """It was journaled as removed under the name it has again."""
+        api, files, _ = await started(a=1)
+        root = api.get_root_directory()
+        root.file_refs_persist_on_create = tree_store
+
+        async def crash(**_):
+            raise TechnicalError("no store took it")
+
+        push, api.push = api.push, api.push if tree_store else crash
+        moved = await files.move(root.find_file("a"), root, "b")
+        back = await files.move(moved, root, "a")
+        assert self.names((await started(a=1))[0]) == {"a": 1}
+        api.push = push
+        await files.rm(back)
+        assert self.names((await started(a=1, b=1))[0]) == {}
+
     async def test_renaming_a_file_to_its_own_name_keeps_it(self, started):
         api, files, _ = await started(a=1)
         root = api.get_root_directory()
@@ -341,6 +359,28 @@ class TestGithubFolders:
         repo._full_sync_writer = lambda: paths.append  # type: ignore[method-assign]
         await asyncio.gather(root.acreate_dir("new"), repo.push_full())
         assert paths == [{"new/.gitkeep"}]
+
+    async def test_a_failed_move_leaves_other_removals_alone(self, ghc):
+        """One left from an earlier folder of that name became the removal of
+        a file that is still there."""
+        root = GithubDirectory(ghc, "root", None)
+        folder = root.create_dir_skip_github_ops("a")
+        ghc.pending_drops.add("b/x.1")
+        ghc.repo.get_git_ref.side_effect = GithubException(403, "no")
+        with pytest.raises(GithubException):
+            await folder.move_to_async(root, "b")
+        assert ghc.pending_drops == {"b/x.1"}
+
+        ghc.repo.get_git_ref.side_effect = None
+        ghc.pending_drops.update({"a/x.1", "c/x.1"})
+        await folder.delete_async()
+        assert ghc.pending_drops == {"b/x.1", "c/x.1"}
+
+    async def test_a_name_that_is_used_again_is_not_dropped(self, ghc):
+        root = GithubDirectory(ghc, "root", None)
+        ghc.pending_drops.update({"x.1", "x.2"})
+        await root.create_file_ref_async("x", 1)
+        assert ghc.pending_drops == {"x.2"}
 
     async def test_already_there_is_said_once_it_is(self, ghc):
         """Parallel SFTP transfers into a new folder all make it. Those that

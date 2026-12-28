@@ -6,7 +6,17 @@ import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any, Callable, Coroutine, List, Optional, Sequence, Set, TypeVar
+from typing import (
+    Any,
+    Callable,
+    Collection,
+    Coroutine,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    TypeVar,
+)
 
 import requests
 from github import Github, GithubException, InputGitTreeElement
@@ -452,17 +462,26 @@ class GithubConfig:
         repr=False,
     )
 
-    def follow_move(self, old_prefix: str, new_prefix: str) -> None:
-        """What still has to leave the repository moved along."""
+    def follow_move(
+        self,
+        old_prefix: str,
+        new_prefix: str,
+        drops_before: Collection[str] = (),
+        updates_before: int = 0,
+    ) -> None:
+        """What still has to leave the repository moved along; not what was
+        waiting before, when a move is undone."""
 
         def moved(path: str) -> str:
             inside = path.startswith(f"{old_prefix}/")
             return new_prefix + path[len(old_prefix) :] if inside else path
 
-        drops = [moved(path) for path in self.pending_drops]
+        drops = [
+            path if path in drops_before else moved(path) for path in self.pending_drops
+        ]
         self.pending_drops.clear()
         self.pending_drops.update(drops)
-        for update in self.pending_ref_updates:
+        for update in self.pending_ref_updates[updates_before:]:
             update.committed_path = moved(update.committed_path)
 
     async def write(self, fn: Callable[..., T], *args) -> T:
@@ -956,7 +975,11 @@ class GithubDirectory(TGFSDirectory):
             if not self.is_attached():
                 raise FileOrDirectoryDoesNotExist(self.absolute_path)
             if self.parent is not None:
+                prefix = f"{self._github_path}/"
                 await self._ghc.write(self._commit, self._delete_github_directory)
+                self._ghc.pending_drops.difference_update(
+                    [p for p in self._ghc.pending_drops if p.startswith(prefix)]
+                )
             super().delete()
 
     async def _move_on_writer(
@@ -967,6 +990,7 @@ class GithubDirectory(TGFSDirectory):
     ) -> None:
         async with self._ghc.lock:
             old_path = self.absolute_path
+            waiting = {*self._ghc.pending_drops}, len(self._ghc.pending_ref_updates)
             before = self._begin_move(new_parent, new_name)
             new_path = self.absolute_path
             notify(old_path, new_path)
@@ -981,7 +1005,7 @@ class GithubDirectory(TGFSDirectory):
                 self._undo_move(*before[:2])
                 notify(new_path, old_path)
                 # What was noted meanwhile has the path that did not come.
-                self._ghc.follow_move(new_prefix, old_prefix)
+                self._ghc.follow_move(new_prefix, old_prefix, *waiting)
                 raise
             self._ghc.follow_move(old_prefix, new_prefix)
 
@@ -1218,6 +1242,8 @@ class GithubDirectory(TGFSDirectory):
         self, name: str, file_message_id: int
     ) -> TGFSFileRef:
         file_ref = super().create_file_ref(name, file_message_id)
+        # A file that was renamed away and back is wanted here again.
+        self._ghc.pending_drops.difference_update(self._drop_candidate_paths(file_ref))
         committed: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self._ghc.schedule_ref(
             _PendingRef(self, name, file_message_id, file_ref, committed=committed)

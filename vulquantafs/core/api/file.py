@@ -421,6 +421,9 @@ class FileApi:
         old_path = f"{from_dir.absolute_path}/{fr.name}"
         async with fr.lock:
             await self._metadata_api.flush_uploads(ref=fr)
+            place = (where.absolute_path, name or fr.name)
+            # Where it goes is not where it left, also when it was there before.
+            fr.former_places.discard(place)
             move = self._metadata_api.begin_move(fr, where, name or fr.name)
             try:
                 moved_fr = await from_dir.relocate_file_ref_async(fr, where, name)
