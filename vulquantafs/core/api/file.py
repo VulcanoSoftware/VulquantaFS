@@ -630,10 +630,13 @@ class FileApi:
                 self._store_key,
             ):
                 await self._metadata_api.flush_uploads(ref=fr)
-            moved = fr.message_id != resp.message_id
+            # The stored reference leads to the previous content: always, or
+            # when it is read from a copy that missed the change.
+            outdated = fr.message_id != resp.message_id or any(
+                mid < 0 < fr.mirrors.get(key, 0) for key, mid in resp.mirrors.items()
+            )
             fr.repoint(resp.message_id, resp.mirrors, resp.store)
-            if moved:
-                # The stored reference leads to the previous content.
+            if outdated:
                 self._metadata_api.journal_update(fr)
             await self._metadata_api.push()
 

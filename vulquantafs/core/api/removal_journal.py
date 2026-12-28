@@ -53,7 +53,11 @@ class RemovalJournal:
         return {self._fingerprint(*where), self._fingerprint(*where, keyed=False)}
 
     def _fingerprints(
-        self, ref: TGFSFileRef, where: str | None = None, name: str | None = None
+        self,
+        ref: TGFSFileRef,
+        where: str | None = None,
+        name: str | None = None,
+        keyed: bool = True,
     ) -> set[bytes]:
         """Every form in which the stored metadata may still hold ``ref``:
         with an older descriptor, under an older name, or without its store (a
@@ -65,7 +69,7 @@ class RemovalJournal:
             else {(where, name or ref.name)}
         )
         return {
-            self._fingerprint(folder, called, message_id, store)
+            self._fingerprint(folder, called, message_id, store, keyed)
             for folder, called in places
             for message_id, recorded in {(ref.message_id, ref.store), *ref.former}
             for store in (recorded, None)
@@ -134,6 +138,9 @@ class RemovalJournal:
             # and one that was given out may not be given out again.
             last_id = self._add(db, [old])
             here = self._fingerprints(new, new.location.absolute_path)
+            if self._key is not None:
+                # Also what was recorded before the encryption was turned on.
+                here |= self._fingerprints(new, new.location.absolute_path, keyed=False)
             db.executemany(
                 "DELETE FROM removes WHERE fingerprint = ?", ((f,) for f in here)
             )

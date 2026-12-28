@@ -1257,10 +1257,15 @@ class GithubDirectory(TGFSDirectory):
             blobs = self._subtree_blobs(old_prefix)
             staying = {path for path, _, _ in blobs if removed(path)}
             kept = [path for path, _, _ in blobs if path not in staying]
-            for folder in {path.rpartition("/")[0] for path in staying}:
-                if folder in folders and not any(
-                    path.startswith(f"{folder}/") for path in kept
-                ):
+            # Every folder that keeps something below it.
+            filled = {
+                path[:end]
+                for path in kept
+                for end, char in enumerate(path)
+                if char == "/"
+            }
+            for folder in folders if staying else ():
+                if folder not in filled:
                     # Git has no empty folders.
                     marker = f"{new_prefix}{folder[len(old_prefix) :]}/.gitkeep"
                     overlay.append(

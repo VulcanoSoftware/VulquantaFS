@@ -135,6 +135,9 @@ class MetaDataApi:
             found = directory.find_files([entry.name])
             if found and found[0].message_id == entry.message_id:
                 ref = found[0]
+                if any(mid < 0 for mid in entry.mirrors.values()):
+                    # The stored reference may still name that copy.
+                    self.__upload_full_sync = True
             else:
                 if found:
                     # Prefer a locally acknowledged upload over a stale
@@ -192,7 +195,11 @@ class MetaDataApi:
         until the metadata stores have it."""
         if self.__uploads is None or self.__remove_closing:
             return
-        self.__pending_uploads[self.__uploads.add(ref)] = ref
+        old = [i for i, r in self.__pending_uploads.items() if r is ref]
+        new = self.__uploads.add(ref, replacing=old)
+        for id_ in old:
+            del self.__pending_uploads[id_]
+        self.__pending_uploads[new] = ref
         self.__schedule_upload_flush()
 
     def restage_uploads(self, directory: TGFSDirectory) -> None:

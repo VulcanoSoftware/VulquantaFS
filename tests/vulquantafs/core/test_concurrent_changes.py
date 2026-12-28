@@ -14,7 +14,7 @@ from github import GithubException
 
 from tests.fakes.store import FakeStore
 from tests.vulquantafs.core.test_replication import Stack, discord_like, telegram_like
-from vulquantafs.core.api import DirectoryApi, FileApi, MetaDataApi
+from vulquantafs.core.api import DirectoryApi, FileApi, FileDescApi, MetaDataApi
 from vulquantafs.core.api.removal_journal import RemovalJournal
 from vulquantafs.core.api.upload_journal import UploadJournal
 from vulquantafs.core.backfill import BackfillReport, backfill_file
@@ -34,6 +34,7 @@ from vulquantafs.errors import (
     FileOrDirectoryDoesNotExist,
     TechnicalError,
 )
+from vulquantafs.reqres import FileMessageFromBuffer
 
 
 @pytest.fixture
@@ -179,6 +180,27 @@ class TestWhileACopyIsMade:
         stack.primary.fail |= {"get_messages", "download_file"}
         assert await stack.read("a") == b"new" * 60
 
+    async def test_an_outdated_copy_is_still_outdated_after_a_restart(
+        self, stack: Stack, tmp_path
+    ):
+        path = str(tmp_path / "uploads.sqlite3")
+        journal = UploadJournal(path, None)
+        remote = Remote({})
+        api = MetaDataApi(remote, push_mode="coalesced", upload_journal=journal)
+        await api.init()
+        files = FileApi(api, FileDescApi(stack.fd_repo, stack.fc_repo), stack.primary)
+        stack.mirror_group._strict = False
+        content = FileMessageFromBuffer.new(buffer=b"old" * 50, name="a")
+        await files.upload(api.get_root_directory(), content, journal_file_ref=True)
+        assert [e.mirrors["dc:9"] > 0 for e in journal.load()] == [True]
+        stack.mirror.fail.add("edit_message_text")
+        await asyncio.sleep(0.005)
+        content = FileMessageFromBuffer.new(buffer=b"new" * 60, name="a")
+        await files.upload(api.get_root_directory(), content, journal_file_ref=True)
+        entries = UploadJournal(path, None).load()
+        assert [e.mirrors["dc:9"] < 0 for e in entries] == [True]
+        await api.close()
+
     async def test_a_new_date_reaches_every_store(self, stack: Stack):
         stack.mirror_group._strict = False
         await stack.put("a", b"x" * 50)
@@ -230,6 +252,23 @@ class TestWhileACopyIsMade:
         held.go_on.set()
         assert not await copying
         assert [m.text for m in stack.primary.messages.values() if m.text] == before
+
+
+def test_a_file_that_came_back_is_not_removed(tmp_path):
+    """Its removal was recorded before the encryption was turned on."""
+    path = str(tmp_path / "removals.sqlite3")
+    root = TGFSDirectory.root_dir()
+    a = root.create_file_ref("a", 1)
+    first = RemovalJournal(path, None)
+    first.add(a)
+    first.close()
+    journal = RemovalJournal(path, NAME_KEY)
+    assert not journal.names(a).isdisjoint(journal.load()[1])
+    b = root.create_file_ref("b", 1)
+    move = journal.begin_move(b, "/", "a")
+    journal.finish_move(move, b, a)
+    left = journal.load()[1]
+    assert journal.names(a).isdisjoint(left) and not journal.names(b).isdisjoint(left)
 
 
 async def test_an_upload_during_a_folder_move_that_fails(tmp_path, stack: Stack):
@@ -646,6 +685,7 @@ class TestGithubFolders:
         paths = ["x.1", "x.2", "gone.3", "now.4", ".gitkeep", "sub/gone.5", ".other"]
         paths += ["removed/.gitkeep", "removed/.vulquantafsstats.json", "removed/y.8"]
         paths += [f"{gh_directory.stored_path_name(NAME_KEY, 'secret')}.9", "plain.10"]
+        paths += ["mid/low/removed/z.11", "mid/low/removed/.gitkeep"]
         ghc.name_key = NAME_KEY
         ghc.repo.get_git_tree.return_value.tree = [
             Mock(path=f"a/{path}", type="blob", sha="s", mode="100644")
@@ -657,6 +697,8 @@ class TestGithubFolders:
         plain = property(lambda directory: directory.name)
         monkeypatch.setattr(GithubDirectory, "_storage_name", plain)
         folder.create_dir_skip_github_ops("sub")
+        # Without a placeholder of its own: there was something in it.
+        folder.create_dir_skip_github_ops("mid").create_dir_skip_github_ops("low")
         folder.attach_file_ref("x", 2)
         folder.attach_file_ref("secret", 9)
         folder.attach_file_ref("plain", 10)
@@ -675,9 +717,10 @@ class TestGithubFolders:
         gone = {e["path"] for e in written if e.get("sha", 1) is None}
         assert gone == {f"a/{path}" for path in paths}
         there = {e["path"] for e in written if e.get("sha", 1) is not None}
+        made = ["sub/.gitkeep", "mid/.gitkeep", "mid/low/.gitkeep"]
         stay = {"x.1", "gone.3", "sub/gone.5"}
         expected = {p for p in paths if p not in stay and "removed" not in p}
-        assert there == {f"b/{path}" for path in (*expected, "sub/.gitkeep")}
+        assert there == {f"b/{path}" for path in (*expected, *made)}
 
     @pytest.mark.parametrize("change", ["move", "delete"])
     async def test_a_failed_change_changes_nothing(self, ghc, change):
