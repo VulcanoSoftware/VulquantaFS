@@ -182,16 +182,31 @@ async def test_an_older_file_takes_the_name_of_a_removed_one(world, server):
     the local copy of the tree."""
     async with clients(server) as connections:
         dav = connections["webdav"]
-        await dav.put("/old", b"kept")
-        await dav.put("/name", b"gone")
         repo = world.repos["me/tree"]
-        while len([p for p in repo.paths() if "/" not in p]) < 2:
-            await asyncio.sleep(0.05)
-        # Uploads and renames are committed at once, removals wait a little.
-        await dav.remove("/name")
-        await dav.rename("/old", "/name")
-        while len([p for p in repo.paths() if p.startswith("name.")]) < 2:
-            await asyncio.sleep(0.01)
+
+        def stored(name: str) -> int:
+            return len([p for p in repo.paths() if p.startswith(f"{name}.")])
+
+        # Uploads and renames are committed at once, removals wait a little:
+        # on a slow machine that may take another try.
+        for attempt in range(10):
+            await dav.put("/old", b"kept")
+            await dav.put("/name", b"gone")
+            async with asyncio.timeout(30):
+                while not (stored("old") and stored("name")):
+                    await asyncio.sleep(0.05)
+            await dav.remove("/name")
+            await dav.rename("/old", "/name")
+            for _ in range(200):
+                if stored("name") == 2:
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                await dav.remove("/name")
+                continue
+            break
+        else:
+            pytest.fail("the two were never stored together")
     for _ in range(3):
         await server.kill()
         await server.start()

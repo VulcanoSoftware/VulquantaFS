@@ -7,6 +7,7 @@ import json
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from typing import Callable, Iterable, NamedTuple, Optional, Sequence, Set, cast
 
 from github import Github, GithubException, InputGitTreeElement
@@ -118,6 +119,15 @@ def _has_shadows(directory: TGFSDirectory) -> bool:
     )
 
 
+def _copy_shadows(source: TGFSDirectory, target: TGFSDirectory) -> None:
+    for fr in source.find_files():
+        if fr.shadows:
+            copied = target.find_file(fr.name)
+            copied.shadows = [replace(other, location=target) for other in fr.shadows]
+    for child in source.find_dirs():
+        _copy_shadows(child, target.find_dir(child.name))
+
+
 class GithubRepoMetadataRepository(IMetaDataRepository):
     supports_upload_journal = True
 
@@ -209,7 +219,10 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         self._metadata = metadata
 
     def export_for_primary(self, metadata: TGFSMetadata) -> TGFSMetadata:
-        return TGFSMetadata.from_dict(metadata.to_dict())
+        exported = TGFSMetadata.from_dict(metadata.to_dict())
+        # Not part of the document, and still to be decided.
+        _copy_shadows(metadata.dir, exported.dir)
+        return exported
 
     def _as_github_tree(self, metadata: TGFSMetadata) -> TGFSMetadata:
         if isinstance(metadata.dir, GithubDirectory):
@@ -506,18 +519,20 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             # An overlay is safe to replay even if GitHub moved the branch
             # but its reply was lost. Only a confirmed ref edit clears the
             # outbox; do not use the legacy single-file 422 heuristic.
-            await self._ghc.write(
-                self._write_upload_refs,
-                [
-                    (
-                        self._ref_blob_path(
-                            ref.location, self._dir_storage_path(ref.location), ref
-                        ),
-                        ref.name,
-                    )
-                    for ref in refs
-                ],
-            )
+            paths = [
+                (
+                    self._ref_blob_path(
+                        ref.location, self._dir_storage_path(ref.location), ref
+                    ),
+                    ref.name,
+                )
+                for ref in refs
+                # Renamed or removed while this waited: a sync that ran before
+                # it may have settled that already.
+                if ref.attached
+            ]
+            if paths:
+                await self._ghc.write(self._write_upload_refs, paths)
 
     def _write_upload_refs(self, refs: Sequence[tuple[str, str]]) -> None:
         repo, branch = self._ghc.repo, self._ghc.commit

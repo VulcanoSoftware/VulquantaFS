@@ -365,7 +365,8 @@ class TestAfterACrash:
             assert self.names(Mock(get_root_directory=lambda: tree)) == {"a": 9}
 
             async def get(tree=tree):
-                return TGFSMetadata(tree)
+                # As when this store stands in for the primary.
+                return repo.export_for_primary(TGFSMetadata(tree))
 
             again._MetaDataApi__metadata_repo.get = get
             await again.init()
@@ -533,6 +534,37 @@ class TestGithubFolders:
         ghc.pending_drops.update({"a/x.1", "c/x.1"})
         await folder.delete_async()
         assert ghc.pending_drops == {"b/x.1", "c/x.1"}
+
+    async def test_a_name_that_is_gone_is_not_stored(self, ghc):
+        """Its upload was on the way to GitHub when the file was renamed."""
+        repo = GithubRepoMetadataRepository.__new__(GithubRepoMetadataRepository)
+        repo._ghc = ghc
+        root = GithubDirectory(ghc, "root", None)
+        repo.metadata = TGFSMetadata(root)
+        refs = [root.attach_file_ref(name, i) for i, name in enumerate("ab", 1)]
+        written: list = []
+        repo._write_upload_refs = lambda refs: written.extend(refs)  # type: ignore
+        async with ghc.lock:
+            pushing = asyncio.create_task(repo.push_upload_refs(refs))
+            await asyncio.sleep(0.01)
+            root.unlink_file_ref(refs[0])
+        await pushing
+        assert written == [("b.2", "b")]
+
+    async def test_an_upload_to_the_new_name_stays(self):
+        root = TGFSDirectory.root_dir()
+        fr = root.create_file_ref("a", 1)
+        fr.mirrors = {"dc:9": 5}
+        create = root.create_file_ref_async
+
+        async def slow(name, message_id):
+            made = await create(name, message_id)
+            made.repoint(2, {"dc:9": 6}, "tg:1")
+            return made
+
+        root.create_file_ref_async = slow  # type: ignore[method-assign]
+        moved = await root.relocate_file_ref_async(fr, root, "b")
+        assert (moved.message_id, moved.mirrors) == (2, {"dc:9": 6})
 
     async def test_a_name_that_is_used_again_is_not_dropped(self, ghc):
         root = GithubDirectory(ghc, "root", None)

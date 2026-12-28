@@ -513,11 +513,13 @@ class TGFSDirectory:
             return fr
 
         moved = await to.create_file_ref_async(name, fr.message_id)
-        moved.mirrors = dict(fr.mirrors)
-        moved.store = fr.store
-        moved.stat = fr.stat
-        moved.stat_epoch = fr.stat_epoch
-        moved.location.note_ref_update(moved, (moved.message_id, {}, None))
+        if moved.message_id == fr.message_id:
+            # Unless something was uploaded to the new name meanwhile.
+            moved.mirrors = dict(fr.mirrors)
+            moved.store = fr.store
+            moved.stat = fr.stat
+            moved.stat_epoch = fr.stat_epoch
+            moved.location.note_ref_update(moved, (moved.message_id, {}, None))
         try:
             await self.delete_file_ref_async(fr)
         except Exception:
