@@ -421,6 +421,9 @@ class FileApi:
         old_path = f"{from_dir.absolute_path}/{fr.name}"
         async with fr.lock:
             await self._metadata_api.flush_uploads(ref=fr)
+            if not fr.attached:
+                # Moved or removed by somebody else while this waited.
+                raise FileOrDirectoryDoesNotExist(fr.name)
             # Where it goes is not where it left, also when it was there before.
             places = fr.former_places
             fr.former_places = places - {(where.absolute_path, name or fr.name)}
@@ -439,6 +442,7 @@ class FileApi:
                 fr.former_places = places
                 self._metadata_api.end_move(move)
                 raise
+            fr.succeeded_by(moved_fr)
             moved_fr.former = {*fr.former}
             moved_fr.former_places = {
                 *fr.former_places,
@@ -448,7 +452,9 @@ class FileApi:
             stored = staged is not None or where.file_refs_persist_on_create
             if stored:
                 self._metadata_api.finish_move(move, fr, moved_fr)
-        if stored or move is None:
+        if staged is not None:
+            self._metadata_api.request_push()
+        elif stored or move is None:
             await self._metadata_api.push()
         else:
             # Both changes are in the document this writes. Until it has been
@@ -612,6 +618,7 @@ class FileApi:
                     resp = await self._file_desc_api.append_file_version(
                         file_msg, fr, held
                     )
+                fr = fr.current
                 await self._sync_file_ref(fr, resp)
         except BaseException:
             # Also when the write failed halfway: the descriptor may have
@@ -632,6 +639,7 @@ class FileApi:
         """
         try:
             async with fr.lock:
+                fr = fr.current
                 resp = await self._file_desc_api.set_last_modified(fr, when)
                 await self._sync_file_ref(fr, resp)
         except BaseException:
@@ -677,6 +685,7 @@ class FileApi:
             )
             try:
                 async with fr.lock:
+                    fr = fr.current
                     resp = await self._file_desc_api.delete_file_version(fr, version_id)
                     await self._sync_file_ref(fr, resp)
             finally:
@@ -694,11 +703,13 @@ class FileApi:
     ) -> TGFSFileDesc:
         try:
             fr = under.find_file(file_msg.name)
-            return await self._update_existing_file(fr, file_msg, version_id)
         except FileOrDirectoryDoesNotExist:
             return await self._create_new_file(
                 under, file_msg, defer_file_ref, journal_file_ref
             )
+        # Not in there: a file that is removed meanwhile is an error too, but
+        # what was sent has been read by then, and an empty one would be made.
+        return await self._update_existing_file(fr, file_msg, version_id)
 
     async def desc(
         self, fr: TGFSFileRef, include_all_versions: bool = False

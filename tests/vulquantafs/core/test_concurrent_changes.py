@@ -83,6 +83,30 @@ class TestWhileACopyIsMade:
         stack.primary.fail |= {"download_file", "get_messages"}
         assert await stack.read("a") == b"new" * 60
 
+    @pytest.mark.parametrize("change", ["rename", "remove"])
+    async def test_an_overwrite_follows_its_file(self, stack: Stack, change: str):
+        """It ended under the old name, which then came back."""
+        await stack.put("a", b"old" * 50)
+        await asyncio.sleep(0.005)
+        held = Held(stack.primary)
+        writing = asyncio.create_task(stack.put("a", b"new" * 60))
+        await held.started.wait()
+        fr = stack.root.find_file("a")
+        if change == "rename":
+            await stack.file_api.move(fr, stack.root, "b")
+            # A new descriptor message, as after a failover.
+            stack.primary.messages.pop(fr.message_id)
+            held.go_on.set()
+            await writing
+            assert [f.name for f in stack.root.find_files()] == ["b"]
+            assert await stack.read("b") == b"new" * 60
+        else:
+            stack.root.unlink_file_ref(fr)
+            held.go_on.set()
+            with pytest.raises(FileOrDirectoryDoesNotExist):
+                await writing
+            assert stack.root.find_files() == []
+
     async def test_a_removed_file_does_not_get_a_new_descriptor(self, stack: Stack):
         await stack.put("a", b"x" * 100)
         held = Held(stack.mirror)
@@ -275,13 +299,34 @@ class TestAfterACrash:
             raise AssertionError("asked the metadata store")
 
         root.create_file_ref_async = silent
-        await files.move(root.find_file("a"), root, "b")
+        answer, asked = asyncio.Event(), asyncio.Event()
+
+        async def push():
+            asked.set()
+            await answer.wait()
+
+        api._MetaDataApi__metadata_repo.push = push
+        await asyncio.wait_for(files.move(root.find_file("a"), root, "b"), 2)
+        await asyncio.wait_for(asked.wait(), 2)
+        answer.set()
         assert self.names(api) == {"b": 1}
         # Neither name depends on what the store got to hear.
         for stored in ({"a": 1}, {"a": 1, "b": 1}, {"b": 1}):
             assert self.names((await started(**stored))[0]) == {"b": 1}
         with pytest.raises(FileOrDirectoryAlreadyExists):
             await files.move(root.create_file_ref("c", 3), root, "b")
+
+    async def test_of_two_renames_at_once_one_happens(self, started):
+        """The second left its new name behind although it failed."""
+        api, files, _ = await started(a=1)
+        root = api.get_root_directory()
+        fr = root.find_file("a")
+        done = await asyncio.gather(
+            *(files.move(fr, root, name) for name in "bc"), return_exceptions=True
+        )
+        assert self.names(api) == {"b": 1}
+        assert isinstance(done[1], FileOrDirectoryDoesNotExist)
+        assert self.names((await started(a=1))[0]) == {"b": 1}
 
     async def test_a_return_that_failed_leaves_one_name(self, started):
         """The removal of the name it could not return to was forgotten."""

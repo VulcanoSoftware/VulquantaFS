@@ -67,6 +67,34 @@ class TGFSFileRef:
             self._lock = asyncio.Lock()
         return self._lock
 
+    # What the file is now, after it got another place. A write that started
+    # under the old name ends up there; both have the same ``lock``.
+    successor: Optional["TGFSFileRef"] = field(default=None, compare=False, repr=False)
+
+    def succeeded_by(self, moved: "TGFSFileRef") -> None:
+        moved._lock = self.lock
+        self.successor = moved
+
+    @property
+    def current(self) -> "TGFSFileRef":
+        ref = self
+        while ref.successor is not None:
+            ref = ref.successor
+        return ref
+
+    @property
+    def attached(self) -> bool:
+        """Whether this is a file of the tree, not one that was removed or
+        moved."""
+        if not any(ref is self for ref in self.location.find_files([self.name])):
+            return False
+        node = self.location
+        while node.parent is not None:
+            if not any(child is node for child in node.parent.children):
+                return False
+            node = node.parent
+        return True
+
     def repoint(
         self, message_id: int, mirrors: Dict[str, int], store: Optional[str]
     ) -> None:
