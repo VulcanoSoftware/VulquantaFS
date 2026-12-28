@@ -383,7 +383,8 @@ class FileApi:
         except Exception:
             await self._discard_orphans(copied_fd, resp)
             raise
-        copied_fr.repoint(resp.message_id, resp.mirrors, resp.store)
+        if copied_fr.complete_with(resp.message_id, resp.mirrors, resp.store):
+            where.note_ref_update(copied_fr, (resp.message_id, {}, None))
         await self._metadata_api.push()
         await self._written(copied_fr, copied_fd)
         return copied_fr
@@ -548,8 +549,7 @@ class FileApi:
             fr, pending = await self._await_file_ref(
                 where, file_msg.name, resp.message_id
             )
-        fr.mirrors = dict(resp.mirrors)
-        fr.store = resp.store
+        fr.complete_with(resp.message_id, resp.mirrors, resp.store)
         if defer_file_ref or pending:
             # Legacy non-blocking create, or a reference whose commit is
             # still running: the name is in the tree and its content is
@@ -677,7 +677,11 @@ class FileApi:
         try:
             async with fr.hold() as fr:
                 fr.changes += 1
-                resp = await self._file_desc_api.set_last_modified(fr, when)
+                try:
+                    resp = await self._file_desc_api.set_last_modified(fr, when)
+                except ValueError:
+                    fr.changes -= 1  # refused, before anything was written
+                    raise
                 await self._sync_file_ref(fr, resp)
         except BaseException:
             self.stats.invalidate(fr)

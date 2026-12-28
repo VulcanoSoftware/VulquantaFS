@@ -12,7 +12,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 import pytest
 
-from tests.system.harness import UNKNOWN, Refused, clients, queue_is_empty
+from tests.system.harness import UNKNOWN, Refused, clients, end, queue_is_empty
 
 # The nightly run brings its own.
 SEEDS = os.environ.get("VULQUANTAFS_TEST_SEEDS", "").split()
@@ -145,9 +145,7 @@ async def test_what_was_confirmed_survives(world, server, seed):
             running = [asyncio.create_task(worker.run()) for worker in workers]
             await asyncio.sleep(rng.uniform(0.5, 4))
             await server.kill()
-            for task in running:
-                task.cancel()
-            await asyncio.gather(*running, return_exceptions=True)
+            await end(running)
         await server.start()
         async with clients(server) as connections:
             files = await check(connections["webdav"], workers)

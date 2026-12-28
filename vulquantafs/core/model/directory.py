@@ -117,6 +117,22 @@ class TGFSFileRef:
             node = node.parent
         return True
 
+    def complete_with(
+        self, message_id: int, mirrors: Dict[str, int], store: Optional[str]
+    ) -> bool:
+        """Fill in where else the descriptor is that this was created for.
+
+        Creating it may have waited for a remote store, with the file already
+        listed under its name. What was written to it meanwhile stays, and
+        the copies missed that."""
+        if self.message_id != message_id or self.mirrors or self.store:
+            return False
+        if self.changes:
+            mirrors = {key: -abs(mid) for key, mid in mirrors.items()}
+        self.mirrors = dict(mirrors)
+        self.store = store
+        return True
+
     def repoint(
         self, message_id: int, mirrors: Dict[str, int], store: Optional[str]
     ) -> None:
@@ -513,12 +529,10 @@ class TGFSDirectory:
             return fr
 
         moved = await to.create_file_ref_async(name, fr.message_id)
-        if moved.message_id == fr.message_id and not moved.changes:
-            # Unless the file was changed under its new name meanwhile.
-            moved.mirrors = dict(fr.mirrors)
-            moved.store = fr.store
-            moved.stat = fr.stat
-            moved.stat_epoch = fr.stat_epoch
+        if moved.complete_with(fr.message_id, fr.mirrors, fr.store):
+            if not moved.changes:
+                moved.stat = fr.stat
+                moved.stat_epoch = fr.stat_epoch
             moved.location.note_ref_update(moved, (moved.message_id, {}, None))
         try:
             await self.delete_file_ref_async(fr)

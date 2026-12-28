@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import AsyncIterator, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import quote
 
 import aiohttp
@@ -280,6 +280,19 @@ class SFTP:
             for e in entries
             if e.filename not in (".", "..")
         }
+
+
+async def end(tasks: Iterable["asyncio.Task[Any]"]) -> None:
+    """Cancel clients at work.
+
+    More than once if need be: closing a file on a connection that is gone
+    raises, and that error takes the place of the cancellation."""
+    left = set(tasks)
+    async with asyncio.timeout(60):
+        while left:
+            for task in left:
+                task.cancel()
+            _, left = await asyncio.wait(left, timeout=1)
 
 
 @contextlib.asynccontextmanager

@@ -17,6 +17,7 @@ from tests.vulquantafs.core.test_replication import Stack, discord_like, telegra
 from vulquantafs.core.api import DirectoryApi, FileApi, MetaDataApi
 from vulquantafs.core.api.removal_journal import RemovalJournal
 from vulquantafs.core.api.upload_journal import UploadJournal
+from vulquantafs.core.backfill import BackfillReport, backfill_file
 from vulquantafs.core.model import TGFSDirectory, TGFSMetadata
 from vulquantafs.core.replication import ReplicationQueue, ReplicationWorker
 from vulquantafs.core.repository.impl.metadata.github_repo import (
@@ -662,6 +663,64 @@ class TestGithubFolders:
         root.create_file_ref_async = copied  # type: ignore[method-assign]
         again = await root.relocate_file_ref_async(moved, root, "c")
         assert again.mirrors == {"dc:9": 7}
+
+        async def dated(name, message_id):
+            made = await create(name, message_id)
+            made.changes += 1  # and no store knows it but the first
+            return made
+
+        root.create_file_ref_async = dated  # type: ignore[method-assign]
+        last = await root.relocate_file_ref_async(again, root, "d")
+        assert last.mirrors == {"dc:9": -7}
+
+    @pytest.mark.parametrize("copy", [True, False])
+    async def test_an_overwrite_of_a_name_that_is_being_stored(
+        self, stack: Stack, copy: bool
+    ):
+        await stack.put("a", b"old" * 50)
+        create = stack.root.create_file_ref_async
+
+        async def slow(name, message_id):
+            made = await create(name, message_id)
+            await asyncio.sleep(0.005)
+            # Its descriptor was deleted by hand, so it gets another one.
+            stack.primary.messages.pop(message_id)
+            made.mirrors = {}
+            await stack.put(name, b"new" * 60)
+            return made
+
+        stack.root.create_file_ref_async = slow  # type: ignore[method-assign]
+        if copy:
+            await stack.file_api.copy(stack.root, stack.root.find_file("a"), "b")
+        else:
+            await stack.put("b", b"old" * 50)
+        assert await stack.read("b") == b"new" * 60
+
+    async def test_a_refused_date_changes_nothing(self, stack: Stack):
+        await stack.put("a", b"old" * 50)
+        await asyncio.sleep(0.005)
+        await stack.put("a", b"new" * 60)
+        fr = stack.root.find_file("a")
+        before = fr.changes
+        with pytest.raises(ValueError):
+            await stack.file_api.set_last_modified(fr, datetime.datetime(1999, 1, 1))
+        assert fr.changes == before
+
+    async def test_a_copy_for_a_removed_folder_is_not_recorded(self, stack: Stack):
+        """The folder still lists its files when it is itself gone."""
+        folder = stack.root.create_dir("d").create_dir("e")
+        await stack.put("f", b"x" * 100, under=folder)
+        fr = folder.find_file("f")
+        held = Held(stack.mirror)
+        report = BackfillReport()
+        copying = asyncio.create_task(
+            backfill_file(stack, fr, False, report)  # type: ignore[arg-type]
+        )
+        await held.started.wait()
+        stack.root.children.clear()
+        held.go_on.set()
+        with pytest.raises(TechnicalError, match="removed or renamed"):
+            await copying
 
     async def test_a_name_that_is_used_again_is_not_dropped(self, ghc):
         root = GithubDirectory(ghc, "root", None)

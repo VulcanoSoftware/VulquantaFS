@@ -331,7 +331,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             for update in updates:
                 drops.add(update.committed_path)
                 fr = update.file_ref
-                if not any(ref is fr for ref in update.directory.find_files([fr.name])):
+                if fr.location is not update.directory or not fr.attached:
                     continue
                 creates.add(update.directory._ref_path_of(fr))
             drops -= creates

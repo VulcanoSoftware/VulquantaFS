@@ -408,7 +408,7 @@ async def _save(
     ``fd`` had it: only those that are still the same take over what is new.
     """
     async with fr.lock:
-        if not any(ref is fr for ref in fr.location.find_files([fr.name])):
+        if not fr.attached:
             raise TechnicalError(f"{fr.name} was removed or renamed meanwhile")
         now = await fd_repo.get(fr, include_all_versions=True, validate=False)
         if not now.complete:
