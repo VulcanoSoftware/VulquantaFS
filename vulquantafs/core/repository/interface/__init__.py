@@ -168,6 +168,15 @@ class IMetaDataRepository(metaclass=ABCMeta):
     async def get(self) -> TGFSMetadata:
         pass
 
+    # How often the caller changed a folder so far.
+    folder_changes: int = 0
+
+    @property
+    def stored_folder_changes(self) -> int:
+        """How many of those the primary store has, as far as is known; the
+        caller goes by its own successful writes as well."""
+        return self.folder_changes
+
     def allow_local_folders(self) -> None:
         """Let changes of folders succeed while the store is away. The caller
         checks :attr:`behind` after each and keeps the tree itself then."""

@@ -56,7 +56,6 @@ class MetaDataApi:
         self.__copy_lock = asyncio.Lock()
         self.__copy_exists = False
         self.__copy_due = False  # at the end of the batch
-        self.__folder_changes = 0
         self.__copied_changes = 0
         self.__stored_changes = 0
         self.__copying: set[asyncio.Task[None]] = set()
@@ -147,7 +146,7 @@ class MetaDataApi:
             return
         logger.info("Changed folders did not reach the metadata stores yet")
         # Until a write of the stores covers it, whatever they say till then.
-        self.__folder_changes = self.__copied_changes = 1
+        self.__metadata_repo.folder_changes = self.__copied_changes = 1
         self.__copy_exists = True
         self.__metadata_repo.adopt(copy)
 
@@ -155,8 +154,8 @@ class MetaDataApi:
         """Make a change of a folder durable: in the primary store or, when
         that is away, on the local disk. ``stored`` when the store has it
         already, unless it is behind."""
-        self.__folder_changes += 1
-        change = self.__folder_changes
+        self.__metadata_repo.folder_changes += 1
+        change = self.__metadata_repo.folder_changes
         if not self.__metadata_repo.behind or self.__copy is None:
             if stored:
                 self.request_push()
@@ -178,7 +177,9 @@ class MetaDataApi:
     async def __copy_tree(self) -> None:
         # To the end, also when the client goes away: a copy that is written
         # after a newer one would take its place.
-        writing = asyncio.create_task(self.__write_copy(self.__folder_changes))
+        writing = asyncio.create_task(
+            self.__write_copy(self.__metadata_repo.folder_changes)
+        )
         self.__copying.add(writing)
         writing.add_done_callback(self.__copying.discard)
         await asyncio.shield(writing)
@@ -188,7 +189,7 @@ class MetaDataApi:
             tree = self.__metadata_repo.metadata
             if self.__copy is None or tree is None or self.__copied_changes >= change:
                 return
-            covers = self.__folder_changes
+            covers = self.__metadata_repo.folder_changes
             document = {**tree.to_dict(), "revision": time.time()}
             await asyncio.to_thread(self.__copy.write, document)
             self.__copied_changes, self.__copy_exists = covers, True
@@ -201,18 +202,22 @@ class MetaDataApi:
         at the next start."""
         self.__touch_copy()
         # What changes from here on may not be in this write.
-        covers = self.__folder_changes
+        covers = self.__metadata_repo.folder_changes
         yield
         await self.__landed(covers)
         if journaled and self.__copy_exists:
-            self.__folder_changes += 1
+            self.__metadata_repo.folder_changes += 1
             await self.__copy_tree()
 
     async def __landed(self, covers: int) -> None:
         """The stores have the tree with this many changes of folders."""
         if self.__metadata_repo.behind:
             return
-        self.__stored_changes = max(self.__stored_changes, covers)
+        self.__stored_changes = max(
+            self.__stored_changes,
+            # A write may have reached the redundant stores alone.
+            min(covers, self.__metadata_repo.stored_folder_changes),
+        )
         if self.__copy is None or not self.__copy_exists:
             return
         async with self.__copy_lock:
@@ -601,7 +606,7 @@ class MetaDataApi:
                     if self.__copy is None:
                         raise
                     logger.error("Pushing the metadata failed: %s", ex)
-                    self.__folder_changes += 1
+                    self.__metadata_repo.folder_changes += 1
                     await self.__copy_tree()
                     self.request_push()
 
@@ -758,7 +763,10 @@ class MetaDataApi:
         Zilla gives up after 20 s of nothing).
         """
         self.__touch_copy()
-        behind, covers = self.__metadata_repo.behind, self.__folder_changes
+        behind, covers = (
+            self.__metadata_repo.behind,
+            self.__metadata_repo.folder_changes,
+        )
         try:
             await self.__metadata_repo.heal()
         except Exception as ex:

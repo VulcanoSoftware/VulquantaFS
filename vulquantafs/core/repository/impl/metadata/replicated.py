@@ -112,6 +112,8 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
         self._pending_batches: Set[str] = set()
         self._loaded_from_mirror = False
         self._loaded_revision: Optional[float] = None
+        # How many of the ``folder_changes`` the primary was written with.
+        self._primary_has = 0
         # Keys of the stores that cannot hold the current document at all
         # (a pinned copy whose messages are too small), with the reason.
         # Re-checked on every heal: a smaller tree fits again.
@@ -410,6 +412,10 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
             or primary.key in self._skipped
         )
 
+    @property
+    def stored_folder_changes(self) -> int:
+        return self._primary_has
+
     def adopt(self, tree: TGFSMetadata) -> None:
         self.metadata = tree
         self._stale.update(store.key for store in self._stores)
@@ -433,10 +439,12 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
         async with self._store_locks[primary.key]:
             # One that missed something gets all of it, and is in step then.
             missed = primary.key in self._stale
+            covers = self.folder_changes
             await primary.repo.push_upload_refs(refs, full=full or missed)
             if missed:
                 self._stale.discard(primary.key)
                 logger.info(f"Metadata store {primary.key} is back in sync")
+            self._primary_has = max(self._primary_has, covers)
 
     async def push_removals(self) -> None:
         # The journal flusher may not clear an entry until every store,
@@ -629,6 +637,8 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
         if resyncing:
             logger.info(f"Re-syncing {store.key} with a full write")
         started = time.monotonic()
+        # The tree may change while it is written.
+        covers = self.folder_changes
         try:
             if full:
                 await store.repo.push_full()
@@ -667,6 +677,8 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
                 )
             else:
                 logger.info(f"Metadata store {store.key} is back in sync")
+        if store.primary:
+            self._primary_has = max(self._primary_has, covers)
         self._stale.discard(store.key)
         self._skipped.pop(store.key, None)
         self._cooldown_noted.discard(store.key)

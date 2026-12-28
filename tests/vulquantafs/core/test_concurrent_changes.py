@@ -37,6 +37,10 @@ from vulquantafs.core.repository.impl.metadata.github_repo.gh_directory import (
     GithubConfig,
     GithubDirectory,
 )
+from vulquantafs.core.repository.impl.metadata.replicated import (
+    MetadataStore,
+    ReplicatedMetadataRepository,
+)
 from vulquantafs.core.repository.interface import FDRepositoryResp, IMetaDataRepository
 from vulquantafs.errors import (
     FileOrDirectoryAlreadyExists,
@@ -604,13 +608,16 @@ class TestFoldersWithoutTheStore:
     ):
         monkeypatch.setattr(metadata_module, "FOLDER_PUSH_PATIENCE", 0.05)
         path = tmp_path / "trees" / "x.json"
-        gate = asyncio.Event()
+        answers: asyncio.Queue[None] = asyncio.Queue()
 
         class Slow(Whole):
+            writes = 0
+
             async def push(self) -> None:
                 assert self.metadata is not None
                 document = self.metadata.to_dict()
-                await gate.wait()
+                self.writes += 1
+                await answers.get()
                 self.document = document
 
         remote = Slow()
@@ -620,15 +627,68 @@ class TestFoldersWithoutTheStore:
         await dirs.create("first", root)
         assert path.exists()
         await dirs.create("second", root)
-        # The write of the first one lands.
-        gate.set()
+
+        def stored() -> list[str]:
+            return [d["name"] for d in remote.document["dir"]["children"]]
+
         async with asyncio.timeout(5):
-            while path.exists():
+            answers.put_nowait(None)
+            while remote.writes < 2:
                 await asyncio.sleep(0)
-        assert [d["name"] for d in remote.document["dir"]["children"]] == [
-            "first",
-            "second",
-        ]
+            assert stored() == ["first"] and path.exists()
+            copy = TreeCopy(str(path), NAME_KEY).load()
+            assert copy is not None and len(copy.dir.find_dirs()) == 2
+            while path.exists():
+                answers.put_nowait(None)
+                await asyncio.sleep(0.01)
+        assert stored() == ["first", "second"]
+        await api.close()
+
+    async def test_a_copy_waits_for_the_primary_itself(self, tmp_path, stack: Stack):
+        """The primary got an older tree and only the other store the change:
+        within a minute the next start goes by the primary."""
+        go_on, begun = asyncio.Event(), asyncio.Event()
+
+        class Slow(Whole):
+            async def push(self) -> None:
+                assert self.metadata is not None
+                document = self.metadata.to_dict()
+                begun.set()
+                await go_on.wait()
+                self.document = document
+
+        primary, other = Slow(), Whole()
+        layer = ReplicatedMetadataRepository(
+            [
+                MetadataStore("primary", primary, primary=True),
+                MetadataStore("other", other),
+            ]
+        )
+        path = tmp_path / "x.json"
+        api = MetaDataApi(
+            layer,
+            push_mode="coalesced",
+            push_window=0,
+            tree_copy=TreeCopy(str(path), None),
+        )
+        await api.init()
+        layer._stale.add("primary")  # as after starting from the other one
+        await begun.wait()
+        dirs = DirectoryApi(api, stack.file_api, stack.primary)
+        await dirs.create("new", api.get_root_directory())
+        assert path.exists()
+        go_on.set()
+        async with asyncio.timeout(5):
+            assert layer._initial_push is not None
+            await layer._initial_push
+            assert not layer.behind
+            assert primary.document["dir"]["children"] == []
+            async with api._MetaDataApi__storing():  # type: ignore[attr-defined]
+                pass  # what the other store alone was written with
+            assert path.exists()
+            await api.push()
+        assert [d["name"] for d in primary.document["dir"]["children"]] == ["new"]
+        assert not path.exists()
         await api.close()
 
     async def test_a_heal_without_a_write_keeps_the_copy(self, start, tmp_path):
