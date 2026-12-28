@@ -109,6 +109,8 @@ the fact on the commits that shipped them.
   rename does not wait for GitHub either.
 - Renaming or moving a folder failed for as long as a copy of the metadata on
   GitLab could not be reached.
+- Files removed right before a crash came back when at-rest encryption was turned
+  on before the next start.
 - A file removed just before its folder was renamed could come back after a
   crash.
 - A file could not be removed while its upload still waited for a metadata

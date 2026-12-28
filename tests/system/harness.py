@@ -27,6 +27,12 @@ FILESYSTEM = "files"
 UNKNOWN = -1
 
 
+ENCRYPTION = {
+    "enabled": True,
+    "encrypt_names": True,
+    "passphrase": "geheim",
+    "master_salt_file": "master.salt",
+}
 # Where the metadata is kept; see ``ServerProcess._config``.
 LAYOUTS = ("github", "github, copy on gitlab", "gitlab", "gitlab only")
 
@@ -73,7 +79,12 @@ class ServerProcess:
         self.log = folder / "server.log"
         self.process: Optional[subprocess.Popen] = None
         (folder / "data").mkdir(parents=True, exist_ok=True)
-        (folder / "config.yaml").write_text(yaml.safe_dump(self._config(**settings)))
+        self.configure(**settings)
+
+    def configure(self, **settings) -> None:
+        """Used from the next start on."""
+        text = yaml.safe_dump(self._config(**settings))
+        (self.folder / "config.yaml").write_text(text)
 
     def _config(
         self,

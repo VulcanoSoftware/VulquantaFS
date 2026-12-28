@@ -650,6 +650,10 @@ def _put_file_refs(
     commit_tree_overlay(repo, branch, overlay, f"Create {len(refs)} file reference(s)")
 
 
+# Folder path -> its files: name and descriptor ids.
+_Folders = dict[str, list[tuple[str, Set[int]]]]
+
+
 class GithubDirectory(TGFSDirectory):
     file_refs_persist_on_create = True
 
@@ -1000,7 +1004,7 @@ class GithubDirectory(TGFSDirectory):
                     # Removed, with what is above it, while this waited.
                     raise FileOrDirectoryDoesNotExist(folder.absolute_path)
             old_path = self.absolute_path
-            files = self._files_below()
+            folders = self._folders_below()
             waiting = {*self._ghc.pending_drops}, len(self._ghc.pending_ref_updates)
             before = self._begin_move(new_parent, new_name)
             new_path = self.absolute_path
@@ -1014,7 +1018,7 @@ class GithubDirectory(TGFSDirectory):
                     self._move_github_directory,
                     old_prefix,
                     new_prefix,
-                    files,
+                    folders,
                 )
             except BaseException:
                 self._undo_move(*before[:2])
@@ -1129,12 +1133,12 @@ class GithubDirectory(TGFSDirectory):
     def move_to(
         self, new_parent: TGFSDirectory, new_name: Optional[str] = None
     ) -> None:
-        files = self._files_below()
+        folders = self._folders_below()
         before = self._begin_move(new_parent, new_name)
         if before is None:
             return
         try:
-            self._move_github_directory(before[2], self._github_path, files)
+            self._move_github_directory(before[2], self._github_path, folders)
         except Exception:
             self._undo_move(*before[:2])
             raise
@@ -1191,27 +1195,26 @@ class GithubDirectory(TGFSDirectory):
             if e.type == "blob" and f"{above}{e.path}/".startswith(f"{prefix}/")
         ]
 
-    def _files_below(self) -> list[tuple[str, str, Set[int]]]:
-        """Folder path, name and descriptor ids of every file in here. A file
-        may still be stored under a descriptor it had before."""
-        found = [
-            (
-                self._github_path,
-                fr.name,
-                {fr.message_id, *(id_ for id_, _ in fr.former)},
-            )
-            for fr in self.find_files()
-        ]
+    def _folders_below(self) -> _Folders:
+        """The path of this folder and every one in it, with the name and the
+        descriptor ids of its files. A file may still be stored under a
+        descriptor it had before."""
+        found = {
+            self._github_path: [
+                (fr.name, {fr.message_id, *(id_ for id_, _ in fr.former)})
+                for fr in self.find_files()
+            ]
+        }
         for child in self.find_dirs():
             if isinstance(child, GithubDirectory):
-                found += child._files_below()
+                found.update(child._folders_below())
         return found
 
     def _move_github_directory(
         self,
         old_prefix: str,
         new_prefix: str,
-        files: Sequence[tuple[str, str, Set[int]]],
+        folders: _Folders,
     ) -> None:
         """Re-path this directory's subtree in a commit that names only the
         moved entries.
@@ -1225,18 +1228,23 @@ class GithubDirectory(TGFSDirectory):
         a single request used to carry refused with "your input was too
         large" once the repository outgrew it.
 
-        A file that is not among ``files`` was removed, which the repository
-        does not know yet. It stays behind: under its new path the journaled
-        removal would not find it after a crash.
+        What is not in ``folders`` was removed, which the repository does not
+        know yet. It stays behind: under its new path the journaled removal
+        would not find it after a crash.
         """
         present = {
-            (folder, self._message_name(name), id_)
-            for folder, name, ids in files
+            (folder, stored, id_)
+            for folder, files in folders.items()
+            for name, ids in files
+            # Names from before the encryption was enabled are still plain.
+            for stored in {name, self._message_name(name)}
             for id_ in ids
         }
 
         def removed(path: str) -> bool:
             folder, _, segment = path.rpartition("/")
+            if segment in (".gitkeep", STATS_FILE_NAME):
+                return folder not in folders
             try:
                 name, id_, _ = parse_ref_segment(segment)
             except ValueError:
@@ -1250,7 +1258,9 @@ class GithubDirectory(TGFSDirectory):
             staying = {path for path, _, _ in blobs if removed(path)}
             kept = [path for path, _, _ in blobs if path not in staying]
             for folder in {path.rpartition("/")[0] for path in staying}:
-                if not any(path.startswith(f"{folder}/") for path in kept):
+                if folder in folders and not any(
+                    path.startswith(f"{folder}/") for path in kept
+                ):
                     # Git has no empty folders.
                     marker = f"{new_prefix}{folder[len(old_prefix) :]}/.gitkeep"
                     overlay.append(

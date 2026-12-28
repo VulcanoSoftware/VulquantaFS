@@ -64,7 +64,10 @@ class GatedRepo(CountingRepo):
             raise self.fail
 
 
-async def test_removals_replay_from_a_stale_remote_after_restart(tmp_path):
+@pytest.mark.parametrize("earlier", [b"key", None])
+async def test_removals_replay_from_a_stale_remote_after_restart(tmp_path, earlier):
+    """Also when the encryption was turned on in between."""
+
     class Repo(CountingRepo):
         async def get(self):
             root = TGFSDirectory.root_dir()
@@ -74,7 +77,7 @@ async def test_removals_replay_from_a_stale_remote_after_restart(tmp_path):
             return TGFSMetadata(root)
 
     path = str(tmp_path / "removes.sqlite3")
-    first = RemovalJournal(path, b"key")
+    first = RemovalJournal(path, earlier)
     root = TGFSDirectory.root_dir()
     first.add(root.create_file_ref("one", 11))
     first.add(root.create_file_ref("two", 22))

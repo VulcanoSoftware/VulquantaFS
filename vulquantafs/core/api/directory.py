@@ -99,7 +99,11 @@ class DirectoryApi:
 
         async def move() -> None:
             await self.__metadata_api.flush_uploads(directory=directory)
-            await directory.move_to_async(to_parent, name, self.__file_api.on_moved)
+            try:
+                await directory.move_to_async(to_parent, name, self.__file_api.on_moved)
+            except Exception:
+                self.__metadata_api.restage_uploads(directory)
+                raise
             await self.__metadata_api.push()
 
         # To the end, also when the client goes away.

@@ -44,6 +44,9 @@ async def stack() -> Stack:
     ).init()
 
 
+NAME_KEY = b"k" * 32
+
+
 class Held:
     """Stops a store in the middle of an upload."""
 
@@ -227,6 +230,29 @@ class TestWhileACopyIsMade:
         held.go_on.set()
         assert not await copying
         assert [m.text for m in stack.primary.messages.values() if m.text] == before
+
+
+async def test_an_upload_during_a_folder_move_that_fails(tmp_path, stack: Stack):
+    """After a restart the file was in a folder that never came to be."""
+    uploads = UploadJournal(str(tmp_path / "uploads.sqlite3"), None)
+    api = MetaDataApi(Remote({}), push_mode="coalesced", upload_journal=uploads)
+    await api.init()
+    root = api.get_root_directory()
+    folder, other = root.create_dir("a"), root.create_dir("c")
+
+    async def move(to, name, moved):
+        folder.name = "b"
+        api.stage_upload(folder, "f", 1, {}, None)
+        folder.name = "a"
+        raise TechnicalError("no")
+
+    folder.move_to_async = move  # type: ignore
+    directories = DirectoryApi(api, stack.file_api, stack.primary)
+    api.stage_upload(other, "g", 2, {}, None)
+    with pytest.raises(TechnicalError):
+        await directories.move(folder, root, "b")
+    assert {(e.parent, e.name) for e in uploads.load()} == {("/a", "f"), ("/c", "g")}
+    await api.close()
 
 
 async def test_an_upload_is_removed_before_it_reached_the_metadata(tmp_path):
@@ -618,14 +644,22 @@ class TestGithubFolders:
     async def test_a_move_leaves_removed_files_behind(self, ghc, monkeypatch):
         """Their journal has the old path, so nothing would find them."""
         paths = ["x.1", "x.2", "gone.3", "now.4", ".gitkeep", "sub/gone.5", ".other"]
+        paths += ["removed/.gitkeep", "removed/.vulquantafsstats.json", "removed/y.8"]
+        paths += [f"{gh_directory.stored_path_name(NAME_KEY, 'secret')}.9", "plain.10"]
+        ghc.name_key = NAME_KEY
         ghc.repo.get_git_tree.return_value.tree = [
             Mock(path=f"a/{path}", type="blob", sha="s", mode="100644")
             for path in paths
         ]
         root = GithubDirectory(ghc, "root", None)
         folder = root.create_dir_skip_github_ops("a")
+        # Folders keep the kind of name they were made with.
+        plain = property(lambda directory: directory.name)
+        monkeypatch.setattr(GithubDirectory, "_storage_name", plain)
         folder.create_dir_skip_github_ops("sub")
         folder.attach_file_ref("x", 2)
+        folder.attach_file_ref("secret", 9)
+        folder.attach_file_ref("plain", 10)
         # Has another descriptor, which GitHub does not know yet.
         folder.attach_file_ref("now", 4).former.add((4, None))
         folder.find_file("now").message_id = 6
@@ -641,8 +675,9 @@ class TestGithubFolders:
         gone = {e["path"] for e in written if e.get("sha", 1) is None}
         assert gone == {f"a/{path}" for path in paths}
         there = {e["path"] for e in written if e.get("sha", 1) is not None}
-        expected = {"b/x.2", "b/now.4", "b/.gitkeep", "b/.other", "b/sub/.gitkeep"}
-        assert there == expected
+        stay = {"x.1", "gone.3", "sub/gone.5"}
+        expected = {p for p in paths if p not in stay and "removed" not in p}
+        assert there == {f"b/{path}" for path in (*expected, "sub/.gitkeep")}
 
     @pytest.mark.parametrize("change", ["move", "delete"])
     async def test_a_failed_change_changes_nothing(self, ghc, change):

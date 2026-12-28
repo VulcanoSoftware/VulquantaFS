@@ -12,7 +12,7 @@ from typing import Dict, List, Optional
 
 import pytest
 
-from tests.system.harness import clients, layouts, queue_is_empty
+from tests.system.harness import ENCRYPTION, clients, layouts, queue_is_empty
 
 NAMES = ("a", "b", "c d", "é%20", "x.1.2", ".verborgen", "日本", "#?&+")
 SIZES = (0, 0, 1, 3_000, 299_999, 300_000, 1_048_577)
@@ -136,6 +136,18 @@ class Tree:
 
 @layouts(["1", "2", "3"], fewer=["1"])
 async def test_the_server_agrees_with_a_dictionary(world, server, seed):
+    await compare(world, server, seed)
+
+
+@layouts(["4"], fewer=["4"])
+async def test_encryption_is_turned_on_along_the_way(world, server, seed, request):
+    """What is there keeps its plain names, next to encrypted ones."""
+    settings = request.node.callspec.params["server"]
+    encrypted = {**settings, "vulquantafs": {"encryption": ENCRYPTION}}
+    await compare(world, server, seed, then=encrypted)
+
+
+async def compare(world, server, seed: str, then: Optional[dict] = None) -> None:
     world.telegram.delay = world.discord.delay = (0.0, 0.01)
     world.github.delay = world.gitlab.delay = (0.0, 0.05)
     trees = [Tree(f"/thuis{i}", f"{seed}-{i}") for i in range(4)]
@@ -163,6 +175,8 @@ async def test_the_server_agrees_with_a_dictionary(world, server, seed):
 
             await everyone(work)
         await ending()
+        if then is not None:
+            server.configure(**then)
         await server.start()
         async with clients(server) as connections:
             await everyone(lambda tree: tree.check(connections))

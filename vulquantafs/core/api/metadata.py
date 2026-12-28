@@ -79,13 +79,13 @@ class MetaDataApi:
                     directory = pending.pop()
                     pending.extend(directory.find_dirs())
                     for ref in tuple(directory.find_files()):
-                        if self.__removals.fingerprint(ref) not in fingerprints:
+                        if self.__removals.names(ref).isdisjoint(fingerprints):
                             continue
                         directory.unlink_file_ref(ref)
                         left = [
                             other
                             for other in ref.shadows
-                            if self.__removals.fingerprint(other) not in fingerprints
+                            if self.__removals.names(other).isdisjoint(fingerprints)
                         ]
                         if left:
                             best = max(
@@ -113,7 +113,7 @@ class MetaDataApi:
             directory = pending.pop()
             pending.extend(directory.find_dirs())
             for ref in directory.find_files():
-                refs[journal.fingerprint(ref)] = ref
+                refs.update(dict.fromkeys(journal.names(ref), ref))
         for _, old, new in moves:
             for left in refs.keys() & old if refs.keys() & new else ():
                 ref = refs.pop(left)
@@ -194,6 +194,17 @@ class MetaDataApi:
             return
         self.__pending_uploads[self.__uploads.add(ref)] = ref
         self.__schedule_upload_flush()
+
+    def restage_uploads(self, directory: TGFSDirectory) -> None:
+        """Record again where the uploads in ``directory`` are, after a move
+        of it was undone: those that came during it have the other path."""
+        if self.__uploads is None or self.__remove_closing:
+            return
+        for id_, ref in [*self.__pending_uploads.items()]:
+            if directory.is_ancestor_of(ref.location):
+                new = self.__uploads.add(ref, replacing=(id_,))
+                del self.__pending_uploads[id_]
+                self.__pending_uploads[new] = ref
 
     def __schedule_upload_flush(self) -> None:
         if self.__upload_worker is None or self.__upload_worker.done():

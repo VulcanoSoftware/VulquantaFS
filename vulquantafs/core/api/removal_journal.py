@@ -46,6 +46,12 @@ class RemovalJournal:
             ref.location.absolute_path, ref.name, ref.message_id, ref.store
         )
 
+    def names(self, ref: TGFSFileRef) -> set[bytes]:
+        """How an entry may call ``ref``: one from before the encryption was
+        turned on has no key in it."""
+        where = ref.location.absolute_path, ref.name, ref.message_id, ref.store
+        return {self._fingerprint(*where), self._fingerprint(*where, keyed=False)}
+
     def _fingerprints(
         self, ref: TGFSFileRef, where: str | None = None, name: str | None = None
     ) -> set[bytes]:
@@ -66,7 +72,12 @@ class RemovalJournal:
         }
 
     def _fingerprint(
-        self, where: str, name: str, message_id: int, store: str | None
+        self,
+        where: str,
+        name: str,
+        message_id: int,
+        store: str | None,
+        keyed: bool = True,
     ) -> bytes:
         data = json.dumps(
             [
@@ -80,7 +91,7 @@ class RemovalJournal:
         # Do not store clear-text paths, including for encrypted metadata.
         return (
             hmac.digest(self._key, data, "sha256")
-            if self._key is not None
+            if keyed and self._key is not None
             else hashlib.sha256(data).digest()
         )
 
