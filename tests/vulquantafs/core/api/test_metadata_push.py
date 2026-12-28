@@ -111,7 +111,7 @@ async def test_failed_journal_write_rolls_back_the_file_reference(
     await api.init()
     root = api.get_root_directory()
 
-    def disk_full(_ref):
+    def disk_full(_ref, replacing=()):
         raise sqlite3.OperationalError("database or disk is full")
 
     monkeypatch.setattr(journal, "add", disk_full)

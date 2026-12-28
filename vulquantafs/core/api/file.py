@@ -38,7 +38,7 @@ from vulquantafs.reqres import (
     aclose_content,
 )
 
-from .file_desc import FileDescApi
+from .file_desc import FileDescApi, UnusedVersion
 from .metadata import MetaDataApi
 from .stat import FileStatApi
 
@@ -399,6 +399,20 @@ class FileApi:
         except Exception as ex:
             logger.warning(f"Could not clean up after a failed copy: {ex}")
 
+    async def _discard_version(self, version: Optional[TGFSFileVersion]) -> None:
+        """Clean up content that was stored for a file that is gone."""
+        if version is None:
+            return
+        message_ids: List[int] = []
+        mirror_ids: MirrorMessageIds = {}
+        self._collect_version_ids(version, message_ids, mirror_ids)
+        try:
+            await self._message_api.delete_messages(message_ids, force=True)
+            await self.delete_mirrored(mirror_ids, force=True)
+            await self._file_desc_api.forget_versions([version.id])
+        except Exception as ex:
+            logger.warning(f"Could not clean up after an upload without a file: {ex}")
+
     async def move(
         self, fr: TGFSFileRef, where: TGFSDirectory, name: Optional[str] = None
     ) -> TGFSFileRef:
@@ -419,11 +433,8 @@ class FileApi:
     ) -> TGFSFileRef:
         from_dir = fr.location
         old_path = f"{from_dir.absolute_path}/{fr.name}"
-        async with fr.lock:
-            await self._metadata_api.flush_uploads(ref=fr)
-            if not fr.attached:
-                # Moved or removed by somebody else while this waited.
-                raise FileOrDirectoryDoesNotExist(fr.name)
+        async with fr.hold() as now:
+            self._require_unmoved(fr, now)
             # Where it goes is not where it left, also when it was there before.
             places = fr.former_places
             fr.former_places = places - {(where.absolute_path, name or fr.name)}
@@ -434,6 +445,8 @@ class FileApi:
                     if move is not None
                     else None
                 )
+                if staged is None:
+                    await self._metadata_api.flush_uploads(ref=fr)
                 moved_fr = staged or await from_dir.relocate_file_ref_async(
                     fr, where, name
                 )
@@ -442,7 +455,8 @@ class FileApi:
                 fr.former_places = places
                 self._metadata_api.end_move(move)
                 raise
-            fr.succeeded_by(moved_fr)
+            moved_fr.changes = fr.changes
+            fr.successor = moved_fr
             moved_fr.former = {*fr.former}
             moved_fr.former_places = {
                 *fr.former_places,
@@ -468,6 +482,13 @@ class FileApi:
         self.stats.changed(where, pushed=True)
         return moved_fr
 
+    @staticmethod
+    def _require_unmoved(fr: TGFSFileRef, now: TGFSFileRef) -> None:
+        """For what is asked of a name rather than of a file."""
+        if now is not fr or not fr.attached:
+            # Moved or removed by somebody else while this waited.
+            raise FileOrDirectoryDoesNotExist(fr.name)
+
     def _relocate_locally(
         self, fr: TGFSFileRef, where: TGFSDirectory, name: str
     ) -> Optional[TGFSFileRef]:
@@ -477,7 +498,7 @@ class FileApi:
         Waiting for the commit instead made a slow GitHub fail the rename and
         leave the file with both names."""
         moved = self._metadata_api.stage_upload(
-            where, name, fr.message_id, fr.mirrors, fr.store
+            where, name, fr.message_id, fr.mirrors, fr.store, replaces=fr
         )
         if moved is None:
             return None
@@ -618,8 +639,13 @@ class FileApi:
                     resp = await self._file_desc_api.append_file_version(
                         file_msg, fr, held
                     )
-                fr = fr.current
+                while fr.successor is not None:
+                    fr = fr.successor
+                fr.changes += 1
                 await self._sync_file_ref(fr, resp)
+        except UnusedVersion as ex:
+            await self._discard_version(ex.version)
+            raise ex.reason
         except BaseException:
             # Also when the write failed halfway: the descriptor may have
             # changed already.
@@ -638,8 +664,7 @@ class FileApi:
         the metadata only when the descriptor moved.
         """
         try:
-            async with fr.lock:
-                fr = fr.current
+            async with fr.hold() as fr:
                 resp = await self._file_desc_api.set_last_modified(fr, when)
                 await self._sync_file_ref(fr, resp)
         except BaseException:
@@ -677,15 +702,16 @@ class FileApi:
         version_id: Optional[str] = None,
     ) -> None:
         if not version_id:
-            async with fr.lock:
+            async with fr.hold() as now:
+                self._require_unmoved(fr, now)
                 await self._rm_file(fr)
         else:
             message_ids, mirror_ids = await self._collect_version_message_ids(
                 fr, version_id
             )
             try:
-                async with fr.lock:
-                    fr = fr.current
+                async with fr.hold() as fr:
+                    fr.changes += 1
                     resp = await self._file_desc_api.delete_file_version(fr, version_id)
                     await self._sync_file_ref(fr, resp)
             finally:

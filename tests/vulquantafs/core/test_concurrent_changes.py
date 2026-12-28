@@ -106,6 +106,27 @@ class TestWhileACopyIsMade:
             with pytest.raises(FileOrDirectoryDoesNotExist):
                 await writing
             assert stack.root.find_files() == []
+            # And neither did what had been sent.
+            sent = [m.document for m in stack.primary.messages.values()]
+            assert b"new" * 60 not in sent
+
+    async def test_an_unreadable_descriptor_does_not_undo_a_version(self, stack: Stack):
+        """What was read before the upload took the place of a version that
+        was stored during it."""
+        await stack.put("a", b"old" * 50)
+        fr = stack.root.find_file("a")
+        held = Held(stack.primary)
+        writing = asyncio.create_task(stack.put("a", b"one" * 60))
+        await held.started.wait()
+        fr.changes += 1  # another upload was faster
+        stack.primary.fail.add("get_messages")
+        stack.mirror.fail.add("get_messages")
+        held.go_on.set()
+        with pytest.raises(TechnicalError):
+            await writing
+        stack.primary.fail.clear()
+        stack.mirror.fail.clear()
+        assert await stack.read("a") == b"old" * 50
 
     async def test_a_removed_file_does_not_get_a_new_descriptor(self, stack: Stack):
         await stack.put("a", b"x" * 100)
@@ -315,6 +336,25 @@ class TestAfterACrash:
             assert self.names((await started(**stored))[0]) == {"b": 1}
         with pytest.raises(FileOrDirectoryAlreadyExists):
             await files.move(root.create_file_ref("c", 3), root, "b")
+
+    async def test_renames_follow_each_other_without_the_stores(self, started):
+        """The second one waited until the first had been committed."""
+        api, files, _ = await started(a=1)
+        root = api.get_root_directory()
+        fr = root.find_file("a")
+        for name in ("b", "c", "a", "d"):
+            fr = await asyncio.wait_for(files.move(fr, root, name), 2)
+            for stored in ({"a": 1}, {"a": 1, "b": 1}, {name: 1}):
+                assert self.names((await started(**stored))[0]) == {name: 1}
+
+    async def test_a_name_that_moved_on_is_not_removed(self, started):
+        api, files, _ = await started(a=1)
+        root = api.get_root_directory()
+        fr = root.find_file("a")
+        await files.move(fr, root, "b")
+        with pytest.raises(FileOrDirectoryDoesNotExist):
+            await files.rm(fr)
+        assert self.names(api) == {"b": 1}
 
     async def test_of_two_renames_at_once_one_happens(self, started):
         """The second left its new name behind although it failed."""

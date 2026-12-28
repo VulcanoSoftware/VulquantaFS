@@ -10,7 +10,7 @@ from vulquantafs.core.repository.interface import (
     IFDRepository,
     IFileContentRepository,
 )
-from vulquantafs.errors import FileOrDirectoryDoesNotExist
+from vulquantafs.errors import FileOrDirectoryDoesNotExist, TechnicalError
 from vulquantafs.reqres import (
     FileContent,
     FileMessage,
@@ -18,6 +18,15 @@ from vulquantafs.reqres import (
     UploadableFileMessage,
 )
 from vulquantafs.utils import activity
+
+
+class UnusedVersion(Exception):
+    """The content of an upload is stored, but nothing refers to it."""
+
+    def __init__(self, version: Optional[TGFSFileVersion], reason: Exception):
+        super().__init__(str(reason))
+        self.version = version
+        self.reason = reason
 
 
 class FileDescApi:
@@ -103,17 +112,27 @@ class FileDescApi:
         return await self.__fc_repo.save(file_msg)
 
     async def _latest(
-        self, fr: TGFSFileRef, before: TGFSFileDesc, held: AsyncExitStack
+        self,
+        fr: TGFSFileRef,
+        before: TGFSFileDesc,
+        changes: int,
+        held: AsyncExitStack,
     ) -> Tuple[TGFSFileRef, TGFSFileDesc]:
         """The descriptor to add a stored version to, with ``fr`` locked until
         ``held`` ends. The file may have changed, moved or been removed while
         the bytes were transferred."""
-        await held.enter_async_context(fr.lock)
-        fr = fr.current
-        if not fr.attached:
-            raise FileOrDirectoryDoesNotExist(fr.name)
-        fd = await self.get_file_desc(fr, validate=False)
-        return fr, fd if fd.complete else before
+        now = await held.enter_async_context(fr.hold())
+        if not now.attached:
+            raise FileOrDirectoryDoesNotExist(now.name)
+        fd = await self.get_file_desc(now, validate=False)
+        if fd.complete:
+            return now, fd
+        if now.changes != changes:
+            raise TechnicalError(
+                f"{now.name} was changed during the upload and cannot be read "
+                f"right now; try again"
+            )
+        return now, before
 
     async def append_file_version(
         self,
@@ -133,9 +152,13 @@ class FileDescApi:
 
         # The version id is chosen before the bytes move so the content
         # repository can stage them in the local cache under it.
+        changes = fr.changes if fr else 0
         version = await self._new_version(file_msg, str(uuid()))
         if fr and held:
-            fr, fd = await self._latest(fr, fd, held)
+            try:
+                fr, fd = await self._latest(fr, fd, changes, held)
+            except Exception as ex:
+                raise UnusedVersion(version, ex) from ex
         if version is not None:
             fd.add_version(version)
         else:
@@ -151,9 +174,13 @@ class FileDescApi:
         held: Optional[AsyncExitStack] = None,
     ) -> FDRepositoryResp:
         fd = await self.get_file_desc(fr, validate=False)
+        changes = fr.changes
         fv = await self._new_version(file_msg, version_id)
         if held:
-            fr, fd = await self._latest(fr, fd, held)
+            try:
+                fr, fd = await self._latest(fr, fd, changes, held)
+            except Exception as ex:
+                raise UnusedVersion(fv, ex) from ex
         if fv is not None:
             fd.update_version(version_id, fv)
         else:

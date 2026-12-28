@@ -142,8 +142,12 @@ class MetaDataApi:
         message_id: int,
         mirrors: dict[str, int],
         store: str | None,
+        replaces: TGFSFileRef | None = None,
     ) -> TGFSFileRef | None:
-        """Durably acknowledge an already-stored upload, without remote I/O."""
+        """Durably acknowledge an already-stored upload, without remote I/O.
+
+        ``replaces`` is the same file under the name it had: what still waits
+        for the metadata stores under that name does not have to any more."""
         if self.__uploads is None or self.__remove_closing:
             return None
         node = directory
@@ -156,11 +160,14 @@ class MetaDataApi:
         ref = directory.attach_file_ref(name, message_id)
         ref.mirrors = dict(mirrors)
         ref.store = store
+        old = [i for i, r in self.__pending_uploads.items() if r is replaces]
         try:
-            id_ = self.__uploads.add(ref)
+            id_ = self.__uploads.add(ref, replacing=old)
         except BaseException:
             directory.unlink_file_ref(ref)
             raise
+        for superseded in old:
+            del self.__pending_uploads[superseded]
         directory._touch_modified()
         self.__pending_uploads[id_] = ref
         self.__schedule_upload_flush()
@@ -235,7 +242,8 @@ class MetaDataApi:
             self.__upload_full_sync = False
             self.__uploads.clear(batch)
             for id_ in batch:
-                del self.__pending_uploads[id_]
+                # Unless the file got another name meanwhile.
+                self.__pending_uploads.pop(id_, None)
             self.request_push()
             return True
 

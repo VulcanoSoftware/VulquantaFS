@@ -412,6 +412,7 @@ class TestFileApi:
         sample_file_ref,
         mocker,
     ):
+        sample_file_ref.location.files.append(sample_file_ref)
         sample_file_ref.delete_async = mocker.AsyncMock()
 
         fd = mocker.Mock(spec=TGFSFileDesc)

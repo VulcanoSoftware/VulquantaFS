@@ -1,7 +1,19 @@
 import asyncio
 import datetime
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterable, List, Optional, Self, Set, Tuple
+from typing import (
+    Any,
+    AsyncIterator,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Self,
+    Set,
+    Tuple,
+)
 
 from vulquantafs.backends.base import normalize_store_key
 from vulquantafs.errors import (
@@ -68,19 +80,23 @@ class TGFSFileRef:
         return self._lock
 
     # What the file is now, after it got another place. A write that started
-    # under the old name ends up there; both have the same ``lock``.
+    # under the old name ends up there.
     successor: Optional["TGFSFileRef"] = field(default=None, compare=False, repr=False)
 
-    def succeeded_by(self, moved: "TGFSFileRef") -> None:
-        moved._lock = self.lock
-        self.successor = moved
+    # How often its content changed: what was read before may miss a version.
+    changes: int = field(default=0, compare=False, repr=False)
 
-    @property
-    def current(self) -> "TGFSFileRef":
+    @asynccontextmanager
+    async def hold(self) -> AsyncIterator["TGFSFileRef"]:
+        """The file as it is now, with its ``lock``: every change of it, also
+        one that began under an earlier name, waits for the one before."""
         ref = self
-        while ref.successor is not None:
+        while True:
+            async with ref.lock:
+                if ref.successor is None:
+                    yield ref
+                    return
             ref = ref.successor
-        return ref
 
     @property
     def attached(self) -> bool:
