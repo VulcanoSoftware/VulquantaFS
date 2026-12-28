@@ -236,6 +236,7 @@ class TestMain:
             port=8080,
             loop="none",
             log_level="info",
+            timeout_keep_alive=75,
         )
         mock_server_class.assert_called_once_with(config=mock_config)
         mock_server.serve.assert_called_once()
