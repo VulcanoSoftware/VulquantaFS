@@ -673,6 +673,13 @@ class TestGithubFolders:
         last = await root.relocate_file_ref_async(again, root, "d")
         assert last.mirrors == {"dc:9": -7}
 
+    def test_a_read_does_not_count_as_a_change(self):
+        fr = TGFSDirectory.root_dir().create_file_ref("a", 1)
+        fr.store = "dc:9"  # as recognized from the id
+        assert not fr.complete_with(1, {"tg:2": 5}, "tg:1")
+        assert fr.complete_with(1, {"tg:2": 5}, "dc:9")
+        assert fr.mirrors == {"tg:2": 5}
+
     @pytest.mark.parametrize("copy", [True, False])
     async def test_an_overwrite_of_a_name_that_is_being_stored(
         self, stack: Stack, copy: bool

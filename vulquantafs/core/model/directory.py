@@ -125,7 +125,12 @@ class TGFSFileRef:
         Creating it may have waited for a remote store, with the file already
         listed under its name. What was written to it meanwhile stays, and
         the copies missed that."""
-        if self.message_id != message_id or self.mirrors or self.store:
+        # Reading it may have found out the store already.
+        if (
+            self.message_id != message_id
+            or self.mirrors
+            or self.store not in (None, store)
+        ):
             return False
         if self.changes:
             mirrors = {key: -abs(mid) for key, mid in mirrors.items()}
