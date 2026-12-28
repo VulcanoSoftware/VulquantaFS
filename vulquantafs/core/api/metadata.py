@@ -298,6 +298,13 @@ class MetaDataApi:
             return None
         return self.__removals.begin_move(ref, where.absolute_path, name)
 
+    def finish_move(self, move: int | None, old: TGFSFileRef, new: TGFSFileRef) -> None:
+        """The new name is stored; the old one leaves later, in a batch."""
+        if self.__removals is None or move is None:
+            return
+        self.__remove_checkpoint = self.__removals.finish_move(move, old, new)
+        self.__schedule_removal_flush()
+
     def end_move(self, move: int | None) -> None:
         if self.__removals is not None and move is not None:
             self.__removals.end_move(move)

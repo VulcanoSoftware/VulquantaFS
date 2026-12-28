@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import sqlite3
+from typing import Iterable
 
 from vulquantafs.core.model import TGFSFileRef
 
@@ -84,38 +85,49 @@ class RemovalJournal:
         )
 
     def add(self, *refs: TGFSFileRef) -> int:
-        db = self._connection()
+        with self._connection() as db:
+            return self._add(db, refs)
+
+    def _add(self, db: sqlite3.Connection, refs: Iterable[TGFSFileRef]) -> int:
         last_id: int | None = None
-        with db:
-            for ref in refs:
-                for fingerprint in self._fingerprints(ref):
-                    last_id = db.execute(
-                        "INSERT INTO removes(fingerprint) VALUES (?)", (fingerprint,)
-                    ).lastrowid
-            if last_id is None:
-                raise sqlite3.DatabaseError("The removal journal did not record an ID")
+        for ref in refs:
+            for fingerprint in self._fingerprints(ref):
+                last_id = db.execute(
+                    "INSERT INTO removes(fingerprint) VALUES (?)", (fingerprint,)
+                ).lastrowid
+        if last_id is None:
+            raise sqlite3.DatabaseError("The removal journal did not record an ID")
         return last_id
 
     def begin_move(self, ref: TGFSFileRef, where: str, name: str) -> int:
         """Record that ``ref`` is about to get another name.
 
         The new name is stored before the old one goes. A crash in between
-        leaves two names for one file: emptying one of them empties both.
-        An earlier removal of the new name, from which the file comes back,
-        does not count any more."""
+        leaves two names for one file: emptying one of them empties both."""
         new = self._fingerprints(ref, where, name)
         payload = json.dumps(
             [[f.hex() for f in self._fingerprints(ref)], [f.hex() for f in new]]
         )
         db = self._connection()
         with db:
-            db.executemany(
-                "DELETE FROM removes WHERE fingerprint = ?", ((f,) for f in new)
-            )
             row = db.execute("INSERT INTO moves(payload) VALUES (?)", (payload,))
         if row.lastrowid is None:
             raise sqlite3.DatabaseError("The removal journal did not record an ID")
         return row.lastrowid
+
+    def finish_move(self, id_: int, old: TGFSFileRef, new: TGFSFileRef) -> int:
+        """The new name is stored: the old one is removed from now on, and an
+        earlier removal of the new one, to which the file came back, is not."""
+        with self._connection() as db:
+            # Added first. The ids are a checkpoint for what a sync covers,
+            # and one that was given out may not be given out again.
+            last_id = self._add(db, [old])
+            here = self._fingerprints(new, new.location.absolute_path)
+            db.executemany(
+                "DELETE FROM removes WHERE fingerprint = ?", ((f,) for f in here)
+            )
+            db.execute("DELETE FROM moves WHERE id = ?", (id_,))
+        return last_id
 
     def end_move(self, *ids: int) -> None:
         db = self._connection()

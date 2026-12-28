@@ -421,13 +421,15 @@ class FileApi:
         old_path = f"{from_dir.absolute_path}/{fr.name}"
         async with fr.lock:
             await self._metadata_api.flush_uploads(ref=fr)
-            place = (where.absolute_path, name or fr.name)
             # Where it goes is not where it left, also when it was there before.
-            fr.former_places.discard(place)
+            places = fr.former_places
+            fr.former_places = places - {(where.absolute_path, name or fr.name)}
             move = self._metadata_api.begin_move(fr, where, name or fr.name)
             try:
                 moved_fr = await from_dir.relocate_file_ref_async(fr, where, name)
             except Exception:
+                # Not when the server stops: the new name may be stored then.
+                fr.former_places = places
                 self._metadata_api.end_move(move)
                 raise
             moved_fr.former = {*fr.former}
@@ -437,9 +439,7 @@ class FileApi:
             }
             self.on_moved(old_path, f"{where.absolute_path}/{moved_fr.name}")
             if stored := where.file_refs_persist_on_create:
-                # The old name goes later, in a batch.
-                self._metadata_api.journal_removals([fr])
-                self._metadata_api.end_move(move)
+                self._metadata_api.finish_move(move, fr, moved_fr)
         if stored or move is None:
             await self._metadata_api.push()
         else:

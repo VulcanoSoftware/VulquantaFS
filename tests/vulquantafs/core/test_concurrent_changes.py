@@ -263,6 +263,34 @@ class TestAfterACrash:
         await files.rm(back)
         assert self.names((await started(a=1, b=1))[0]) == {}
 
+    async def test_a_return_that_failed_leaves_one_name(self, started):
+        """The removal of the name it could not return to was forgotten."""
+        api, files, _ = await started(a=1)
+        root = api.get_root_directory()
+        root.file_refs_persist_on_create = True
+        moved = await files.move(root.find_file("a"), root, "b")
+        root.create_file_ref("a", 2)
+        with pytest.raises(FileOrDirectoryAlreadyExists):
+            await files.move(moved, root, "a")
+        assert self.names((await started(a=1, b=1))[0]) == {"b": 1}
+        await files.rm(moved)
+        assert self.names((await started(a=1, b=1))[0]) == {}
+
+    def test_a_checkpoint_is_not_given_out_twice(self, tmp_path):
+        """A sync that was under way took a later removal for its own."""
+        root = TGFSDirectory.root_dir()
+        journal = RemovalJournal(str(tmp_path / "r"), None, "tg:1")
+        a, b, other = (
+            root.create_file_ref(n, i) for n, i in (("a", 1), ("b", 1), ("o", 3))
+        )
+        syncing = journal.add(a)
+        journal.finish_move(journal.begin_move(b, "", "a"), b, a)
+        assert journal.add(other) > syncing
+        journal.clear_through(syncing)
+        left = journal.load()[1]
+        assert {journal.fingerprint(b), journal.fingerprint(other)} <= left
+        assert journal.fingerprint(a) not in left
+
     async def test_renaming_a_file_to_its_own_name_keeps_it(self, started):
         api, files, _ = await started(a=1)
         root = api.get_root_directory()
@@ -379,8 +407,25 @@ class TestGithubFolders:
     async def test_a_name_that_is_used_again_is_not_dropped(self, ghc):
         root = GithubDirectory(ghc, "root", None)
         ghc.pending_drops.update({"x.1", "x.2"})
+        ghc.repo.create_file.side_effect = GithubException(403, "no")
+        with pytest.raises(GithubException):
+            await root.create_file_ref_async("x", 1)
+        assert ghc.pending_drops == {"x.1", "x.2"}
+        ghc.repo.create_file.side_effect = None
         await root.create_file_ref_async("x", 1)
         assert ghc.pending_drops == {"x.2"}
+
+    async def test_a_folder_that_went_away_meanwhile_is_not_moved(self, ghc):
+        root = GithubDirectory(ghc, "root", None)
+        above = root.create_dir_skip_github_ops("a")
+        folder = above.create_dir_skip_github_ops("b")
+        async with ghc.lock:
+            moving = asyncio.create_task(folder.move_to_async(root, "c"))
+            await asyncio.sleep(0.01)
+            above.detach()
+        with pytest.raises(FileOrDirectoryDoesNotExist):
+            await moving
+        assert root.find_dirs() == []
 
     async def test_already_there_is_said_once_it_is(self, ghc):
         """Parallel SFTP transfers into a new folder all make it. Those that

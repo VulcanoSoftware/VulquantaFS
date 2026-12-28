@@ -590,8 +590,11 @@ class GithubConfig:
             self.pending_refs.extend(retry)
             return bool(retry)
 
-    @staticmethod
-    def _confirm(entry: _PendingRef) -> None:
+    def _confirm(self, entry: _PendingRef) -> None:
+        # A file that was renamed away and back is wanted here again.
+        self.pending_drops.difference_update(
+            entry.directory._drop_candidate_paths(entry.file_ref)
+        )
         if entry.committed is not None and not entry.committed.done():
             entry.committed.set_result(None)
 
@@ -989,6 +992,10 @@ class GithubDirectory(TGFSDirectory):
         notify: Callable[[str, str], None],
     ) -> None:
         async with self._ghc.lock:
+            for folder in (self, new_parent):
+                if isinstance(folder, GithubDirectory) and not folder.is_attached():
+                    # Removed, with what is above it, while this waited.
+                    raise FileOrDirectoryDoesNotExist(folder.absolute_path)
             old_path = self.absolute_path
             waiting = {*self._ghc.pending_drops}, len(self._ghc.pending_ref_updates)
             before = self._begin_move(new_parent, new_name)
@@ -1242,8 +1249,6 @@ class GithubDirectory(TGFSDirectory):
         self, name: str, file_message_id: int
     ) -> TGFSFileRef:
         file_ref = super().create_file_ref(name, file_message_id)
-        # A file that was renamed away and back is wanted here again.
-        self._ghc.pending_drops.difference_update(self._drop_candidate_paths(file_ref))
         committed: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self._ghc.schedule_ref(
             _PendingRef(self, name, file_message_id, file_ref, committed=committed)
