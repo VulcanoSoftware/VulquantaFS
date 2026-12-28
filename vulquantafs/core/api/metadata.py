@@ -146,6 +146,11 @@ class MetaDataApi:
                     self.__upload_full_sync = True
                     directory.unlink_file_ref(found[0])
                 ref = directory.attach_file_ref(entry.name, entry.message_id)
+                for old in found[:1]:
+                    # The stores have that one until then: a removal of the
+                    # file is one of those as well.
+                    ref.former |= old.former
+                    ref.former |= {(o.message_id, o.store) for o in (old, *old.shadows)}
             ref.mirrors = entry.mirrors
             ref.store = entry.store
             self.__pending_uploads[entry.id] = ref

@@ -18,7 +18,7 @@ from vulquantafs.core.api import DirectoryApi, FileApi, FileDescApi, MetaDataApi
 from vulquantafs.core.api.removal_journal import RemovalJournal
 from vulquantafs.core.api.upload_journal import UploadJournal
 from vulquantafs.core.backfill import BackfillReport, backfill_file
-from vulquantafs.core.model import TGFSDirectory, TGFSMetadata
+from vulquantafs.core.model import TGFSDirectory, TGFSFileDesc, TGFSMetadata
 from vulquantafs.core.replication import ReplicationQueue, ReplicationWorker
 from vulquantafs.core.repository.impl.metadata.github_repo import (
     GithubRepoMetadataRepository,
@@ -28,7 +28,7 @@ from vulquantafs.core.repository.impl.metadata.github_repo.gh_directory import (
     GithubConfig,
     GithubDirectory,
 )
-from vulquantafs.core.repository.interface import IMetaDataRepository
+from vulquantafs.core.repository.interface import FDRepositoryResp, IMetaDataRepository
 from vulquantafs.errors import (
     FileOrDirectoryAlreadyExists,
     FileOrDirectoryDoesNotExist,
@@ -269,6 +269,42 @@ def test_a_file_that_came_back_is_not_removed(tmp_path):
     journal.finish_move(move, b, a)
     left = journal.load()[1]
     assert journal.names(a).isdisjoint(left) and not journal.names(b).isdisjoint(left)
+
+
+async def test_a_removal_after_a_replayed_upload_holds(tmp_path):
+    """The stores still had the version before it, which came back."""
+    paths = str(tmp_path / "uploads.sqlite3"), str(tmp_path / "removals.sqlite3")
+    earlier = UploadJournal(paths[0], None)
+    earlier.add(TGFSDirectory.root_dir().create_file_ref("a", 9))
+    earlier.close()
+    for expected in (["a"], []):
+        api = MetaDataApi(
+            Remote({"a": 1}),
+            push_mode="coalesced",
+            upload_journal=UploadJournal(paths[0], None),
+            removal_journal=RemovalJournal(paths[1], None),
+        )
+        await api.init()
+        found = api.get_root_directory().find_files()
+        assert [ref.name for ref in found] == expected
+        for ref in found:
+            assert api.defer_removal(ref)
+        await api.close()
+
+
+@pytest.mark.parametrize("store, journaled", [("tg:2", True), ("tg:1", False)])
+async def test_another_store_is_another_descriptor(stack, tmp_path, store, journaled):
+    """Also with the same number in it."""
+    journal = UploadJournal(str(tmp_path / "uploads.sqlite3"), None)
+    api = MetaDataApi(Remote({"a": 1}), push_mode="coalesced", upload_journal=journal)
+    await api.init()
+    files = FileApi(api, FileDescApi(stack.fd_repo, stack.fc_repo), stack.primary)
+    fr = api.get_root_directory().find_file("a")
+    fd = TGFSFileDesc.empty("a")
+    resp = FDRepositoryResp(message_id=1, fd=fd, mirrors={}, store=store)
+    await files._sync_file_ref(fr, resp)
+    assert [e.store for e in journal.load()] == ([store] if journaled else [])
+    await api.close()
 
 
 async def test_an_upload_during_a_folder_move_that_fails(tmp_path, stack: Stack):

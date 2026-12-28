@@ -632,8 +632,14 @@ class FileApi:
                 await self._metadata_api.flush_uploads(ref=fr)
             # The stored reference leads to the previous content: always, or
             # when it is read from a copy that missed the change.
-            outdated = fr.message_id != resp.message_id or any(
-                mid < 0 < fr.mirrors.get(key, 0) for key, mid in resp.mirrors.items()
+            # Two stores can use the same number for different messages.
+            outdated = (
+                fr.message_id != resp.message_id
+                or (fr.store or self._store_key) != (resp.store or self._store_key)
+                or any(
+                    mid < 0 < fr.mirrors.get(key, 0)
+                    for key, mid in resp.mirrors.items()
+                )
             )
             fr.repoint(resp.message_id, resp.mirrors, resp.store)
             if outdated:
