@@ -105,7 +105,8 @@ the fact on the commits that shipped them.
   stored.
 - A removed file could come back after a crash or a power cut (without its
   content where that is deleted as well), and a renamed file could come back
-  under its old name. Both are now recorded on the local disk first.
+  under its old name. Both are now recorded on the local disk first, so a
+  rename does not wait for GitHub either.
 - Moving or removing a folder with GitHub metadata no longer stops every other
   transfer until GitHub has answered, is tried again when another commit came
   in between, and no longer leaves half of a folder behind in a repository too

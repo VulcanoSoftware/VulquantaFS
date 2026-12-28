@@ -151,13 +151,15 @@ class TestAfterACrash:
     async def started(self, tmp_path, mocker):
         apis = []
 
-        async def start(**names):
+        async def start(uploads=True, **names):
             api = MetaDataApi(
                 Remote(names),
                 push_mode="coalesced",
                 push_window=0,
                 removal_journal=RemovalJournal(str(tmp_path / "r"), None, "tg:1"),
-                upload_journal=UploadJournal(str(tmp_path / "u"), None),
+                upload_journal=(
+                    UploadJournal(str(tmp_path / "u"), None) if uploads else None
+                ),
             )
             await api.init()
             apis.append(api)
@@ -207,7 +209,7 @@ class TestAfterACrash:
             ({"a": 1, "b": 1}, {"b": 1}),  # the new name had been stored
             ({"a": 2}, {"a": 2}),
         ):
-            api, files, _ = await started(a=stored["a"])
+            api, files, _ = await started(uploads=False, a=stored["a"])
             root = api.get_root_directory()
             stopped, end = asyncio.Event(), asyncio.Event()
 
@@ -219,9 +221,9 @@ class TestAfterACrash:
             root.relocate_file_ref_async = crash
             moving = asyncio.create_task(files.move(root.find_file("a"), root, "b"))
             await stopped.wait()
-            assert self.names((await started(**stored))[0]) == left
+            assert self.names((await started(uploads=False, **stored))[0]) == left
             # Settled for good, not only until the next start.
-            assert self.names((await started(**stored))[0]) == left
+            assert self.names((await started(uploads=False, **stored))[0]) == left
             end.set()
             with pytest.raises(TechnicalError):
                 await moving
@@ -229,26 +231,26 @@ class TestAfterACrash:
     async def test_a_document_that_was_not_written_keeps_the_old_name(self, started):
         """The old name was journaled as removed before the new one was
         stored anywhere: after a crash the file had none."""
-        api, files, _ = await started(a=1)
+        api, files, _ = await started(uploads=False, a=1)
         root = api.get_root_directory()
 
         async def crash(**_):
-            assert self.names((await started(a=1))[0]) == {"a": 1}
+            assert self.names((await started(uploads=False, a=1))[0]) == {"a": 1}
             raise TechnicalError("no store took it")
 
         push, api.push = api.push, crash
         moved = await files.move(root.find_file("a"), root, "b")
-        assert self.names((await started(a=1))[0]) == {"a": 1}
+        assert self.names((await started(uploads=False, a=1))[0]) == {"a": 1}
         # Removed under the new name, it does not come back under the old.
         api.push = push
         moved = await files.move(moved, root, "c")
         await files.rm(moved)
-        assert self.names((await started(a=1))[0]) == {}
+        assert self.names((await started(uploads=False, a=1))[0]) == {}
 
     @pytest.mark.parametrize("tree_store", [True, False])
     async def test_a_file_renamed_there_and_back_is_there(self, started, tree_store):
         """It was journaled as removed under the name it has again."""
-        api, files, _ = await started(a=1)
+        api, files, _ = await started(uploads=False, a=1)
         root = api.get_root_directory()
         root.file_refs_persist_on_create = tree_store
 
@@ -258,23 +260,41 @@ class TestAfterACrash:
         push, api.push = api.push, api.push if tree_store else crash
         moved = await files.move(root.find_file("a"), root, "b")
         back = await files.move(moved, root, "a")
-        assert self.names((await started(a=1))[0]) == {"a": 1}
+        assert self.names((await started(uploads=False, a=1))[0]) == {"a": 1}
         api.push = push
         await files.rm(back)
-        assert self.names((await started(a=1, b=1))[0]) == {}
+        assert self.names((await started(uploads=False, a=1, b=1))[0]) == {}
+
+    async def test_a_rename_does_not_wait_for_a_silent_store(self, started):
+        """It failed after a while, and the file had both names."""
+        api, files, _ = await started(a=1)
+        root = api.get_root_directory()
+        root.file_refs_persist_on_create = True
+
+        async def silent(*_):
+            raise AssertionError("asked the metadata store")
+
+        root.create_file_ref_async = silent
+        await files.move(root.find_file("a"), root, "b")
+        assert self.names(api) == {"b": 1}
+        # Neither name depends on what the store got to hear.
+        for stored in ({"a": 1}, {"a": 1, "b": 1}, {"b": 1}):
+            assert self.names((await started(**stored))[0]) == {"b": 1}
+        with pytest.raises(FileOrDirectoryAlreadyExists):
+            await files.move(root.create_file_ref("c", 3), root, "b")
 
     async def test_a_return_that_failed_leaves_one_name(self, started):
         """The removal of the name it could not return to was forgotten."""
-        api, files, _ = await started(a=1)
+        api, files, _ = await started(uploads=False, a=1)
         root = api.get_root_directory()
         root.file_refs_persist_on_create = True
         moved = await files.move(root.find_file("a"), root, "b")
         root.create_file_ref("a", 2)
         with pytest.raises(FileOrDirectoryAlreadyExists):
             await files.move(moved, root, "a")
-        assert self.names((await started(a=1, b=1))[0]) == {"b": 1}
+        assert self.names((await started(uploads=False, a=1, b=1))[0]) == {"b": 1}
         await files.rm(moved)
-        assert self.names((await started(a=1, b=1))[0]) == {}
+        assert self.names((await started(uploads=False, a=1, b=1))[0]) == {}
 
     def test_a_checkpoint_is_not_given_out_twice(self, tmp_path):
         """A sync that was under way took a later removal for its own."""

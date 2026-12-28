@@ -82,8 +82,10 @@ class MetaDataApi:
                         if self.__removals.fingerprint(ref) in fingerprints:
                             directory.unlink_file_ref(ref)
                 self.__schedule_removal_flush()
-            self.__finish_moves(self.__removals)
         self.__restore_uploads()
+        if self.__removals is not None:
+            # Last: the new name may only be in the upload journal.
+            self.__finish_moves(self.__removals)
 
     def __finish_moves(self, journal: RemovalJournal) -> None:
         """Drop the old name of a file whose move a crash interrupted after

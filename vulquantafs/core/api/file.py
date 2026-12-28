@@ -426,7 +426,14 @@ class FileApi:
             fr.former_places = places - {(where.absolute_path, name or fr.name)}
             move = self._metadata_api.begin_move(fr, where, name or fr.name)
             try:
-                moved_fr = await from_dir.relocate_file_ref_async(fr, where, name)
+                staged = (
+                    self._relocate_locally(fr, where, name or fr.name)
+                    if move is not None
+                    else None
+                )
+                moved_fr = staged or await from_dir.relocate_file_ref_async(
+                    fr, where, name
+                )
             except Exception:
                 # Not when the server stops: the new name may be stored then.
                 fr.former_places = places
@@ -438,7 +445,8 @@ class FileApi:
                 (from_dir.absolute_path, fr.name),
             }
             self.on_moved(old_path, f"{where.absolute_path}/{moved_fr.name}")
-            if stored := where.file_refs_persist_on_create:
+            stored = staged is not None or where.file_refs_persist_on_create
+            if stored:
                 self._metadata_api.finish_move(move, fr, moved_fr)
         if stored or move is None:
             await self._metadata_api.push()
@@ -453,6 +461,23 @@ class FileApi:
         self.stats.changed(from_dir, pushed=True)
         self.stats.changed(where, pushed=True)
         return moved_fr
+
+    def _relocate_locally(
+        self, fr: TGFSFileRef, where: TGFSDirectory, name: str
+    ) -> Optional[TGFSFileRef]:
+        """Move ``fr`` with its new name in the upload journal, from where the
+        metadata stores get it; ``None`` without such a journal.
+
+        Waiting for the commit instead made a slow GitHub fail the rename and
+        leave the file with both names."""
+        moved = self._metadata_api.stage_upload(
+            where, name, fr.message_id, fr.mirrors, fr.store
+        )
+        if moved is None:
+            return None
+        moved.stat, moved.stat_epoch = fr.stat, fr.stat_epoch
+        fr.location.unlink_file_ref(fr)
+        return moved
 
     async def _create_new_file(
         self,

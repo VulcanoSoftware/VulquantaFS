@@ -31,7 +31,8 @@ class TestFileApi:
     @pytest.fixture
     def mock_metadata_api(self, mocker):
         api = mocker.AsyncMock(spec=MetaDataApi)
-        api.defer_removal.return_value = False  # no local journal
+        api.defer_removal.return_value = False  # no local journals
+        api.begin_move.return_value = None
         return api
 
     @pytest.fixture
