@@ -115,6 +115,9 @@ the fact on the commits that shipped them.
   crash.
 - A file could not be removed while its upload still waited for a metadata
   store that was away, and an empty file sent over SFTP could be lost then.
+- Folders could not be created, renamed, moved or removed while the primary
+  metadata store was away. The tree is kept in the local data directory until
+  the store has it.
 - With GitLab as the primary metadata store, uploads failed while it was away.
   They are journaled locally now, as they were with GitHub.
 - Moving or removing a folder with GitHub metadata no longer stops every other

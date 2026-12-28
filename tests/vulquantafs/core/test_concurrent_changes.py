@@ -7,6 +7,7 @@ running server, and a server that is killed in the middle of its work.
 import asyncio
 import datetime
 import threading
+import time
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -15,7 +16,9 @@ from github import GithubException
 from tests.fakes.store import FakeStore
 from tests.vulquantafs.core.test_replication import Stack, discord_like, telegram_like
 from vulquantafs.core.api import DirectoryApi, FileApi, FileDescApi, MetaDataApi
+from vulquantafs.core.api.metadata import COPY_TRUST
 from vulquantafs.core.api.removal_journal import RemovalJournal
+from vulquantafs.core.api.tree_copy import TreeCopy
 from vulquantafs.core.api.upload_journal import UploadJournal
 from vulquantafs.core.backfill import BackfillReport, backfill_file
 from vulquantafs.core.model import (
@@ -362,7 +365,10 @@ async def test_a_file_returns_with_a_folder(stack: Stack, tmp_path):
     journal = RemovalJournal(str(tmp_path / "removals.sqlite3"), None)
     assert not journal.names(TGFSFileRef(1, "a", x)).isdisjoint(journal.load()[1])
     root.children.remove(x)
+    last = journal.load()[0]
     await DirectoryApi(api, files, stack.primary).move(y, root, "x")
+    # A sync that is under way knows the removals by their number.
+    assert journal.load()[0] == last
     here = root.find_dir("x").find_file("a")
     assert journal.names(here).isdisjoint(journal.load()[1])
     await api.close()
@@ -402,6 +408,7 @@ async def test_an_upload_during_a_folder_move_that_fails(tmp_path, stack: Stack)
         folder.name = "b"
         api.stage_upload(folder, "f", 1, {}, None)
         folder.name = "a"
+        moved("/b", "/a")
         raise TechnicalError("no")
 
     folder.move_to_async = move  # type: ignore
@@ -505,6 +512,140 @@ class Remote(IMetaDataRepository):
 
     async def push_upload_refs(self, refs, *, full=False) -> None:
         raise ConnectionError("not reached before the crash")
+
+
+class Whole(Remote):
+    """Keeps the document it was last given, unless it is away."""
+
+    def __init__(self, document: dict | None = None) -> None:
+        super().__init__({})
+        self.away = False
+        self.document = document or TGFSMetadata(TGFSDirectory.root_dir()).to_dict()
+
+    async def init(self) -> None:
+        if self.away:
+            raise TechnicalError("away")
+        await super().init()
+
+    async def get(self):
+        return TGFSMetadata.from_dict(self.document)
+
+    async def push(self) -> None:
+        if self.away:
+            raise TechnicalError("away")
+        assert self.metadata is not None
+        self.document = self.metadata.to_dict()
+
+    async def push_full(self) -> None:
+        await self.push()
+
+
+class TestFoldersWithoutTheStore:
+    @pytest.fixture
+    def start(self, tmp_path, stack: Stack):
+        async def start(remote, key=NAME_KEY):
+            copy = TreeCopy(str(tmp_path / "trees" / "x.json"), key)
+            api = MetaDataApi(
+                remote, push_mode="coalesced", push_window=0, tree_copy=copy
+            )
+            await api.init()
+            return api, DirectoryApi(api, stack.file_api, stack.primary)
+
+        return start
+
+    @staticmethod
+    def names(api: MetaDataApi) -> list[str]:
+        return sorted(d.name for d in api.get_root_directory().find_dirs())
+
+    @pytest.mark.parametrize("still_away", [True, False])
+    async def test_they_survive_a_crash(self, start, tmp_path, still_away):
+        remote = Whole()
+        api, dirs = await start(remote)
+        kept = await dirs.create("kept", api.get_root_directory())
+        path = tmp_path / "trees" / "x.json"
+        assert not path.exists()  # the store has it
+        remote.away = True
+        await dirs.create("new", api.get_root_directory())
+        await dirs.move(kept, api.get_root_directory(), "moved")
+        assert b"moved" not in path.read_bytes()  # encrypted
+        assert path.stat().st_mode & 0o077 == 0
+
+        after = Whole(remote.document)
+        after.away = still_away
+        again, _ = await start(after)
+        assert self.names(again) == ["moved", "new"]
+        after.away = False
+        await again.push()
+        assert self.names((await start(Whole(after.document)))[0]) == ["moved", "new"]
+        assert not path.exists()
+        for each in (api, again):
+            await each.close()
+
+    async def test_the_heal_catches_up(self, start, tmp_path):
+        remote = Whole()
+        api, dirs = await start(remote)
+        remote.away = True
+        async with api.batch():
+            for name in "abc":
+                await dirs.create(name, api.get_root_directory())
+        assert (tmp_path / "trees" / "x.json").exists()
+        await api.heal()
+        remote.away = False
+        await api.heal()
+        async with asyncio.timeout(5):
+            while (tmp_path / "trees" / "x.json").exists():
+                await asyncio.sleep(0.01)
+        assert [d["name"] for d in remote.document["dir"]["children"]] == [*"abc"]
+        await api.close()
+
+    async def test_a_copy_includes_what_leaves_the_journal(self, start, tmp_path):
+        """The store took an upload while it still missed a folder. After a
+        restart the older copy went before it, without the file."""
+
+        class Partial(Whole):
+            behind = True  # type: ignore[assignment]
+
+            async def push_upload_refs(self, refs, *, full=False) -> None:
+                pass
+
+        remote = Partial()
+        api, dirs = await start(remote)
+        api._MetaDataApi__uploads = journal = UploadJournal(  # type: ignore
+            str(tmp_path / "uploads.sqlite3"), None
+        )
+        folder = await dirs.create("d", api.get_root_directory())
+        assert api.stage_upload(folder, "f", 1, {}, None)
+        async with asyncio.timeout(5):
+            while journal.load():
+                await asyncio.sleep(0.01)
+        again, _ = await start(Whole())
+        found = again.get_root_directory().find_dir("d").find_files()
+        assert [ref.name for ref in found] == ["f"]
+        for each in (api, again):
+            await each.close()
+
+    async def test_another_server_took_over(self, start, tmp_path):
+        remote = Whole()
+        api, dirs = await start(remote)
+        remote.away = True
+        await dirs.create("old", api.get_root_directory())
+        await api.close()
+        root = TGFSDirectory.root_dir()
+        root.create_dir("theirs")
+        later = time.time() + 2 * COPY_TRUST
+        again, _ = await start(Whole(TGFSMetadata(root, revision=later).to_dict()))
+        assert self.names(again) == ["theirs"]
+        assert [p.name for p in (tmp_path / "trees").iterdir()] == ["x.unused"]
+        await again.close()
+
+    async def test_a_full_disk_is_an_error(self, start, monkeypatch):
+        remote = Whole()
+        api, dirs = await start(remote)
+        remote.away = True
+        monkeypatch.setattr(TreeCopy, "write", Mock(side_effect=OSError("full")))
+        with pytest.raises(OSError, match="full"):
+            await dirs.create("a", api.get_root_directory())
+        await api.close()
 
 
 class TestAfterACrash:
@@ -840,6 +981,48 @@ class TestGithubFolders:
         stay = {"x.1", "gone.3", "sub/gone.5"}
         expected = {p for p in paths if p not in stay and "removed" not in p}
         assert there == {f"b/{path}" for path in (*expected, *made)}
+
+    @pytest.mark.parametrize("trouble", ["refused", "silent", "busy"])
+    async def test_folders_go_on_without_the_repository(
+        self, ghc, monkeypatch, trouble
+    ):
+        monkeypatch.setattr(gh_directory, "FOLDER_PATIENCE", 0.05)
+        ghc.local_folders = True
+        answer = threading.Event()
+        if trouble == "refused":
+            ghc.repo.get_git_ref.side_effect = GithubException(503, "no")
+            ghc.repo.create_file.side_effect = GithubException(401, "expired")
+        else:
+            ghc.repo.create_file.side_effect = lambda **_: answer.wait(5)
+        if trouble == "busy":
+            await ghc.lock.acquire()
+        repo = GithubRepoMetadataRepository.__new__(GithubRepoMetadataRepository)
+        repo._ghc = ghc
+        root = GithubDirectory(ghc, "root", None)
+        repo.metadata = TGFSMetadata(root)
+        a = await root.acreate_dir("a")
+        assert repo.behind
+        b = await a.acreate_dir("b")
+        await b.move_to_async(root, "c")
+        await a.delete_empty_async()
+        assert [d.name for d in root.find_dirs()] == ["c"]
+        # Nothing that builds on the repository as it should be.
+        assert not await repo.store_replication_backup(b"x")
+        answer.set()
+        if trouble == "busy":
+            ghc.lock.release()
+        paths: list = []
+
+        def write(found):
+            paths.append(found)
+            if len(paths) == 1:
+                ghc.unsynced += 1  # another change came meanwhile
+
+        repo._full_sync_writer = lambda: write  # type: ignore[method-assign]
+        await repo.push()
+        assert repo.behind
+        await repo.heal()
+        assert not repo.behind and paths == [{"c/.gitkeep"}] * 2
 
     @pytest.mark.parametrize("change", ["move", "delete"])
     async def test_a_failed_change_changes_nothing(self, ghc, change):

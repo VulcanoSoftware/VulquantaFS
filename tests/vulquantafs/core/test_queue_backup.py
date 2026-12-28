@@ -74,6 +74,7 @@ def mock_ghc():
 def build_repository(mock_github_config, mock_ghc):
     with patch("vulquantafs.core.repository.impl.metadata.github_repo.Github"):
         repository = GithubRepoMetadataRepository(mock_github_config)
+    mock_ghc.unsynced = 0
     repository._ghc = mock_ghc
     return repository
 
@@ -316,7 +317,7 @@ class TestQueueRestore:
 
 class TestTreeStoreBackup:
     async def test_a_snapshot_is_committed_to_the_branch_root(self, mocker):
-        ghc = Mock()
+        ghc = Mock(unsynced=0)
         ghc.lock = asyncio.Lock()
         ghc.write = AsyncMock(side_effect=lambda fn, *a: fn(*a))
         repository = build_repository(
@@ -339,7 +340,7 @@ class TestTreeStoreBackup:
         assert [i.path for i in parse_queue_backup(stored)] == ["a.txt"]
 
     async def test_a_store_without_the_branch_backs_nothing_up(self, mocker):
-        ghc = Mock()
+        ghc = Mock(unsynced=0)
         ghc.lock = asyncio.Lock()
         ghc.write = AsyncMock(side_effect=lambda fn, *a: fn(*a))
         repository = build_repository(
@@ -399,7 +400,7 @@ class TestTreeStoreBackup:
     async def test_an_encrypted_snapshot_is_committed_sealed_and_read_back(
         self, mock_ghc, mocker
     ):
-        ghc = Mock()
+        ghc = Mock(unsynced=0)
         ghc.lock = asyncio.Lock()
         ghc.write = AsyncMock(side_effect=lambda fn, *a: fn(*a))
         repository = build_repository(

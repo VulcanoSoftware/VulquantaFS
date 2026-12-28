@@ -12,7 +12,8 @@ from typing import Dict, List, Optional
 
 import pytest
 
-from tests.system.harness import ENCRYPTION, clients, layouts, queue_is_empty
+from tests.system.harness import ENCRYPTION, clients, end, layouts, queue_is_empty
+from tests.system.world import DOWN_REFUSES
 
 NAMES = ("a", "b", "c d", "é%20", "x.1.2", ".verborgen", "日本", "#?&+")
 SIZES = (0, 0, 1, 3_000, 299_999, 300_000, 1_048_577)
@@ -147,7 +148,15 @@ async def test_encryption_is_turned_on_along_the_way(world, server, seed, reques
     await compare(world, server, seed, then=encrypted)
 
 
-async def compare(world, server, seed: str, then: Optional[dict] = None) -> None:
+@layouts(["5"], fewer=["5"])
+async def test_the_metadata_stores_come_and_go(world, server, seed):
+    """Every operation succeeds all the same, and outlives the server."""
+    await compare(world, server, seed, unsteady=True)
+
+
+async def compare(
+    world, server, seed: str, then: Optional[dict] = None, unsteady: bool = False
+) -> None:
     world.telegram.delay = world.discord.delay = (0.0, 0.01)
     world.github.delay = world.gitlab.delay = (0.0, 0.05)
     trees = [Tree(f"/thuis{i}", f"{seed}-{i}") for i in range(4)]
@@ -163,6 +172,13 @@ async def compare(world, server, seed: str, then: Optional[dict] = None) -> None
                 print("\n".join(tree.done[-60:]))
                 raise result
 
+    async def come_and_go() -> None:
+        rng = random.Random(f"{seed}-stores")
+        while True:
+            await asyncio.sleep(rng.uniform(0.2, 1.5))
+            for service in (world.github, world.gitlab):
+                service.down = rng.choice([None, DOWN_REFUSES])
+
     async with clients(server) as connections:
         await everyone(lambda tree: connections["webdav"].mkdir(tree.home))
     for ending in (server.kill, server.stop, server.kill):
@@ -173,8 +189,12 @@ async def compare(world, server, seed: str, then: Optional[dict] = None) -> None
                     await tree.step(connections)
                 await tree.check(connections)
 
+            changing = asyncio.create_task(come_and_go()) if unsteady else None
             await everyone(work)
+            if changing is not None:
+                await end([changing])
         await ending()
+        world.github.down = world.gitlab.down = None
         if then is not None:
             server.configure(**then)
         await server.start()

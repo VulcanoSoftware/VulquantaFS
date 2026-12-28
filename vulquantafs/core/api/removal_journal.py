@@ -125,8 +125,12 @@ class RemovalJournal:
         back = {f for ref in refs for f in self.names(ref) if f in recorded}
         if back:
             with self._connection() as db:
+                # Not deleted: a sync that is under way may cover the number,
+                # which would be given out again.
                 db.executemany(
-                    "DELETE FROM removes WHERE fingerprint = ?", ((f,) for f in back)
+                    "UPDATE removes SET fingerprint = randomblob(32) "
+                    "WHERE fingerprint = ?",
+                    ((f,) for f in back),
                 )
 
     def begin_move(self, ref: TGFSFileRef, where: str, name: str) -> int:

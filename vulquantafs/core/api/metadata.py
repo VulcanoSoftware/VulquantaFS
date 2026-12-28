@@ -1,5 +1,7 @@
 import asyncio
+import contextlib
 import logging
+import time
 from contextlib import asynccontextmanager
 from itertools import chain
 from typing import AsyncIterator, Iterable, List, Literal, Optional, Sequence
@@ -9,6 +11,7 @@ from vulquantafs.core.repository.interface import IMetaDataRepository
 from vulquantafs.errors import FileOrDirectoryDoesNotExist, TechnicalError
 
 from .removal_journal import RemovalJournal
+from .tree_copy import TreeCopy
 from .upload_journal import UploadJournal
 
 logger = logging.getLogger(__name__)
@@ -29,6 +32,12 @@ REMOVE_CLOSE_TIMEOUT = 5.0
 UPLOAD_BATCH_WINDOW_SECONDS = 0.3
 UPLOAD_BATCH_SIZE = 256
 UPLOAD_MAX_RETRY_SECONDS = 60.0
+# How long a change of a folder waits for the stores before the local disk
+# has to do; clients give up after 20 seconds.
+FOLDER_PUSH_PATIENCE = 5.0
+# A copy is made and used by this server alone. Stores that were written this
+# much later were written by another.
+COPY_TRUST = 3600.0
 
 
 class MetaDataApi:
@@ -39,8 +48,19 @@ class MetaDataApi:
         push_window: float = DEFAULT_PUSH_WINDOW_SECONDS,
         removal_journal: RemovalJournal | None = None,
         upload_journal: UploadJournal | None = None,
+        tree_copy: TreeCopy | None = None,
     ):
         self.__metadata_repo = metadata_repo
+        # Without it a change of a folder has to reach the primary store.
+        self.__copy = tree_copy
+        self.__copy_lock = asyncio.Lock()
+        self.__copy_exists = False
+        self.__copy_due = False  # at the end of the batch
+        self.__folder_changes = 0
+        self.__copied_changes = 0
+        self.__write_failed = False
+        if tree_copy is not None:
+            metadata_repo.allow_local_folders()
         self.__batch_depth = 0
         self.__pending = False
         self.__push_mode: MetadataPushMode = push_mode
@@ -70,7 +90,7 @@ class MetaDataApi:
         self.__upload_worker: asyncio.Task[None] | None = None
 
     async def init(self) -> None:
-        await self.__metadata_repo.init()
+        await self.__load()
         if self.__removals is not None:
             self.__remove_checkpoint, fingerprints = self.__removals.load()
             if fingerprints:
@@ -100,6 +120,99 @@ class MetaDataApi:
         if self.__removals is not None:
             # Last: the new name may only be in the upload journal.
             self.__finish_moves(self.__removals)
+        if self.__copy_exists:
+            self.request_push()
+
+    async def __load(self) -> None:
+        copy = None if self.__copy is None else self.__copy.load()
+        if self.__copy is None or copy is None:
+            await self.__metadata_repo.init()
+            return
+        revision = None
+        try:
+            await self.__metadata_repo.init()
+            revision = await self.__metadata_repo.loaded_revision()
+        except Exception as ex:
+            logger.warning("Starting from the local copy of the tree alone: %s", ex)
+        if revision is not None and revision > self.__copy.last_used + COPY_TRUST:
+            # Not ours: this server has not written since. Another one took
+            # over, and what it did must not be undone.
+            aside = self.__copy.set_aside()
+            logger.warning(
+                "The metadata stores changed long after the local copy of the "
+                "tree was made; it is not used, and kept as %s",
+                aside,
+            )
+            return
+        logger.info("Changed folders did not reach the metadata stores yet")
+        self.__copy_exists = True
+        self.__metadata_repo.adopt(copy)
+
+    async def push_folders(self, *, stored: bool = False) -> None:
+        """Make a change of a folder durable: in the primary store or, when
+        that is away, on the local disk. ``stored`` when the store has it
+        already, unless it is behind."""
+        if not self.__metadata_repo.behind or self.__copy is None:
+            if stored:
+                self.request_push()
+                return
+            if self.__copy is None:
+                await self.push()
+                return
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(FOLDER_PUSH_PATIENCE):
+                    await self.push()
+            if not self.__metadata_repo.behind and not self.__write_failed:
+                return
+        self.__folder_changes += 1
+        if self.__batch_depth:
+            self.__copy_due = True
+            return
+        await self.__copy_tree()
+        self.request_push()
+
+    async def __copy_tree(self) -> None:
+        copy = self.__copy
+        change = self.__folder_changes
+        async with self.__copy_lock:
+            tree = self.__metadata_repo.metadata
+            if copy is None or tree is None or self.__copied_changes >= change:
+                return
+            covers = self.__folder_changes
+            document = {**tree.to_dict(), "revision": time.time()}
+            await asyncio.to_thread(copy.write, document)
+            self.__copied_changes, self.__copy_exists = covers, True
+
+    @asynccontextmanager
+    async def __storing(self, *, journaled: bool = False) -> AsyncIterator[None]:
+        """Around every write of the stores. Once they are in step the local
+        copy goes. ``journaled`` when entries of a journal are cleared next:
+        a copy that stays has to include those, as it goes before the stores
+        at the next start."""
+        self.__touch_copy()
+        try:
+            yield
+        except BaseException:
+            self.__write_failed = True
+            raise
+        self.__write_failed = False
+        await self.__drop_copy()
+        if journaled and self.__copy_exists:
+            self.__folder_changes += 1
+            await self.__copy_tree()
+
+    def __touch_copy(self) -> None:
+        if self.__copy is not None and self.__copy_exists:
+            with contextlib.suppress(OSError):
+                self.__copy.touch()
+
+    async def __drop_copy(self) -> None:
+        if self.__copy is None or not self.__copy_exists:
+            return
+        async with self.__copy_lock:
+            if not self.__metadata_repo.behind and not self.__write_failed:
+                self.__copy.clear()
+                self.__copy_exists = False
 
     def __finish_moves(self, journal: RemovalJournal) -> None:
         """Drop the old name of a file whose move a crash interrupted after
@@ -221,8 +334,8 @@ class MetaDataApi:
         self.__schedule_upload_flush()
 
     def restage_uploads(self, directory: TGFSDirectory) -> None:
-        """Record again where the uploads in ``directory`` are, after a move
-        of it was undone: those that came during it have the other path."""
+        """Record again where the uploads in ``directory`` are: it moved, or
+        a move of it was undone."""
         if self.__uploads is None or self.__remove_closing:
             return
         for id_, ref in [*self.__pending_uploads.items()]:
@@ -286,9 +399,10 @@ class MetaDataApi:
                 if len(batch) >= UPLOAD_BATCH_SIZE:
                     break
                 batch[id_] = pending
-            await self.__metadata_repo.push_upload_refs(
-                list(batch.values()), full=self.__upload_full_sync
-            )
+            async with self.__storing(journaled=True):
+                await self.__metadata_repo.push_upload_refs(
+                    list(batch.values()), full=self.__upload_full_sync
+                )
             self.__upload_full_sync = False
             # Unless the file got another name meanwhile, or was removed: the
             # number of its entry may be in use again.
@@ -320,6 +434,22 @@ class MetaDataApi:
             if not await self.__flush_upload_batch(ref=ref, directory=directory):
                 return
 
+    async def settle_uploads(self, directory: TGFSDirectory) -> None:
+        """Have the uploads in ``directory`` stored before it changes, unless
+        the store is away: they follow with the whole tree then."""
+        if self.__copy is None:
+            await self.flush_uploads(directory=directory)
+            return
+        if self.__metadata_repo.behind:
+            return
+        try:
+            async with asyncio.timeout(FOLDER_PUSH_PATIENCE):
+                await self.flush_uploads(directory=directory)
+        except Exception as ex:
+            logger.warning(
+                "Uploads in %s follow later: %s", directory.name, ex or "no answer"
+            )
+
     def defer_removal(self, ref: TGFSFileRef) -> bool:
         """Record the unlink durably before replying, without remote I/O."""
         if (
@@ -334,14 +464,18 @@ class MetaDataApi:
             raise FileOrDirectoryDoesNotExist(ref.name)
         self.__remove_checkpoint = self.__removals.add(ref)
         ref.location.unlink_file_ref(ref)
-        # Its upload does not have to reach the metadata stores any more.
-        waiting = [i for i, r in self.__pending_uploads.items() if r is ref]
+        self.__forget_uploads([ref])
+        self.__schedule_removal_flush()
+        return True
+
+    def __forget_uploads(self, refs: Sequence[TGFSFileRef]) -> None:
+        """What is removed does not have to reach the stores any more."""
+        gone = {id(ref) for ref in refs}
+        waiting = [i for i, r in self.__pending_uploads.items() if id(r) in gone]
         if waiting and self.__uploads is not None:
             self.__uploads.clear(waiting)
             for id_ in waiting:
                 del self.__pending_uploads[id_]
-        self.__schedule_removal_flush()
-        return True
 
     def journal_removals(self, refs: Sequence[TGFSFileRef]) -> bool:
         """Make the removal of ``refs`` durable, for a caller that takes them
@@ -354,6 +488,7 @@ class MetaDataApi:
         ):
             return False
         self.__remove_checkpoint = self.__removals.add(*refs)
+        self.__forget_uploads(refs)
         self.__schedule_removal_flush()
         return True
 
@@ -409,7 +544,8 @@ class MetaDataApi:
             checkpoint = self.__remove_checkpoint
             if not checkpoint or self.__removals is None:
                 return
-            await self.__metadata_repo.push_removals()
+            async with self.__storing(journaled=True):
+                await self.__metadata_repo.push_removals()
             self.__removals.clear_through(checkpoint)
             if self.__remove_checkpoint == checkpoint:
                 self.__remove_checkpoint = 0
@@ -419,7 +555,7 @@ class MetaDataApi:
             await self.__flush_removal_batch()
 
     async def __write(self) -> None:
-        async with self.__write_lock:
+        async with self.__write_lock, self.__storing():
             await self.__metadata_repo.push()
 
     def reset(self) -> None:
@@ -440,12 +576,23 @@ class MetaDataApi:
             yield
         finally:
             self.__batch_depth -= 1
+            if self.__batch_depth == 0 and self.__copy_due:
+                self.__copy_due = False
+                await self.__copy_tree()
             if self.__batch_depth == 0 and self.__pending:
                 self.__pending = False
                 # A batch spells out the operation that is about to end;
                 # its write is immediate, not windowed, so the caller can
                 # rely on the tree having landed when the block exits.
-                await self.__write()
+                try:
+                    await self.__write()
+                except Exception as ex:
+                    if self.__copy is None:
+                        raise
+                    logger.error("Pushing the metadata failed: %s", ex)
+                    self.__folder_changes += 1
+                    await self.__copy_tree()
+                    self.request_push()
 
     async def store_replication_backup(self, data: bytes) -> bool:
         return await self.__metadata_repo.store_replication_backup(data)
@@ -599,7 +746,14 @@ class MetaDataApi:
         store must not make every concurrent push wait behind it (a File
         Zilla gives up after 20 s of nothing).
         """
-        await self.__metadata_repo.heal()
+        self.__touch_copy()
+        try:
+            await self.__metadata_repo.heal()
+        except Exception as ex:
+            logger.warning(f"The metadata store is still behind: {ex}")
+        await self.__drop_copy()
+        if self.__write_failed and self.__copy_exists:
+            self.request_push()
         try:
             await self.__metadata_repo.maintain()
         except Exception as ex:

@@ -111,7 +111,7 @@ The unit tests prove each part by itself. The system tests start the **whole ser
 | `test_busy_server.py` | Many files at once over WebDAV and SFTP while a service goes away; checks every byte, every listing, and that each store alone holds everything afterwards |
 | `test_power_cut.py` | Kills the server (`SIGKILL`) in the middle of its work, several times; what a client was told is done must still be there |
 | `test_random_operations.py` | Random operations by several clients, compared with a plain dictionary |
-| `test_gitlab.py` | Changes files while GitLab refuses, hangs, reports a broken storage or limits requests, and kills the server on top |
+| `test_metadata_outage.py` | Changes files and folders while GitHub or GitLab refuses, hangs, reports a broken storage or limits requests, and kills the server on top |
 | `test_real_clients.py` | `rclone` (copy, check, sync, move) and the WebDAV compliance suite `litmus` |
 | `test_downloads.py` | Ranges, empty files and dates in WebDAV answers |
 | `test_endurance.py` | Ordinary work for as long as you ask, watching memory and open files |

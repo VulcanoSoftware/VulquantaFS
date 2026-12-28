@@ -5,9 +5,11 @@ import datetime
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import (
     Any,
+    AsyncIterator,
     Callable,
     Collection,
     Coroutine,
@@ -309,6 +311,12 @@ def _is_branch_conflict(ex: Exception) -> bool:
     return getattr(ex, "status", None) == 409 and "but expected" in str(ex)
 
 
+# How long a change of a folder waits for the repository, when it can go on
+# without. Clients give up after 20 seconds without an answer.
+FOLDER_PATIENCE = 12.0
+UNREACHABLE = (requests.exceptions.RequestException, OSError, StoreUnreachable)
+
+
 def _is_transient(ex: Exception) -> bool:
     status = getattr(ex, "status", None)
     if status is not None:
@@ -316,9 +324,7 @@ def _is_transient(ex: Exception) -> bool:
     # A refusal of the fail-fast wrapper is the outage it shortcuts
     # happening; the deferred writes keep retrying until the probe finds
     # the service again.
-    return isinstance(
-        ex, (requests.exceptions.RequestException, OSError, StoreUnreachable)
-    )
+    return isinstance(ex, UNREACHABLE)
 
 
 def _is_sha_missing(ex: Exception) -> bool:
@@ -464,6 +470,55 @@ class GithubConfig:
         compare=False,
         repr=False,
     )
+
+    # Whether a change of a folder goes on without the repository when that
+    # cannot be reached: the caller keeps the tree on the local disk then.
+    local_folders: bool = False
+    # How many changes of folders the repository did not get. The writes that
+    # know only a part of the tree wait for a full sync after one.
+    unsynced: int = field(default=0, compare=False, repr=False)
+
+    @asynccontextmanager
+    async def changing_folders(self) -> AsyncIterator[None]:
+        """One change at a time, in step with the other writes; but not
+        behind one that gets no answer."""
+        if self.unsynced:
+            yield
+            return
+        try:
+            async with asyncio.timeout(FOLDER_PATIENCE if self.local_folders else None):
+                await self.lock.acquire()
+        except TimeoutError:
+            self.unsynced += 1
+            yield
+            return
+        try:
+            yield
+        finally:
+            self.lock.release()
+
+    async def store_folder(self, change: Callable[..., None], *args: Any) -> None:
+        """Commit a change of a folder, or count it as missed."""
+        if self.unsynced:
+            self.unsynced += 1
+            return
+        writing = asyncio.ensure_future(self.write(change, *args))
+        if not self.local_folders:
+            await writing
+            return
+        try:
+            async with asyncio.timeout(FOLDER_PATIENCE):
+                await asyncio.shield(writing)
+        except Exception as ex:
+            # An answer that comes later changes nothing: a full sync follows.
+            writing.add_done_callback(lambda done: done.cancelled() or done.exception())
+            if not isinstance(ex, (TimeoutError, GithubException, *UNREACHABLE)):
+                raise
+            logger.warning(
+                f"{self.repo_name} did not take a change of a folder "
+                f"({ex or 'no answer'}); it is kept locally until it does"
+            )
+            self.unsynced += 1
 
     def follow_move(
         self,
@@ -909,7 +964,7 @@ class GithubDirectory(TGFSDirectory):
         try:
             # Under the lock: a move or a removal of this folder, or a sync
             # that does not know the new one yet, comes before or after.
-            async with self._ghc.lock:
+            async with self._ghc.changing_folders():
                 self._require_not_removing()
                 if not self.is_attached():
                     raise FileOrDirectoryDoesNotExist(self.absolute_path)
@@ -917,7 +972,7 @@ class GithubDirectory(TGFSDirectory):
                 child_segment = stored_path_name(key, name) if key is not None else name
                 dir_path = self.join_path(self._github_path, child_segment, ".gitkeep")
                 try:
-                    await self._ghc.write(
+                    await self._ghc.store_folder(
                         self._put_gitkeep, dir_path, child_segment, name
                     )
                 except Exception as ex:
@@ -980,13 +1035,15 @@ class GithubDirectory(TGFSDirectory):
             )
 
     async def _delete_on_writer(self) -> None:
-        async with self._ghc.lock:
+        async with self._ghc.changing_folders():
             self._require_no_removing_descendant()
             if not self.is_attached():
                 raise FileOrDirectoryDoesNotExist(self.absolute_path)
             if self.parent is not None:
                 prefix = f"{self._github_path}/"
-                await self._ghc.write(self._commit, self._delete_github_directory)
+                await self._ghc.store_folder(
+                    self._commit, self._delete_github_directory
+                )
                 self._ghc.pending_drops.difference_update(
                     [p for p in self._ghc.pending_drops if p.startswith(prefix)]
                 )
@@ -998,7 +1055,7 @@ class GithubDirectory(TGFSDirectory):
         new_name: Optional[str],
         notify: Callable[[str, str], None],
     ) -> None:
-        async with self._ghc.lock:
+        async with self._ghc.changing_folders():
             for folder in (self, new_parent):
                 if isinstance(folder, GithubDirectory) and not folder.is_attached():
                     # Removed, with what is above it, while this waited.
@@ -1013,7 +1070,7 @@ class GithubDirectory(TGFSDirectory):
                 return
             old_prefix, new_prefix = before[2], self._github_path
             try:
-                await self._ghc.write(
+                await self._ghc.store_folder(
                     self._commit,
                     self._move_github_directory,
                     old_prefix,
@@ -1046,7 +1103,7 @@ class GithubDirectory(TGFSDirectory):
         if self.__dict__.get("_pending_dirs"):
             # Not worth waiting for: a child is on its way.
             raise DirectoryIsNotEmpty(self.absolute_path)
-        async with self._ghc.lock:
+        async with self._ghc.changing_folders():
             if not self.is_attached():
                 raise FileOrDirectoryDoesNotExist(self.absolute_path)
             # A child still being created counts: its placeholder is already
@@ -1069,7 +1126,7 @@ class GithubDirectory(TGFSDirectory):
             self._ghc.removing_directory = self
             try:
                 path = self._github_path
-                await self._ghc.write(
+                await self._ghc.store_folder(
                     self._commit_empty_directory_removal, path, keep_parent
                 )
                 prefix = path + "/"

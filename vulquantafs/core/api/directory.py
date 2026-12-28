@@ -50,13 +50,10 @@ class DirectoryApi:
         # variant that keeps its retry pauses off the event loop.
         acreate = getattr(under, "acreate_dir", None)
         new_dir = await acreate(name) if acreate else under.create_dir(name)
-        if under.file_refs_persist_on_create:
-            # The placeholder is committed already. The rest of the push is
-            # the mirrors and whatever others have pending, which can take
-            # longer than a client waits for its folder.
-            self.__metadata_api.request_push()
-        else:
-            await self.__metadata_api.push()
+        # A placeholder may be committed already. The rest of the push is the
+        # mirrors and whatever others have pending, which can take longer than
+        # a client waits for its folder.
+        await self.__metadata_api.push_folders(stored=under.file_refs_persist_on_create)
         return new_dir
 
     async def ensure(self, name: str, under: TGFSDirectory) -> TGFSDirectory:
@@ -83,7 +80,7 @@ class DirectoryApi:
 
     async def rm_empty(self, directory: TGFSDirectory) -> None:
         await directory.delete_empty_async()
-        await self.__metadata_api.push()
+        await self.__metadata_api.push_folders()
 
     async def move(
         self,
@@ -98,18 +95,15 @@ class DirectoryApi:
         """
 
         async def move() -> None:
-            await self.__metadata_api.flush_uploads(directory=directory)
+            await self.__metadata_api.settle_uploads(directory)
 
             def moved(old_path: str, new_path: str) -> None:
+                self.__metadata_api.restage_uploads(directory)
                 self.__metadata_api.came_back(self.__subtree_file_refs(directory))
                 self.__file_api.on_moved(old_path, new_path)
 
-            try:
-                await directory.move_to_async(to_parent, name, moved)
-            except Exception:
-                self.__metadata_api.restage_uploads(directory)
-                raise
-            await self.__metadata_api.push()
+            await directory.move_to_async(to_parent, name, moved)
+            await self.__metadata_api.push_folders()
 
         # To the end, also when the client goes away.
         await asyncio.shield(asyncio.create_task(move()))
@@ -120,7 +114,7 @@ class DirectoryApi:
         message_ids, mirror_ids = await self.__file_api.collect_deletable_message_ids(
             refs
         )
-        await self.__metadata_api.flush_uploads(directory=directory)
+        await self.__metadata_api.settle_uploads(directory)
         recorded = self.__metadata_api.journal_removals(refs)
         try:
             await directory.delete_async()
@@ -131,7 +125,7 @@ class DirectoryApi:
             # until the metadata stores have it.
             logger.warning(f"Removing {directory.name} is finished later: {ex}")
             directory.detach()
-        await self.__metadata_api.push()
+        await self.__metadata_api.push_folders()
         await self.__message_api.delete_messages(message_ids)
         await self.__file_api.delete_mirrored(mirror_ids)
 

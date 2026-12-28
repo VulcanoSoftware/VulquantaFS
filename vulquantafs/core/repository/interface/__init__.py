@@ -168,6 +168,26 @@ class IMetaDataRepository(metaclass=ABCMeta):
     async def get(self) -> TGFSMetadata:
         pass
 
+    def allow_local_folders(self) -> None:
+        """Let changes of folders succeed while the store is away. The caller
+        checks :attr:`behind` after each and keeps the tree itself then."""
+
+    @property
+    def behind(self) -> bool:
+        """Whether the store missed something that only a write of the whole
+        tree repairs."""
+        return False
+
+    def adopt(self, tree: TGFSMetadata) -> None:
+        """Go on with ``tree`` instead of the one that was loaded."""
+        self.metadata = tree
+
+    async def loaded_revision(self) -> Optional[float]:
+        """The date of what :meth:`init` loaded, when it can be told."""
+        if self.metadata is not None and self.metadata.revision is not None:
+            return self.metadata.revision
+        return await self.head_revision()
+
     async def head_revision(self) -> Optional[float]:
         """The revision the store would date its tree with, read cheaply.
 

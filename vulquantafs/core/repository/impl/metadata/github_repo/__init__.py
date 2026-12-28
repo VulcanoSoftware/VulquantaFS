@@ -271,12 +271,29 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                 )
             )
 
+    def allow_local_folders(self) -> None:
+        self._ghc.local_folders = True
+
+    @property
+    def behind(self) -> bool:
+        return self._ghc.unsynced > 0
+
+    def adopt(self, tree: TGFSMetadata) -> None:
+        self.metadata = tree
+        self._ghc.unsynced += 1
+
+    async def heal(self) -> None:
+        if self.behind:
+            await self.push_full()
+
     async def push(self) -> None:
-        if self.metadata is not None and not isinstance(
-            self.metadata.dir, GithubDirectory
+        if self.behind or (
+            self.metadata is not None
+            and not isinstance(self.metadata.dir, GithubDirectory)
         ):
             # Booted on a fallback; the plain tree intentionally has no
-            # write-through hooks to a possibly unreachable primary.
+            # write-through hooks to a possibly unreachable primary. Or a
+            # change of a folder did not get here.
             await self.push_full()
             return
         await self._flush_ref_updates()
@@ -489,6 +506,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         # transfer would move: that runs on the writer thread, like the
         # GitHub round trips.
         async with self._ghc.lock:
+            unsynced = self._ghc.unsynced
             snapshot = self._tree_snapshot()
             writer = self._full_sync_writer()
             await self._ghc.write(
@@ -499,6 +517,9 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             # dropped from wrote them all out.
             self._ghc.pending_drops.clear()
             self._ghc.pending_drops_since = 0.0
+            if unsynced and self._ghc.unsynced == unsynced:
+                self._ghc.unsynced = 0
+                logger.info(f"{self._ghc.repo_name} has the changed folders now")
 
     def _full_sync_writer(self) -> Callable[[Set[str]], None]:
         return self._sync_tree_commit
@@ -507,7 +528,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         self, refs: Sequence[TGFSFileRef], *, full: bool = False
     ) -> None:
         root = self.root()
-        if full or not isinstance(root, GithubDirectory):
+        if full or self.behind or not isinstance(root, GithubDirectory):
             # A plain tree loaded from another replica has no write-through
             # paths. Replay conflicts also need to reconcile obsolete blobs.
             await self.push_full()
@@ -567,7 +588,10 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         at-rest encryption is enabled -- the snapshot names files, and a
         plain git tree would expose every name -- and base64-encoded
         otherwise. Replaces the previous snapshot in place; without a
-        branch yet there is nothing worth backing up."""
+        branch yet there is nothing worth backing up. Nor does it go before
+        a sync that is due: the branch would look newer than it is."""
+        if self.behind:
+            return False
         if self._blob_key is not None:
             text = encrypt_metadata_blob(self._blob_key, data)
         else:
@@ -927,6 +951,8 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         Raises when a folder's stored stats could not be read first or the
         commit failed; the caller keeps the folders and tries again.
         """
+        if self.behind:
+            raise TechnicalError("The changed folders have to be stored first")
         changes: list[tuple[GithubDirectory, Optional[str]]] = []
         unreadable: list[str] = []
         # Directories compare by content, so they are told apart by identity.

@@ -16,8 +16,9 @@ from tests.fakes.store import FakeMessage, FakeStore
 from vulquantafs.core import mirror as mirror_module
 from vulquantafs.core import tee as tee_module
 from vulquantafs.core.api.file import FileApi
+from vulquantafs.core.api.metadata import MetaDataApi
 from vulquantafs.core.mirror import MirrorGroup, MirrorStore
-from vulquantafs.core.model import FileStat, TGFSDirectory
+from vulquantafs.core.model import FileStat, TGFSDirectory, TGFSMetadata
 from vulquantafs.core.replication import ReplicationQueue, ReplicationWorker
 from vulquantafs.core.repository.impl.fd import store_msg
 from vulquantafs.core.repository.impl.fd.store_msg import StoreFDRepository
@@ -25,6 +26,7 @@ from vulquantafs.core.repository.impl.file_content import StoreFileContentReposi
 from vulquantafs.core.repository.impl.metadata.github_repo import (
     GithubRepoMetadataRepository,
 )
+from vulquantafs.core.repository.interface import IMetaDataRepository
 from vulquantafs.core.tee import TeeBranch, TeeFileMessage, TeeUpload
 from vulquantafs.errors import RpcTimeoutError, TechnicalError, is_unreachable
 from vulquantafs.reqres import (
@@ -434,6 +436,7 @@ async def test_names_are_encoded_off_the_event_loop(monkeypatch):
         name_key = None
         pending_drops: list = []
         pending_drops_since = 0.0
+        unsynced = 0
 
         async def write(self, fn, *args):
             with ThreadPoolExecutor(1) as pool:
@@ -537,17 +540,18 @@ class TestMkdirAnswersBeforeTheMirrors:
     async def test_a_committed_folder_does_not_wait_for_the_push(self):
         from vulquantafs.core.api.directory import DirectoryApi
 
-        requested = []
+        class Stuck(IMetaDataRepository):
+            async def get(self):
+                return TGFSMetadata(TGFSDirectory.root_dir())
 
-        class Metadata:
             async def push(self):
-                raise AssertionError("waited for the push")
+                await asyncio.Event().wait()
 
-            def request_push(self):
-                requested.append(True)
-
-        root = TGFSDirectory.root_dir()
+        metadata = MetaDataApi(Stuck(), push_mode="coalesced")
+        await metadata.init()
+        root = metadata.get_root_directory()
         root.file_refs_persist_on_create = True  # type: ignore[misc]
-        api = DirectoryApi(Metadata(), None, None)  # type: ignore[arg-type]
-        created = await api.create("new", root)
-        assert created.name == "new" and requested == [True]
+        api = DirectoryApi(metadata, None, None)  # type: ignore[arg-type]
+        async with asyncio.timeout(5):
+            created = await api.create("new", root)
+        assert created.name == "new"

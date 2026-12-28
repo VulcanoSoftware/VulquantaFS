@@ -23,6 +23,7 @@ from vulquantafs.core.api import (
     MetaDataApi,
 )
 from vulquantafs.core.api.removal_journal import RemovalJournal
+from vulquantafs.core.api.tree_copy import TreeCopy
 from vulquantafs.core.api.upload_journal import UploadJournal
 from vulquantafs.core.local_cache import LocalCache
 from vulquantafs.core.mirror import MirrorGroup, MirrorStore
@@ -255,6 +256,11 @@ class Client:
                     expand_path(f"uploads/{journal_id}.sqlite3"), metadata_blob_key
                 )
                 if metadata_repo.supports_upload_journal
+                else None
+            ),
+            tree_copy=(
+                TreeCopy(expand_path(f"trees/{journal_id}.json"), metadata_blob_key)
+                if filesystem.metadata_push.mode == "coalesced"
                 else None
             ),
         )

@@ -377,15 +377,19 @@ class FileApi:
         resp: Optional[FDRepositoryResp] = None
         try:
             resp = await self._file_desc_api.save_new_file_desc(copied_fd)
-            copied_fr = await where.create_file_ref_async(
+            staged = self._metadata_api.stage_upload(
+                where, name or fr.name, resp.message_id, resp.mirrors, resp.store
+            )
+            copied_fr = staged or await where.create_file_ref_async(
                 name or fr.name, resp.message_id
             )
         except Exception:
             await self._discard_orphans(copied_fd, resp)
             raise
-        if copied_fr.complete_with(resp.message_id, resp.mirrors, resp.store):
-            where.note_ref_update(copied_fr, (resp.message_id, {}, None))
-        await self._metadata_api.push()
+        if staged is None:
+            if copied_fr.complete_with(resp.message_id, resp.mirrors, resp.store):
+                where.note_ref_update(copied_fr, (resp.message_id, {}, None))
+            await self._metadata_api.push()
         await self._written(copied_fr, copied_fd)
         return copied_fr
 
