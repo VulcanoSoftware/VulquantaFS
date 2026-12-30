@@ -187,6 +187,29 @@ class TestScheduler:
             await collect(read(views[1:]).stream())
         assert not isinstance(raised.value, TemporaryError)
 
+    async def test_silence_about_another_piece_does_not_make_it_temporary(self):
+        a, b = store_with(DATA, "tg:1", 1000), store_with(DATA, "tg:2", 1000)
+        a.delay, b.delay = 0.02, 0.0
+        first = {a.layout[0], b.layout[0]}  # type: ignore[attr-defined]
+        served, silent = a.download_file, [RpcTimeoutError("silent")]
+
+        async def from_a(mid, begin, end):
+            if mid in first:
+                await asyncio.sleep(0.02)
+                raise TechnicalError("lost")
+            return await served(mid, begin, end)
+
+        async def from_b(mid, begin, end):
+            await asyncio.sleep(0)
+            raise TechnicalError("lost") if mid in first else silent[0]
+
+        a.download_file = from_a  # type: ignore[method-assign]
+        b.download_file = from_b  # type: ignore[method-assign]
+        views = [view_of(s, DATA, 1000, slots=1) for s in (a, b)]
+        with pytest.raises(TechnicalError) as raised:
+            await collect(read(views, end=1999, window=2).stream())
+        assert not isinstance(raised.value, TemporaryError)
+
     async def test_a_short_answer_is_a_failure_not_silent_truncation(self):
         a = store_with(DATA, "tg:1", 2048)
         b = store_with(DATA, "tg:2", 2048)

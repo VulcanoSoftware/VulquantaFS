@@ -66,6 +66,8 @@ class _Piece:
     begin: int
     end: int
     tried: Set[str] = field(default_factory=set)
+    # Whether a store gave no answer for it.
+    silent: bool = False
 
 
 def read_slots(store: IStore) -> int:
@@ -111,9 +113,8 @@ class MultiSourceRead:
         self._failures: Dict[str, int] = {v.key: 0 for v in views}
         self._benched: Set[str] = set()
         self._fatal: Optional[BaseException] = None
-        # What it means when no store is left: temporary as soon as one of
-        # them gave no answer, whatever the others said.
-        self._error: Type[TechnicalError] = TechnicalError
+        # The stores that gave no answer when they were last asked.
+        self._silent: Set[str] = set()
         self._changed = asyncio.Condition()
 
     # -- worker side ---------------------------------------------------------
@@ -171,6 +172,13 @@ class MultiSourceRead:
                 f"within {PIECE_FAILOVER_TIMEOUT_S:g}s"
             ) from ex
 
+    def _failure(self, piece: _Piece) -> Type[TechnicalError]:
+        """What it means that no store is left for ``piece``: temporary when
+        one of them gave no answer, whatever the others said. That includes a
+        store that was benched for its silence before it was asked."""
+        unasked = (self._benched & self._silent) - piece.tried
+        return TemporaryError if piece.silent or unasked else TechnicalError
+
     async def _worker(self, view: StoreView) -> None:
         while True:
             async with self._changed:
@@ -195,7 +203,10 @@ class MultiSourceRead:
                 async with self._changed:
                     piece.tried.add(view.key)
                     if is_unreachable(ex):
-                        self._error = TemporaryError
+                        piece.silent = True
+                        self._silent.add(view.key)
+                    else:
+                        self._silent.discard(view.key)
                     self._failures[view.key] += 1
                     logger.warning(
                         f"Piece {piece.index} of {self._name} failed on {view.key}: {ex}"
@@ -212,7 +223,7 @@ class MultiSourceRead:
                         if v.key not in piece.tried and v.key not in self._benched
                     ]
                     if not remaining:
-                        self._fatal = self._error(
+                        self._fatal = self._failure(piece)(
                             f"No store can serve bytes {piece.begin}-{piece.end} of "
                             f"{self._name}: {ex}"
                         )
@@ -225,6 +236,7 @@ class MultiSourceRead:
                 continue
             async with self._changed:
                 self._failures[view.key] = 0
+                self._silent.discard(view.key)
                 self._results[piece.index] = data
                 self._changed.notify_all()
 
@@ -243,7 +255,7 @@ class MultiSourceRead:
                         self._next_to_emit not in self._results and self._fatal is None
                     ):
                         if all(w.done() for w in workers) and not self._results:
-                            raise self._error(
+                            raise self._failure(self._pieces[self._next_to_emit])(
                                 f"Every store gave up on {self._name} at piece "
                                 f"{self._next_to_emit}"
                             )

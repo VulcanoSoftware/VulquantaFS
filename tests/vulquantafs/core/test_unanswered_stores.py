@@ -18,7 +18,13 @@ from vulquantafs.core import tee as tee_module
 from vulquantafs.core.api.file import FileApi
 from vulquantafs.core.api.metadata import MetaDataApi
 from vulquantafs.core.mirror import MirrorGroup, MirrorStore
-from vulquantafs.core.model import FileStat, TGFSDirectory, TGFSMetadata
+from vulquantafs.core.model import (
+    FileStat,
+    TGFSDirectory,
+    TGFSFileDesc,
+    TGFSFileVersion,
+    TGFSMetadata,
+)
 from vulquantafs.core.replication import ReplicationQueue, ReplicationWorker
 from vulquantafs.core.repository.impl.fd import store_msg
 from vulquantafs.core.repository.impl.fd.store_msg import StoreFDRepository
@@ -125,6 +131,41 @@ class TestUnansweredIsNotGone:
         fr.mirrors["dc:9"] = 43
         fd = await StoreFDRepository(tg, mirror_group=_group(tg, dc)).get(fr)
         assert fd.unreadable is (primary is not None)
+        with pytest.raises(TechnicalError, match="cannot be read right now") as raised:
+            FileApi.ensure_readable(cast(FileApi, None), fr, fd)
+        assert isinstance(raised.value, TemporaryError) is silent
+
+    @pytest.mark.parametrize("copy", ["aligned", "replica", "acting", "primary"])
+    @pytest.mark.parametrize("silent", [True, False])
+    async def test_only_silence_makes_lost_content_a_passing_error(self, copy, silent):
+        """The descriptor is there, its parts are gone or cannot be checked."""
+        error = RpcTimeoutError("silent") if silent else TechnicalError("denied")
+        tg, dc = FakeStore(key="tg:111"), FakeStore(key="dc:9")
+        root = TGFSDirectory.root_dir()
+        group = _group(tg, dc)
+        version = TGFSFileVersion.from_sent_file_message(
+            SentFileMessage(message_id=7, size=4)
+        )
+        if copy == "aligned":
+            version.mirrors["dc:9"] = [8]
+        elif copy == "replica":
+            version.replicas["dc:9"] = Replica(message_ids=[8], part_sizes=[4])
+        elif copy == "acting":
+            version.store = "dc:9"
+        fd = TGFSFileDesc(name="a.txt")
+        fd.add_version(version)
+        fr = root.create_file_ref("a.txt", await tg.send_text(fd.to_json()))
+        store = tg if copy == "primary" else dc
+        answer = store.get_messages
+
+        async def get_messages(ids):
+            if ids == [fr.message_id]:
+                return await answer(ids)
+            raise error
+
+        store.get_messages = get_messages  # type: ignore[method-assign]
+        fd = await StoreFDRepository(tg, mirror_group=group).get(fr)
+        assert not fd.complete and fd.content_unreachable
         with pytest.raises(TechnicalError, match="cannot be read right now") as raised:
             FileApi.ensure_readable(cast(FileApi, None), fr, fd)
         assert isinstance(raised.value, TemporaryError) is silent
