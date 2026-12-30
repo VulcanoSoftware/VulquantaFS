@@ -343,6 +343,9 @@ class TGFSFileDesc:
     # Set when reading the descriptor failed: it may well exist, with versions
     # this stand-in knows nothing about, so nothing may be saved in its place.
     unreadable: bool = field(default=False, compare=False, repr=False)
+    # Set besides that when a store that may have it gave no answer, so that
+    # asking again may help.
+    unanswered: bool = field(default=False, compare=False, repr=False)
     # Set when a store that may hold the content gave no answer: the parts
     # are unverified, not gone.
     content_unreachable: bool = field(default=False, compare=False, repr=False)

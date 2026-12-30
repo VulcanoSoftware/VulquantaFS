@@ -104,11 +104,27 @@ class TestUnansweredIsNotGone:
             async for _ in repo._stream_layouts(layouts, "v", 0, -1, "a"):
                 pass
 
-    @pytest.mark.parametrize("silent", [True, False])
-    async def test_a_lost_descriptor_is_not_a_passing_error(self, silent):
-        store = FakeStore(key="tg:111", fail={"get_messages"} if silent else set())
+    @pytest.mark.parametrize(
+        "primary, mirror, silent",
+        [
+            (None, None, False),
+            (ValueError("invalid id"), None, False),
+            (RpcTimeoutError("silent"), None, True),
+            (RpcTimeoutError("silent"), TechnicalError("denied"), True),
+            (TechnicalError("denied"), RpcTimeoutError("silent"), True),
+        ],
+    )
+    async def test_only_silence_makes_a_lost_descriptor_a_passing_error(
+        self, mocker, primary, mirror, silent
+    ):
+        tg, dc = FakeStore(key="tg:111"), FakeStore(key="dc:9")
+        for store, error in ((tg, primary), (dc, mirror)):
+            if error is not None:
+                mocker.patch.object(store, "get_messages", side_effect=error)
         fr = TGFSDirectory.root_dir().create_file_ref("a.txt", 42)
-        fd = await StoreFDRepository(store).get(fr)
+        fr.mirrors["dc:9"] = 43
+        fd = await StoreFDRepository(tg, mirror_group=_group(tg, dc)).get(fr)
+        assert fd.unreadable is (primary is not None)
         with pytest.raises(TechnicalError, match="cannot be read right now") as raised:
             FileApi.ensure_readable(cast(FileApi, None), fr, fd)
         assert isinstance(raised.value, TemporaryError) is silent

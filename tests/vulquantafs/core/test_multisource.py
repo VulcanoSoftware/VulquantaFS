@@ -15,7 +15,7 @@ from vulquantafs.core.repository.impl import (
     StoreFDRepository,
     StoreFileContentRepository,
 )
-from vulquantafs.errors import TechnicalError
+from vulquantafs.errors import RpcTimeoutError, TechnicalError, TemporaryError
 from vulquantafs.reqres import FileMessageFromBuffer
 from tests.fakes.store import FakeStore
 from tests.vulquantafs.config.test_stores import current_layout
@@ -165,6 +165,27 @@ class TestScheduler:
             await collect(
                 read([view_of(a, DATA, 2048), view_of(b, DATA, 2048)]).stream()
             )
+
+    @pytest.mark.parametrize("silent_first", [True, False])
+    async def test_a_store_without_an_answer_makes_it_temporary(self, silent_first):
+        """A download is only tried again when that may help."""
+        silent = store_with(DATA, "tg:1", 2048)
+        broken = store_with(DATA, "tg:2", 2048)
+        silent.delay, broken.delay = (0.0, 0.01) if silent_first else (0.01, 0.0)
+        broken.fail.add("download_file")
+        no_answer = RpcTimeoutError("silent")
+
+        async def download(*_):
+            await asyncio.sleep(silent.delay)
+            raise no_answer
+
+        silent.download_file = download  # type: ignore[method-assign]
+        views = [view_of(silent, DATA, 2048), view_of(broken, DATA, 2048)]
+        with pytest.raises(TemporaryError):
+            await collect(read(views).stream())
+        with pytest.raises(TechnicalError) as raised:
+            await collect(read(views[1:]).stream())
+        assert not isinstance(raised.value, TemporaryError)
 
     async def test_a_short_answer_is_a_failure_not_silent_truncation(self):
         a = store_with(DATA, "tg:1", 2048)

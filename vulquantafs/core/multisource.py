@@ -17,10 +17,15 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
-from typing import AsyncIterator, Callable, Dict, Generator, List, Optional, Set
+from typing import AsyncIterator, Callable, Dict, Generator, List, Optional, Set, Type
 
 from vulquantafs.backends.base import IStore
-from vulquantafs.errors import RpcTimeoutError, TechnicalError
+from vulquantafs.errors import (
+    RpcTimeoutError,
+    TechnicalError,
+    TemporaryError,
+    is_unreachable,
+)
 from vulquantafs.reqres import aclose_content
 
 logger = logging.getLogger(__name__)
@@ -106,6 +111,9 @@ class MultiSourceRead:
         self._failures: Dict[str, int] = {v.key: 0 for v in views}
         self._benched: Set[str] = set()
         self._fatal: Optional[BaseException] = None
+        # What it means when no store is left: temporary as soon as one of
+        # them gave no answer, whatever the others said.
+        self._error: Type[TechnicalError] = TechnicalError
         self._changed = asyncio.Condition()
 
     # -- worker side ---------------------------------------------------------
@@ -186,6 +194,8 @@ class MultiSourceRead:
             except Exception as ex:
                 async with self._changed:
                     piece.tried.add(view.key)
+                    if is_unreachable(ex):
+                        self._error = TemporaryError
                     self._failures[view.key] += 1
                     logger.warning(
                         f"Piece {piece.index} of {self._name} failed on {view.key}: {ex}"
@@ -202,7 +212,7 @@ class MultiSourceRead:
                         if v.key not in piece.tried and v.key not in self._benched
                     ]
                     if not remaining:
-                        self._fatal = TechnicalError(
+                        self._fatal = self._error(
                             f"No store can serve bytes {piece.begin}-{piece.end} of "
                             f"{self._name}: {ex}"
                         )
@@ -233,7 +243,7 @@ class MultiSourceRead:
                         self._next_to_emit not in self._results and self._fatal is None
                     ):
                         if all(w.done() for w in workers) and not self._results:
-                            raise TechnicalError(
+                            raise self._error(
                                 f"Every store gave up on {self._name} at piece "
                                 f"{self._next_to_emit}"
                             )

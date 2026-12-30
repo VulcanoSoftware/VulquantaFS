@@ -17,7 +17,9 @@ from vulquantafs.errors import (
     MessageNotFound,
     RpcTimeoutError,
     TechnicalError,
+    TemporaryError,
     is_store_outage,
+    is_unreachable,
 )
 from vulquantafs.reqres import MessageResp
 
@@ -697,6 +699,8 @@ class StoreFDRepository(IFDRepository):
         # hold this frame through its traceback (a cycle).
         failure: Optional[str] = None
         failure_cause: Optional[str] = None
+        # Whether a store that may have it gave no answer at all.
+        silent = False
         acting = (
             self._mirror_group.store_for(fr.store)
             if self._mirror_group is not None
@@ -718,6 +722,7 @@ class StoreFDRepository(IFDRepository):
                 )[0]
             except Exception as ex:
                 failure, failure_cause = str(ex), str(ex) or type(ex).__name__
+                silent = silent or is_unreachable(ex)
                 logger.warning(
                     f"Could not read file descriptor {fr.message_id} for "
                     f"{fr.name} from the acting store {fr.store}: {ex}"
@@ -759,6 +764,7 @@ class StoreFDRepository(IFDRepository):
                 )[0]
         except Exception as ex:
             failure, failure_cause = str(ex), str(ex) or type(ex).__name__
+            silent = silent or is_unreachable(ex)
             logger.warning(
                 f"Could not read file descriptor {fr.message_id} for "
                 f"{fr.name} from the primary store: {ex}"
@@ -802,6 +808,7 @@ class StoreFDRepository(IFDRepository):
                 )[0]
             except Exception as ex:
                 failure, failure_cause = str(ex), str(ex) or type(ex).__name__
+                silent = silent or is_unreachable(ex)
                 logger.warning(
                     f"Could not read FD mirror {mirror_mid} in store "
                     f"{store_key} for {fr.name}: {ex}"
@@ -826,6 +833,7 @@ class StoreFDRepository(IFDRepository):
                 )[0]
             except Exception as ex:
                 failure, failure_cause = str(ex), str(ex) or type(ex).__name__
+                silent = silent or is_unreachable(ex)
                 message = None
             if message and message.text:
                 if self._mirror_group is not None:
@@ -841,7 +849,7 @@ class StoreFDRepository(IFDRepository):
                 f"read from {self.key}"
             )
         if failure is not None:
-            raise TechnicalError(
+            raise (TemporaryError if silent else TechnicalError)(
                 f"The file descriptor of {fr.name} could not be read: {failure}",
                 cause=failure_cause,
             )
@@ -887,6 +895,7 @@ class StoreFDRepository(IFDRepository):
             missing = TGFSFileDesc.empty(fr.name)
             missing.complete = False
             missing.unreadable = True
+            missing.unanswered = isinstance(ex, TemporaryError)
             return missing
 
         if not text:
