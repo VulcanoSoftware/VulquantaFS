@@ -42,8 +42,13 @@ async def ask(
                 break
             interim += 1
         described = dict(line.split(": ", 1) for line in head.split("\r\n")[1:] if line)
-        async with asyncio.timeout(silence):
-            data = await reader.readexactly(int(described.get("content-length", 0)))
+        data = b""
+        while missing := int(described.get("content-length", 0)) - len(data):
+            async with asyncio.timeout(silence):
+                chunk = await reader.read(missing)
+            if not chunk:
+                raise asyncio.IncompleteReadError(data, len(data) + missing)
+            data += chunk
         return status, data, interim
     finally:
         writer.close()

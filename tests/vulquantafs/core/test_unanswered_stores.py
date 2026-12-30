@@ -22,13 +22,22 @@ from vulquantafs.core.model import FileStat, TGFSDirectory, TGFSMetadata
 from vulquantafs.core.replication import ReplicationQueue, ReplicationWorker
 from vulquantafs.core.repository.impl.fd import store_msg
 from vulquantafs.core.repository.impl.fd.store_msg import StoreFDRepository
-from vulquantafs.core.repository.impl.file_content import StoreFileContentRepository
+from vulquantafs.core.repository.impl.file_content import (
+    Layout,
+    StoreFileContentRepository,
+)
 from vulquantafs.core.repository.impl.metadata.github_repo import (
     GithubRepoMetadataRepository,
 )
 from vulquantafs.core.repository.interface import IMetaDataRepository
 from vulquantafs.core.tee import TeeBranch, TeeFileMessage, TeeUpload
-from vulquantafs.errors import RpcTimeoutError, TechnicalError, is_unreachable
+from vulquantafs.errors import (
+    LocalReadError,
+    RpcTimeoutError,
+    TechnicalError,
+    TemporaryError,
+    is_unreachable,
+)
 from vulquantafs.reqres import (
     FileMessageFromBuffer,
     FileMessageFromStream,
@@ -62,6 +71,47 @@ class TestUnansweredIsNotGone:
         assert is_unreachable(wrapped)
         assert not is_unreachable(TechnicalError("no such message"))
         assert not is_unreachable(ValueError("bad id"))
+
+    def test_a_file_on_this_machine_is_no_store(self):
+        assert not is_unreachable(LocalReadError("short read"))
+        wrapped = TechnicalError("read failed")
+        wrapped.__cause__ = LocalReadError("short read")
+        assert not is_unreachable(wrapped)
+
+    @pytest.mark.parametrize("silent_first", [True, False])
+    @pytest.mark.parametrize("same_layout", [True, False])
+    async def test_the_silent_store_decides_what_a_download_says(
+        self, silent_first, same_layout
+    ):
+        """It may still have what the other one lost, so asking again helps."""
+
+        class Failing(FakeStore):
+            error: Exception
+
+            async def download_file(self, message_id, begin, end):
+                raise self.error
+
+        tg, dc = Failing(key="tg:111"), Failing(key="dc:9")
+        errors = [RpcTimeoutError("silent"), TechnicalError("lost")]
+        tg.error, dc.error = errors if silent_first else errors[::-1]
+        repo = StoreFileContentRepository(tg, mirror_group=_group(tg, dc))
+        layouts = (
+            [Layout([4], [[(tg, 1), (dc, 2)]], "both")]
+            if same_layout
+            else [Layout([4], [[(tg, 1)]], "one"), Layout([4], [[(dc, 2)]], "two")]
+        )
+        with pytest.raises(RpcTimeoutError):
+            async for _ in repo._stream_layouts(layouts, "v", 0, -1, "a"):
+                pass
+
+    @pytest.mark.parametrize("silent", [True, False])
+    async def test_a_lost_descriptor_is_not_a_passing_error(self, silent):
+        store = FakeStore(key="tg:111", fail={"get_messages"} if silent else set())
+        fr = TGFSDirectory.root_dir().create_file_ref("a.txt", 42)
+        fd = await StoreFDRepository(store).get(fr)
+        with pytest.raises(TechnicalError, match="cannot be read right now") as raised:
+            FileApi.ensure_readable(cast(FileApi, None), fr, fd)
+        assert isinstance(raised.value, TemporaryError) is silent
 
     async def test_a_mirror_without_an_answer_keeps_the_version(self):
         """The primary says "gone", the mirror nothing: a heal that saved

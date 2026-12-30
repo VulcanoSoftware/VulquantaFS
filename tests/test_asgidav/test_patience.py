@@ -109,6 +109,19 @@ async def test_never_more_than_a_client_takes(server):
         assert (await ask(port, agent=agent, silence=9))[2] == most
 
 
+async def test_a_request_without_a_body_can_use_them_all(server):
+    """Nothing reads the body of a download, so its end was never seen."""
+    file, port = server
+
+    async def get_content(begin=0, end=-1):
+        await asyncio.sleep(3.0)
+        return await file.get_content()
+
+    file.member.get_content.side_effect = get_content
+    status, body, interim = await ask(port)
+    assert (status, body) == (200, b"abcdef") and interim > patience.MANY // 3
+
+
 async def test_an_older_filezilla_gets_none(server):
     file, port = server
     file.pause = 0.7

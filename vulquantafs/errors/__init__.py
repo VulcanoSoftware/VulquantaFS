@@ -1,4 +1,5 @@
 from .base import (
+    LocalReadError,
     PendingCommitError,
     RpcTimeoutError,
     TechnicalError,
@@ -28,6 +29,7 @@ from .vulquantafs import (
 )
 
 __all__ = [
+    "LocalReadError",
     "TechnicalError",
     "TemporaryError",
     "PendingCommitError",

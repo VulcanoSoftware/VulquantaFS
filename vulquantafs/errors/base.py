@@ -72,6 +72,11 @@ class AggregatedError(Exception):
         super().__init__("\n".join(str(e) for e in errors))
 
 
+class LocalReadError(OSError):
+    """A file on this machine cannot be read. That says nothing about a store,
+    unlike the ``OSError`` of a connection."""
+
+
 def is_unreachable(ex: BaseException) -> bool:
     """Whether ``ex`` says that the store gave no answer at all.
 
@@ -83,6 +88,8 @@ def is_unreachable(ex: BaseException) -> bool:
     current: Optional[BaseException] = ex
     while current is not None and id(current) not in seen:
         seen.add(id(current))
+        if isinstance(current, LocalReadError):
+            return False
         if isinstance(current, (RpcTimeoutError, OSError, EOFError)):
             # OSError covers TimeoutError and ConnectionError.
             return True

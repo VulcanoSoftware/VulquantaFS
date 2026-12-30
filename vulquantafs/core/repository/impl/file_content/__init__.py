@@ -838,7 +838,8 @@ class StoreFileContentRepository(IFileContentRepository):
                             served += len(chunk)
                         return
                     except Exception as ex:
-                        last_ex = ex
+                        if last_ex is None or not is_unreachable(last_ex):
+                            last_ex = ex
                         logger.warning(
                             f"Layout '{layout.label}' of {name}@{version_id} failed after "
                             f"{served} bytes: {ex}; trying the next one"

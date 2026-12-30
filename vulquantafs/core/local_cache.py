@@ -71,6 +71,7 @@ from dataclasses import dataclass, field
 from typing import AsyncIterator, Callable, Dict, Iterable, List, Optional, Protocol
 
 from vulquantafs.config import CacheConfig
+from vulquantafs.errors import LocalReadError
 from vulquantafs.reqres import FileTags, UploadableFileMessage
 
 logger = logging.getLogger(__name__)
@@ -938,9 +939,12 @@ class LocalCache:
         path = self.data_path(version_id)
         while offset <= end:
             length = min(READ_CHUNK, end - offset + 1)
-            chunk = await asyncio.to_thread(self._pread, path, offset, length)
+            try:
+                chunk = await asyncio.to_thread(self._pread, path, offset, length)
+            except OSError as ex:
+                raise LocalReadError(ex.errno, ex.strerror, path) from ex
             if not chunk:
-                raise OSError(f"{path}: short read at {offset}")
+                raise LocalReadError(f"{path}: short read at {offset}")
             offset += len(chunk)
             yield chunk
 

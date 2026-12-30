@@ -792,7 +792,9 @@ class FileApi:
         if not fv.message_ids and not fv.pending and not fv.is_empty:
             recorded = fr.stat.size if fr.stat is not None else 0
             if not fd.complete:
-                raise TemporaryError(
+                # Unless a store did not answer, asking again changes nothing.
+                unanswered = fd.unreadable or fd.content_unreachable
+                raise (TemporaryError if unanswered else TechnicalError)(
                     f"{fr.name} cannot be read right now: "
                     + (
                         "the store that holds its content does not answer"

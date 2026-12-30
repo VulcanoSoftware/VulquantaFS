@@ -88,7 +88,12 @@ class _Exchange:
         ).get(INTERIM)
         self._allowance = interim_allowance(scope) if self._interim else 0
         self._used = 0
-        self._body_complete = False
+        # Nobody reads the body of a request that has none.
+        headers = dict(scope["headers"])
+        self._body_complete = (
+            b"transfer-encoding" not in headers
+            and headers.get(b"content-length", b"0") == b"0"
+        )
         self._quiet_since = time.monotonic()
         self._wait = FIRST_AFTER_S
         self._start: Optional[Message] = None
