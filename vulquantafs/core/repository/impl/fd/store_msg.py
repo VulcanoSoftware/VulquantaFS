@@ -619,6 +619,8 @@ class StoreFDRepository(IFDRepository):
                             f"store, serving from mirror"
                         )
                     version.part_sizes.append(next(iter(mirror_sizes.values())))
+                    # Whoever was silent about this part is not needed for it.
+                    failed = dict.fromkeys(failed, False)
                     continue
 
                 primary_layout_ok = False

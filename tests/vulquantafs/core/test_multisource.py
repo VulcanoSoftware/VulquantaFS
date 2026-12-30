@@ -210,6 +210,35 @@ class TestScheduler:
             await collect(read(views, end=1999, window=2).stream())
         assert not isinstance(raised.value, TemporaryError)
 
+    @pytest.mark.parametrize("late", ["served", "lost"])
+    async def test_a_late_piece_does_not_undo_a_silent_bench(self, late):
+        """The other store was benched before it could be asked for the piece."""
+        a, b = store_with(DATA, "tg:1", 1000), store_with(DATA, "tg:2", 1000)
+        served = a.download_file
+        third = a.layout[2]  # type: ignore[attr-defined]
+        after_a = asyncio.Event()
+
+        async def from_a(mid, begin, end):
+            if mid != third:
+                await asyncio.sleep(0.005)  # until every slot has its piece
+                raise RpcTimeoutError("silent")
+            await asyncio.sleep(0.02)
+            asyncio.get_running_loop().call_later(0.02, after_a.set)
+            if late == "lost":
+                raise TechnicalError("lost")
+            return await served(mid, begin, end)
+
+        async def from_b(mid, begin, end):
+            await after_a.wait()
+            raise TechnicalError("lost")
+
+        a.download_file = from_a  # type: ignore[method-assign]
+        b.download_file = from_b  # type: ignore[method-assign]
+        views = [view_of(a, DATA, 1000, slots=3), view_of(b, DATA, 1000, slots=1)]
+        scheduler = read(views, end=3999)
+        with pytest.raises(TemporaryError, match="bytes 3000-3999"):
+            await asyncio.wait_for(collect(scheduler.stream()), 5)
+
     async def test_a_short_answer_is_a_failure_not_silent_truncation(self):
         a = store_with(DATA, "tg:1", 2048)
         b = store_with(DATA, "tg:2", 2048)

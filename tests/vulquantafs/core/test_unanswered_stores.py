@@ -170,6 +170,31 @@ class TestUnansweredIsNotGone:
             FileApi.ensure_readable(cast(FileApi, None), fr, fd)
         assert isinstance(raised.value, TemporaryError) is silent
 
+    async def test_silence_about_a_part_that_was_found_does_not_count(self):
+        """The first part is in the other mirror, the second one nowhere."""
+        tg = FakeStore(key="tg:111")
+        silent, other = FakeStore(key="dc:9"), FakeStore(key="dc:8")
+        other.messages[20] = FakeMessage(20, document=b"data")
+        version = TGFSFileVersion.from_sent_file_message(
+            SentFileMessage(message_id=7, size=4), SentFileMessage(message_id=8, size=4)
+        )
+        version.mirrors = {"dc:9": [10, 11], "dc:8": [20, 21]}
+        fd = TGFSFileDesc(name="a.txt")
+        fd.add_version(version)
+        fr = TGFSDirectory.root_dir().create_file_ref(
+            "a.txt", await tg.send_text(fd.to_json())
+        )
+        answer = silent.get_messages
+
+        async def get_messages(ids):
+            if ids == [10]:
+                raise RpcTimeoutError("silent")
+            return await answer(ids)
+
+        silent.get_messages = get_messages  # type: ignore[method-assign]
+        repo = StoreFDRepository(tg, mirror_group=_group(tg, silent, other))
+        assert not (await repo.get(fr)).unanswered
+
     async def test_a_mirror_without_an_answer_keeps_the_version(self):
         """The primary says "gone", the mirror nothing: a heal that saved
         this descriptor would drop the last reference to the copy."""

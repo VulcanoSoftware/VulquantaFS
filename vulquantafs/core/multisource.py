@@ -113,7 +113,8 @@ class MultiSourceRead:
         self._failures: Dict[str, int] = {v.key: 0 for v in views}
         self._benched: Set[str] = set()
         self._fatal: Optional[BaseException] = None
-        # The stores that gave no answer when they were last asked.
+        # The stores that gave no answer when they were last asked, or were
+        # benched like that.
         self._silent: Set[str] = set()
         self._changed = asyncio.Condition()
 
@@ -205,7 +206,7 @@ class MultiSourceRead:
                     if is_unreachable(ex):
                         piece.silent = True
                         self._silent.add(view.key)
-                    else:
+                    elif view.key not in self._benched:
                         self._silent.discard(view.key)
                     self._failures[view.key] += 1
                     logger.warning(
@@ -236,7 +237,9 @@ class MultiSourceRead:
                 continue
             async with self._changed:
                 self._failures[view.key] = 0
-                self._silent.discard(view.key)
+                # A late piece does not bring a benched store back.
+                if view.key not in self._benched:
+                    self._silent.discard(view.key)
                 self._results[piece.index] = data
                 self._changed.notify_all()
 
