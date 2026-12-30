@@ -29,6 +29,7 @@ from vulquantafs.errors import (
     FileOrDirectoryDoesNotExist,
     PendingCommitError,
     TechnicalError,
+    TemporaryError,
     is_store_outage,
 )
 from vulquantafs.reqres import (
@@ -791,7 +792,7 @@ class FileApi:
         if not fv.message_ids and not fv.pending and not fv.is_empty:
             recorded = fr.stat.size if fr.stat is not None else 0
             if not fd.complete:
-                raise TechnicalError(
+                raise TemporaryError(
                     f"{fr.name} cannot be read right now: "
                     + (
                         "the store that holds its content does not answer"

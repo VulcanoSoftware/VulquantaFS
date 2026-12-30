@@ -16,6 +16,7 @@ from uvicorn.server import Server
 
 from vulquantafs import faults, netproxy
 from vulquantafs.app import create_app
+from vulquantafs.app.http_protocol import InterimProtocol
 from vulquantafs.app.sftp import start_sftp_server
 from vulquantafs.backends.base import IStore
 from vulquantafs.backends.discord import factory as discord
@@ -217,6 +218,7 @@ async def run_server(app, host: str, port: int, name: str):
         host=host,
         port=port,
         loop="none",
+        http=InterimProtocol,
         log_level="info",
         # Uvicorn's own 5 seconds end a connection between two requests of a
         # client that is busy elsewhere, sometimes just as it sends the next.

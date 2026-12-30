@@ -4,6 +4,7 @@ from typing import Any, Dict
 
 import pytest
 
+from vulquantafs.app.http_protocol import InterimProtocol
 from main import (
     create_clients,
     create_store_factory,
@@ -235,6 +236,7 @@ class TestMain:
             host="localhost",
             port=8080,
             loop="none",
+            http=InterimProtocol,
             log_level="info",
             timeout_keep_alive=75,
         )

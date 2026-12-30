@@ -14,6 +14,7 @@ from starlette.requests import ClientDisconnect
 
 from .folder import Folder
 from .member import Member
+from .patience import Patience
 from .reqres import (
     InfiniteDepth,
     PropfindRequest,
@@ -89,6 +90,7 @@ METHODS = frozenset(
 def create_app(
     get_member: Callable[[str], Awaitable[Optional[Member]]],
     base_path: str = "",
+    passing: Callable[[Exception], bool] = lambda ex: False,
 ) -> FastAPI:
     async def root() -> Folder:
         res = await get_member("/")
@@ -133,6 +135,7 @@ def create_app(
         return path == other or path.startswith(f"{other}/")
 
     app = FastAPI()
+    app.add_middleware(Patience, passing=passing)
 
     @app.exception_handler(ClientDisconnect)
     async def client_disconnected(request: Request, exc: ClientDisconnect):

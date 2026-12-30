@@ -63,6 +63,12 @@ While the upload is running, a store that has taken no bytes for 15 seconds alth
 
 A client that is waiting for busy stores is not left in silence: every five seconds the server accepts a little more of the upload (at most 8 MB in all), so a slow store does not look like a dead connection. Over WebDAV and SFTP alike, a new file appears once it is stored completely. An upload that breaks off, or whose client stops waiting, leaves nothing behind.
 
+After a small upload (up to 8 MB) for which a store was late or gave no answer, the next uploads wait 1 second instead of 10 for that store, for 30 seconds. Then one gets the full time again, to see whether the store is back. Without this, many small files would each wait 10 seconds during an outage.
+
+Over WebDAV, the server also tells a waiting client that it is still busy, with an interim `100 Continue` response after 10 seconds of silence and then every 15 seconds. FileZilla 3.70.6 and later accepts nine of those per request (more than two minutes), other clients get at most five. They are not sent to older FileZilla versions, over HTTP/1.0 or through a reverse proxy, because those can take the first one for the final answer. There, raise the client's own timeout (in FileZilla: *Edit → Settings → Connection → Timeout*).
+
+A download that finds none of its stores reachable, for example because the internet connection or the proxy is away, waits up to two minutes for FileZilla and one minute for other clients, and starts as soon as a store answers. After that the client gets `503 Service Unavailable`. Where interim responses cannot be sent, the 503 comes at once.
+
 A download that breaks off because its store became unreachable continues from another copy of the same version, if there is one.
 
 A primary that fell behind this way is skipped for 20 seconds, one that failed for 60 seconds. Uploads that complete on a mirror in the meantime do not extend that time.

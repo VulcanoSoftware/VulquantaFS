@@ -100,6 +100,13 @@ the fact on the commits that shipped them.
 
 ### Fixed
 
+- FileZilla gave up after 20 seconds when the stores needed longer to confirm
+  the end of a large WebDAV upload. The server now sends interim responses
+  while it waits, to clients that can take them.
+- A WebDAV download failed at once, or stayed silent after its `200 OK`, when
+  the internet connection or the proxy was away for a moment. It now waits for
+  a store to come back, and answers `503` when none does.
+- While a mirror was away, every small file waited 10 seconds for it again.
 - A background copy that finished while its file was being overwritten put the
   previous version back, although the client had been told that the new one was
   stored.

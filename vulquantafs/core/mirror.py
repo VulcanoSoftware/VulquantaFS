@@ -57,7 +57,16 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, AsyncGenerator, Dict, List, Literal, Optional, Tuple
+from typing import (
+    TYPE_CHECKING,
+    AsyncGenerator,
+    Dict,
+    Iterable,
+    List,
+    Literal,
+    Optional,
+    Tuple,
+)
 
 from vulquantafs.backends.base import IStore
 from vulquantafs.core.tee import TeeBranch, TeeFileMessage, TeeUpload
@@ -80,6 +89,9 @@ MIRROR_MODES: tuple[MirrorMode, ...] = ("auto", "forward", "reupload")
 
 # How long reads prefer the mirrors after a primary-store failure.
 PRIMARY_DEAD_SECONDS = 60.0
+# How long uploads do not wait for a store that was late with a small one.
+OVERDUE_SECONDS = 30.0
+SMALL_UPLOAD_BYTES = 8 * 1024 * 1024
 # The same for a primary that works but fell behind its mirrors.
 PRIMARY_SLOW_SECONDS = 20.0
 # One read without an answer in time says little: a single bot connection
@@ -151,6 +163,7 @@ class MirrorGroup:
         # Mirrors whose last content upload failed, until when: a write
         # skips a dead primary only while some acting store may take it.
         self._content_dead_until: Dict[str, float] = {}
+        self._overdue_until: Dict[str, float] = {}
         # Interrupted copies: the messages already uploaded, by target store,
         # source store and source messages.
         self._partial_replicas: Dict[
@@ -234,6 +247,28 @@ class MirrorGroup:
     def mark_store_alive(self, key: str) -> None:
         """A content upload into mirror ``key`` just succeeded."""
         self._content_dead_until.pop(key, None)
+
+    def note_upload_end(
+        self, keys: Iterable[str], late: Iterable[str], size: int
+    ) -> None:
+        """Which stores of an upload were ``late`` with the last of it. Only
+        a small file says that a store does not answer: the end of a big one
+        takes long over a slow uplink too."""
+        missed, overdue = set(late), self.overdue
+        for key in keys:
+            if key not in missed:
+                self._overdue_until.pop(key, None)
+            # Not longer for one that already was: it gets the whole grace
+            # again after that time, to see whether it is back.
+            elif size <= SMALL_UPLOAD_BYTES and key not in overdue:
+                self._overdue_until[key] = time.monotonic() + OVERDUE_SECONDS
+
+    @property
+    def overdue(self) -> set[str]:
+        """The stores that the next uploads do not wait for: every one of
+        them would take the whole grace while such a store is away."""
+        now = time.monotonic()
+        return {key for key, until in self._overdue_until.items() if now < until}
 
     def store_dead(self, key: str) -> bool:
         return time.monotonic() < self._content_dead_until.get(key, 0.0)

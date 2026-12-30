@@ -50,6 +50,11 @@ class RpcTimeoutError(TechnicalError):
     """
 
 
+class TemporaryError(TechnicalError):
+    """No store that may have the answer can be reached right now; the same
+    question may well be answered a moment later."""
+
+
 class BusinessError(TechnicalError):
     def __init__(
         self,

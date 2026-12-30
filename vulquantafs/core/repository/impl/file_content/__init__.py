@@ -23,7 +23,7 @@ from vulquantafs.core.multisource import (
 )
 from vulquantafs.core.repository.interface import IFileContentRepository
 from vulquantafs.core.tee import TeeUpload
-from vulquantafs.errors import TechnicalError, is_store_outage
+from vulquantafs.errors import TechnicalError, is_store_outage, is_unreachable
 from vulquantafs.reqres import (
     FileContent,
     Replica,
@@ -256,8 +256,21 @@ class StoreFileContentRepository(IFileContentRepository):
             None if skip_primary else primary,
             capacity,
             grace_s=None if group.strict else TEE_GRACE_S,
+            overdue=group.overdue,
         )
         total = result.size
+        if total is not None:
+            done = [
+                k for k, copy in result.mirrors.items() if isinstance(copy, Replica)
+            ]
+            if isinstance(result.primary, list):
+                done.append(self._store.key)
+            silent = result.late + [
+                key
+                for key, copy in result.mirrors.items()
+                if isinstance(copy, Exception) and is_unreachable(copy)
+            ]
+            group.note_upload_end([*done, *silent], silent, total)
         mirrors = {
             key: (
                 TechnicalError(f"Store {key} did not upload the complete stream")
@@ -631,7 +644,10 @@ class StoreFileContentRepository(IFileContentRepository):
                 except Exception as ex:
                     if isinstance(ex, TimeoutError) and can_fail_over:
                         stalled.add(store.key)
-                    last_ex = ex
+                    # A store that gave no answer may still have it, whatever
+                    # the others said.
+                    if last_ex is None or not is_unreachable(last_ex):
+                        last_ex = ex
                     if (
                         store is self._store
                         and self._mirror_group

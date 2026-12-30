@@ -42,6 +42,7 @@ from typing import (
     AsyncGenerator,
     Awaitable,
     Callable,
+    Container,
     Deque,
     Dict,
     List,
@@ -68,6 +69,8 @@ LIVE_FEED_CHUNK_BYTES = 64 * 1024
 STALL_LIMIT_S = 15.0
 # How often a blocked producer looks whether another store is waiting.
 STALL_CHECK_S = 0.5
+# What a store that was late a moment ago gets to finish the next upload.
+OVERDUE_GRACE_S = 1.0
 
 
 class TeeBranch:
@@ -261,6 +264,8 @@ class TeeResult:
     primary: List[SentFileMessage] | Exception | None
     mirrors: Dict[str, Replica | Exception]
     size: int | None
+    # The stores that had every byte and did not finish within the grace.
+    late: List[str] = field(default_factory=list)
 
 
 class TeeUpload:
@@ -297,6 +302,7 @@ class TeeUpload:
         upload_primary: PrimaryUpload | None,
         capacity: int,
         grace_s: float | None = None,
+        overdue: Container[str] = (),
     ) -> TeeResult:
         """Feed all stores independently from a single, forward-only source.
 
@@ -305,7 +311,9 @@ class TeeUpload:
         then are cancelled, so the caller can complete on what is there. A
         store that blocks the source while another one waits for bytes is
         cancelled as well. ``None`` waits for every store however long it
-        takes."""
+        takes. ``overdue`` are stores that did not make it just before: they
+        get only ``OVERDUE_GRACE_S`` this time."""
+        late: List[str] = []
         primary_branch = TeeBranch(primary_key, capacity)
         size = self.message.get_size()
         source_finished = False
@@ -388,7 +396,9 @@ class TeeUpload:
             # waiting for the client to send more data.
             total = await producer if producer in done or source_finished else None
             if grace_s is not None and total is not None:
-                await self._bound_stragglers(primary_task, total, grace_s, size < 0)
+                late += await self._bound_stragglers(
+                    primary_task, primary_key, total, grace_s, size < 0, overdue
+                )
             await consumers
             if primary_task.cancelled():
                 outcome: BaseException | None = TechnicalError(
@@ -402,6 +412,7 @@ class TeeUpload:
                 outcome if outcome is not None else primary_task.result(),
                 self._outcomes(),
                 total,
+                late,
             )
         finally:
             producer.cancel()
@@ -418,10 +429,12 @@ class TeeUpload:
     async def _bound_stragglers(
         self,
         primary_task: "asyncio.Task[Any]",
+        primary_key: str,
         total: int,
         grace_s: float,
         live: bool,
-    ) -> None:
+        overdue: Container[str],
+    ) -> List[str]:
         """Stop the stores that keep the caller waiting although another one
         holds the complete copy.
 
@@ -447,16 +460,22 @@ class TeeUpload:
                 pending, return_when=asyncio.FIRST_COMPLETED
             )
         if pending and (live or primary_task in pending):
+            keys = {task: key for key, task in self._tasks.items()}
+            keys[primary_task] = primary_key
+            if all(keys[task] in overdue for task in pending):
+                grace_s = min(grace_s, OVERDUE_GRACE_S)
             _, pending = await asyncio.wait(pending, timeout=grace_s)
             if not live and primary_task not in pending:
-                return
+                return []
         else:
-            return
+            return []
         if not pending:
-            return
-        late = [key for key, task in self._tasks.items() if task in pending]
-        if primary_task in pending:
-            late.insert(0, "the primary")
+            return []
+        late = [
+            keys[task]
+            for task in (primary_task, *self._tasks.values())
+            if task in pending
+        ]
         logger.warning(
             "%s did not finish %s within %.0fs after another store held the "
             "complete copy; completing without, the copy follows in the "
@@ -468,6 +487,7 @@ class TeeUpload:
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
+        return late
 
     async def collect(self) -> Dict[str, Replica | Exception]:
         """Wait for every mirror; a failed one is returned as its error."""

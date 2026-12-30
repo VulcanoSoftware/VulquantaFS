@@ -113,6 +113,7 @@ The unit tests prove each part by itself. The system tests start the **whole ser
 | `test_random_operations.py` | Random operations by several clients, compared with a plain dictionary |
 | `test_metadata_outage.py` | Changes files and folders while GitHub or GitLab refuses, hangs, reports a broken storage or limits requests, and kills the server on top |
 | `test_real_clients.py` | `rclone` (copy, check, sync, move) and the WebDAV compliance suite `litmus` |
+| `test_impatient_client.py` | A client that gives up after 20 seconds without a byte, as FileZilla does, while stores are slow or away |
 | `test_downloads.py` | Ranges, empty files and dates in WebDAV answers |
 | `test_endurance.py` | Ordinary work for as long as you ask, watching memory and open files |
 

@@ -2,6 +2,7 @@ from .base import (
     PendingCommitError,
     RpcTimeoutError,
     TechnicalError,
+    TemporaryError,
     is_store_outage,
     is_unreachable,
 )
@@ -28,6 +29,7 @@ from .vulquantafs import (
 
 __all__ = [
     "TechnicalError",
+    "TemporaryError",
     "PendingCommitError",
     "is_store_outage",
     "is_unreachable",

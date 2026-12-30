@@ -156,6 +156,56 @@ class TestBreaker:
         window = group._primary_dead_until - loop_time
         assert 0 < window < mirror_module.PRIMARY_SLOW_SECONDS + 5
 
+    @pytest.fixture
+    def away(self, mocker):
+        """Discord takes every byte and never finishes; the grace is 0.3 s,
+        and 0.05 s for a store that was late just before."""
+        path = "vulquantafs.core.repository.impl.file_content.TEE_GRACE_S"
+        mocker.patch(path, 0.3)
+        mocker.patch.object(tee_module, "OVERDUE_GRACE_S", 0.05)
+        primary = FakeStore(key="tg:111")
+        mirror = FakeStore(
+            key="dc:9", backend_name="discord", server_copy=False, stuck={"upload"}
+        )
+        group = _group(primary, mirror, tee=True)
+        repo = StoreFileContentRepository(
+            primary, mirror_group=group, tee_mirroring=True
+        )
+
+        async def upload(size: int = 4) -> float:
+            began = mirror_module.time.monotonic()
+            await repo.save(
+                FileMessageFromStream.new(_bytes(b"x" * size), size=-1, name="a")
+            )
+            return mirror_module.time.monotonic() - began
+
+        return group, mirror, upload
+
+    async def test_only_the_first_upload_waits_for_an_absent_store(self, away):
+        """With small files, ten seconds each made an outage a standstill."""
+        group, _, upload = away
+        assert await upload() >= 0.3
+        until = group._overdue_until["dc:9"]
+        assert await upload() < 0.25
+        # The second one must not prolong it: the store has to be tried again.
+        assert group._overdue_until["dc:9"] == until
+        group._overdue_until["dc:9"] = 0.0
+        assert await upload() >= 0.3
+
+    async def test_a_store_that_is_back_gets_the_whole_grace_again(self, away):
+        group, mirror, upload = away
+        await upload()
+        assert group.overdue == {"dc:9"}
+        mirror.stuck.clear()
+        await upload()
+        assert group.overdue == set()
+
+    async def test_the_end_of_a_large_upload_says_nothing(self, away, mocker):
+        mocker.patch.object(mirror_module, "SMALL_UPLOAD_BYTES", 1000)
+        group, _, upload = away
+        await upload(5000)
+        assert group.overdue == set()
+
     def test_one_silent_read_is_no_outage_but_several_are(self):
         group = _group(FakeStore(key="tg:111"), FakeStore(key="dc:9"))
         group.note_primary_silent()
