@@ -242,6 +242,61 @@ export interface MemoryLimitConfig {
   max_mb: number;
 }
 
+export interface SftpRateLimitConfig {
+  enabled: boolean;
+  max_attempts_per_ip: number;
+  max_attempts_per_user: number;
+  initial_backoff_s: number;
+  max_backoff_s: number;
+  lockout_s: number;
+  forget_failures_after_s: number;
+}
+
+// The defaults of the server (SFTPRateLimitConfig in vulquantafs/config.py).
+export const SFTP_RATE_LIMIT_FIELDS = {
+  max_attempts_per_ip: 20,
+  max_attempts_per_user: 10,
+  initial_backoff_s: 1,
+  max_backoff_s: 30,
+  lockout_s: 900,
+  forget_failures_after_s: 900,
+};
+
+export const splitAlgorithms = (text: string): string[] =>
+  text.split(/[\s,]+/).filter((name) => name !== "");
+
+// What the server would refuse to start with, or null.
+export const sftpSecurityError = (sftp: SftpConfig): string | null => {
+  if (!sftp.enabled) return null;
+  const algorithms = splitAlgorithms(sftp.kex_algorithms);
+  if (
+    !sftp.classical_kex_fallback &&
+    algorithms.length > 0 &&
+    !algorithms.some((name) => /^(mlkem|sntrup)/.test(name))
+  ) {
+    return "Without the fallback, the list needs a post-quantum key exchange algorithm.";
+  }
+  const limit = sftp.rate_limit;
+  if (!limit.enabled) return null;
+  const counts = [limit.max_attempts_per_ip, limit.max_attempts_per_user];
+  const seconds = [
+    limit.initial_backoff_s,
+    limit.max_backoff_s,
+    limit.lockout_s,
+    limit.forget_failures_after_s,
+  ];
+  if (
+    !counts.every((n) => Number.isInteger(n)) ||
+    ![...counts, ...seconds].every((n) => n >= 0 && n < 1e9)
+  ) {
+    return "The limits must be numbers of 0 or more, and the wrong passwords whole numbers.";
+  }
+  if (limit.max_backoff_s < limit.initial_backoff_s) {
+    return "The longest wait must not be shorter than the first wait.";
+  }
+  return null;
+};
+
 export interface SftpConfig {
   enabled: boolean;
   host: string;
@@ -249,6 +304,10 @@ export interface SftpConfig {
   host_key_file: string;
   authorized_keys_dir: string;
   upload_buffer_size_mb: number;
+  // Separated by commas; empty leaves the choice to the server.
+  kex_algorithms: string;
+  classical_kex_fallback: boolean;
+  rate_limit: SftpRateLimitConfig;
 }
 
 export interface CacheConfig {
@@ -422,6 +481,9 @@ export const defaultConfig = (): ConfigData => ({
       host_key_file: "sftp_host_key",
       authorized_keys_dir: "",
       upload_buffer_size_mb: 64,
+      kex_algorithms: "",
+      classical_kex_fallback: true,
+      rate_limit: { enabled: true, ...SFTP_RATE_LIMIT_FIELDS },
     },
     cache: { ...CACHE_DEFAULTS },
     listing: { ...LISTING_DEFAULTS },

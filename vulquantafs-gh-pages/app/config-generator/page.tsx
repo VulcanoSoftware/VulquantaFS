@@ -40,9 +40,11 @@ import { FormSection } from "./components/FormSection";
 import { LoadConfigButton } from "./components/LoadConfigButton";
 import { NetworkField } from "./components/NetworkField";
 import { PYYAML_DUMP_SCHEMA } from "./yaml-scalars";
+import { SftpSecurityField } from "./components/SftpSecurityField";
 import { StoreField } from "./components/StoreField";
 import { UserField } from "./components/UserField";
 import { importConfig } from "./config-import";
+import { usePasswordHashes } from "./password-hash";
 import { redactSecrets } from "./redact";
 import {
   CACHE_DEFAULTS,
@@ -56,12 +58,16 @@ import {
   MemoryLimitConfig,
   NetworkConfig,
   ProxyService,
+  SFTP_RATE_LIMIT_FIELDS,
   SftpConfig,
+  SftpRateLimitConfig,
   StoreConfig,
   SyncMode,
   TransferConfig,
   UserConfig,
   defaultConfig,
+  sftpSecurityError,
+  splitAlgorithms,
   isValidDirectoryName,
   isValidStoreName,
   needsReupload,
@@ -245,6 +251,7 @@ export default function ConfigGenerator() {
   const [withUserAccountDownload, setWithUserAccountDownload] = useState(false);
 
   const [config, setConfig] = useState<ConfigData>(defaultConfig);
+  const passwords = usePasswordHashes(config.vulquantafs.users);
   // Outcome of the last "Load Existing config.yaml", shown above the form.
   const [importResult, setImportResult] = useState<{
     severity: "success" | "error";
@@ -864,7 +871,7 @@ export default function ConfigGenerator() {
         users: config.vulquantafs.users.reduce((acc, user) => {
           if (user.username.trim() !== "") {
             acc[user.username] = {
-              password: user.password,
+              password: passwords.passwordFor(user),
               ...(user.readonly ? { readonly: true } : {}),
               ...(user.admin && !user.readonly ? { admin: true } : {}),
             };
@@ -885,6 +892,9 @@ export default function ConfigGenerator() {
             host_key_file: string;
             authorized_keys_dir?: string;
             upload_buffer_size_mb: number;
+            kex_algorithms?: string[];
+            classical_kex_fallback?: boolean;
+            rate_limit?: Partial<SftpRateLimitConfig>;
           } = {
             enabled: true,
             host: sftp.host,
@@ -895,6 +905,23 @@ export default function ConfigGenerator() {
           if (sftp.authorized_keys_dir.trim() !== "") {
             block.authorized_keys_dir = sftp.authorized_keys_dir.trim();
           }
+          const algorithms = splitAlgorithms(sftp.kex_algorithms);
+          if (algorithms.length > 0) block.kex_algorithms = algorithms;
+          if (!sftp.classical_kex_fallback) block.classical_kex_fallback = false;
+          // Only what differs from the server's defaults.
+          const limit: Partial<SftpRateLimitConfig> = {};
+          if (!sftp.rate_limit.enabled) {
+            limit.enabled = false;
+          } else {
+            (
+              Object.keys(SFTP_RATE_LIMIT_FIELDS) as (keyof typeof SFTP_RATE_LIMIT_FIELDS)[]
+            ).forEach((key) => {
+              if (sftp.rate_limit[key] !== SFTP_RATE_LIMIT_FIELDS[key]) {
+                limit[key] = sftp.rate_limit[key];
+              }
+            });
+          }
+          if (Object.keys(limit).length > 0) block.rate_limit = limit;
           return { sftp: block };
         })(),
         ...(() => {
@@ -997,7 +1024,13 @@ export default function ConfigGenerator() {
     // 1e+21, which the server reads as text.
     (Number.isSafeInteger(config.vulquantafs.memory.max_mb) &&
       config.vulquantafs.memory.max_mb >= 64);
-  const exportBlocked = incompleteProxies.length > 0 || !memoryBudgetValid;
+  const sftpError = sftpSecurityError(config.vulquantafs.sftp);
+  const exportInvalid =
+    incompleteProxies.length > 0 ||
+    !memoryBudgetValid ||
+    sftpError !== null ||
+    passwords.failed;
+  const exportBlocked = exportInvalid || passwords.pending;
 
   const generateRedactedYaml = () =>
     yaml.dump(redactSecrets(buildConfigForYaml()), {
@@ -1512,6 +1545,11 @@ export default function ConfigGenerator() {
                 >
                   Add Another User
                 </Button>
+                <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+                  The config gets an Argon2id hash instead of the password,
+                  made in this browser. It cannot be turned back, so note the
+                  password down.
+                </Typography>
               </Box>
               <Typography variant="h6" sx={{ mt: 2, mb: 1 }}>
                 JWT
@@ -1679,7 +1717,12 @@ export default function ConfigGenerator() {
                     per user in that directory, named after the username, in
                     the usual <code>authorized_keys</code> format. The user
                     still has to be listed above so the readonly flag applies.
+                    Every line is one key, so a user can have several.
                   </Typography>
+                  <SftpSecurityField
+                    sftp={config.vulquantafs.sftp}
+                    onChange={(sftp) => updateConfig("vulquantafs.sftp", sftp)}
+                  />
                 </>
               )}
             </FormSection>
@@ -2304,7 +2347,7 @@ export default function ConfigGenerator() {
             </Typography>
 
             <Box sx={{ mb: 2 }}>
-              {exportBlocked && (
+              {exportInvalid && (
                 <Alert severity="error" sx={{ mb: 1 }}>
                   {incompleteProxies.length > 0 && (
                     <>
@@ -2318,7 +2361,15 @@ export default function ConfigGenerator() {
                   {!memoryBudgetValid && (
                     <>
                       The memory budget must be a whole number of at least 64
-                      MB, or turn the limit off.
+                      MB, or turn the limit off.{" "}
+                    </>
+                  )}
+                  {sftpError && <>SFTP: {sftpError} </>}
+                  {passwords.failed && (
+                    <>
+                      This browser could not make the password hashes. Make
+                      them with <code>python -m vulquantafs.passwords</code>{" "}
+                      and paste them in as the password.
                     </>
                   )}
                 </Alert>

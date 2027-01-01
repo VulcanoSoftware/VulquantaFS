@@ -24,6 +24,8 @@ import {
   FilesystemConfig,
   GITLAB_DEFAULTS,
   TOKEN_ROTATION_DEFAULTS,
+  SFTP_RATE_LIMIT_FIELDS,
+  SftpRateLimitConfig,
   TokenRotationConfig,
   LISTING_DEFAULTS,
   METADATA_PUSH_DEFAULTS,
@@ -486,6 +488,22 @@ const readLegacyStoresAndFilesystems = (
   return { stores, filesystems };
 };
 
+const readSftpRateLimit = (
+  raw: unknown,
+  fallback: SftpRateLimitConfig,
+  notes: Notes
+): SftpRateLimitConfig => {
+  // `rate_limit: false` is short for `enabled: false`.
+  if (!isMapping(raw)) return { ...fallback, enabled: asBoolean(raw, true) };
+  const keys = Object.keys(SFTP_RATE_LIMIT_FIELDS) as (keyof typeof SFTP_RATE_LIMIT_FIELDS)[];
+  notes.unknownKeys("vulquantafs.sftp.rate_limit", raw, ["enabled", ...keys]);
+  const limit = { ...fallback, enabled: asBoolean(raw.enabled, true) };
+  keys.forEach((key) => {
+    limit[key] = asNumber(raw[key], fallback[key]);
+  });
+  return limit;
+};
+
 const readUsers = (raw: unknown, notes: Notes): UserConfig[] => {
   const users = Object.entries(asMapping(raw)).map(([username, value]) => {
     const data = asMapping(value);
@@ -921,6 +939,9 @@ export const importConfig = (text: string): ImportedConfig => {
       "host_key_file",
       "authorized_keys_dir",
       "upload_buffer_size_mb",
+      "kex_algorithms",
+      "classical_kex_fallback",
+      "rate_limit",
     ]);
     const fallback = config.vulquantafs.sftp;
     config.vulquantafs.sftp = {
@@ -933,6 +954,9 @@ export const importConfig = (text: string): ImportedConfig => {
         sftp.upload_buffer_size_mb,
         fallback.upload_buffer_size_mb
       ),
+      kex_algorithms: asList(sftp.kex_algorithms).join(", "),
+      classical_kex_fallback: asBoolean(sftp.classical_kex_fallback, true),
+      rate_limit: readSftpRateLimit(sftp.rate_limit, fallback.rate_limit, notes),
     };
   }
 
