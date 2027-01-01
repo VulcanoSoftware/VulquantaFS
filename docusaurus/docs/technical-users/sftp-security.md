@@ -104,7 +104,7 @@ Docker Desktop, rootless containers and some proxies hide the real address, so e
 
 :::
 
-The limit covers SFTP only. Put a reverse proxy with its own limit in front of the HTTP port if it is reachable from the internet.
+The limit covers SFTP only. Put a reverse proxy with its own limit in front of the HTTP port if it is reachable from the internet, or make it [reachable for your own devices only](./https.md#tailscale).
 
 ## Post-quantum key exchange
 
@@ -134,6 +134,7 @@ SFTP connection from 192.0.2.7: key exchange mlkem768x25519-sha256 (post-quantum
 - In SSH the **client's** order decides: the first algorithm in its list that the server offers too is used. OpenSSH prefers post-quantum since 9.0. To force it, set `classical_kex_fallback: false`, after checking in the log that all your clients support it.
 - An algorithm that is not available is left out with a warning. When none is left, SFTP does not start and the log says why; WebDAV keeps running.
 - This protects the key exchange. The host key and users' keys are still classical signatures, which a later quantum computer cannot use against a recorded connection.
+- For WebDAV and the rest, see [Post-quantum security](./post-quantum.md).
 
 ### Installations without Docker
 

@@ -167,4 +167,4 @@ When `vulquantafs.users` is empty, any Basic credentials are accepted (as the re
 
 ### Transport security and CORS
 
-The server speaks plain HTTP: there is no TLS option in `config.yaml`. Basic credentials and bearer tokens travel unencrypted unless you put a TLS-terminating reverse proxy in front. The HTTP server also answers CORS requests from any origin (with credentials allowed), so browser-based clients (such as the outage dashboard) can talk to your server.
+The server speaks plain HTTP: there is no TLS option in `config.yaml`. Basic credentials and bearer tokens travel unencrypted unless you put a TLS-terminating reverse proxy [in front](./https.md). The HTTP server also answers CORS requests from any origin (with credentials allowed), so browser-based clients (such as the outage dashboard) can talk to your server.

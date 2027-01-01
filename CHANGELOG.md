@@ -76,6 +76,8 @@ the fact on the commits that shipped them.
   and `sntrup761x25519-sha512`, and logs which one each connection uses. Other
   clients keep working unless `sftp.classical_kex_fallback` is `false`. The
   Docker image contains liboqs for this.
+- Guides for HTTPS in front of WebDAV (own domain, DuckDNS, Tailscale, or an IP
+  address at home) and an overview of what is post-quantum and what is not.
 - One damaged line in an `authorized_keys` file no longer disables the user's
   other keys.
 

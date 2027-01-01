@@ -27,7 +27,7 @@ The following clients are officially tested and verified:
 WebDAV allows your computer or phone to mount VulquantaFS like a cloud folder or external drive.
 
 ### Connection Details Needed
-- **Server URL**: `http://your-server-ip:1900/webdav` (the server itself speaks plain HTTP; use a TLS reverse proxy for HTTPS)
+- **Server URL**: `http://your-server-ip:1900/webdav` (the server itself speaks plain HTTP; see [HTTPS for WebDAV](../technical-users/https.md))
 - **Username**: Your configured username (when `users` is empty, any username works and you get read-only access; the client must still send credentials)
 - **Password**: Your configured password
 

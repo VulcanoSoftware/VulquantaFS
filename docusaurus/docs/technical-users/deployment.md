@@ -229,7 +229,7 @@ sudo systemctl enable --now vulquantafs
 
 ## TLS
 
-The HTTP server (WebDAV, Manager API, `/login`) has no TLS settings. Terminate TLS in a reverse proxy in front of port `1900` if clients connect over untrusted networks. SFTP is encrypted by SSH itself.
+The HTTP server (WebDAV, Manager API, `/login`) has no TLS settings. Terminate TLS in a reverse proxy in front of port `1900` if clients connect over untrusted networks; [HTTPS for WebDAV](./https.md) has step-by-step guides, with and without a domain. SFTP is encrypted by SSH itself.
 
 ---
 
