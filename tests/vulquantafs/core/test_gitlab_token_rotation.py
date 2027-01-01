@@ -9,7 +9,6 @@ import shutil
 import stat
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -312,14 +311,25 @@ class TestShared:
 def at_once(*servers):
     """Let the servers check at the same moment."""
     barrier = threading.Barrier(len(servers))
+    errors: list[BaseException] = []
 
     def check(server):
-        barrier.wait(30)
-        server.check()
+        try:
+            barrier.wait(30)
+            server.check()
+        except BaseException as ex:
+            errors.append(ex)
 
-    with ThreadPoolExecutor(len(servers)) as pool:
-        for done in [pool.submit(check, server) for server in servers]:
-            done.result(30)
+    threads = [
+        threading.Thread(target=check, args=(server,), daemon=True)
+        for server in servers
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert not any(thread.is_alive() for thread in threads)
+    assert errors == []
 
 
 class TestTwoServers:
@@ -417,6 +427,26 @@ class TestTwoServers:
         assert world.tokens.rotations == []
         assert server.token() == OLD
         assert server.tokens.attempt(OLD) is None  # so the next check may try
+
+    def test_renews_at_a_very_low_request_rate(self, world, start, monkeypatch):
+        """Waiting for its own turns does not make a claim too old."""
+        world.tokens.add(OLD, days=5)
+        waited = [0.0]
+
+        def sleep(seconds):
+            waited[0] += seconds
+
+        fake = SimpleNamespace(
+            monotonic=lambda: time.monotonic() + waited[0], sleep=sleep
+        )
+        monkeypatch.setattr(gitlab_throttle, "time", fake)
+        monkeypatch.setattr(rotation, "time", fake)
+        monkeypatch.setattr(gitlab_throttle, "_GATES", {})
+        server = start(config(world, requests_per_second=0.0125))
+        server.check()
+        assert waited[0] > rotation.CLAIM_VALID_SECONDS
+        assert server.token() != OLD
+        assert unharmed(world)
 
     def test_no_claim_around_midnight(self, world, start, clock):
         world.tokens.add(OLD, days=5)

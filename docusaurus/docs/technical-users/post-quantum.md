@@ -34,7 +34,9 @@ Telegram and Discord then only get encrypted files, so the connection to them ma
 
 :::caution Files you uploaded before stay unencrypted
 
-Turning encryption on changes nothing about files that are already there; they stay readable for Telegram or Discord, and so do their names. To protect those too, upload them again with encryption on **and** remove their old messages from the channel: overwriting a file leaves the old version there.
+Turning encryption on changes nothing about files that are already there; they stay readable for Telegram or Discord, and so do their names. To protect those too, upload them again with encryption on, check that they open, **and** remove their old messages from the channel and from the channel of every [mirror](./redundancy-and-mirroring.md): overwriting a file leaves the old version there.
+
+Folders you made before also keep their readable name in a GitHub or GitLab metadata store. Make new folders, upload the files there and remove the old folders. The history of that repository still has the old names.
 
 :::
 

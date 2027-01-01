@@ -75,11 +75,18 @@ REQUEST_TIMEOUT_SECONDS = 60.0
 FIRST_LOOK_SECONDS = 10.0
 # A claim is made per day, so none is made or used close to midnight (UTC).
 CLAIM_PREFIX = "vulquantafs-token-rotation-"
-CLAIM_VALID_SECONDS = 300.0
+CLAIM_VALID_SECONDS = 300.0  # and the time its requests wait for their turn
 MIDNIGHT_MARGIN = timedelta(minutes=10)
 # Tried in turn when GitLab refuses the date without naming its limit.
 FALLBACK_LIFETIMES = (365, 180, 90, 60, 30, 14, 7)
 RIGHTS = {"api", "self_rotate"}
+
+
+def _turns_seconds(group: List[GitlabRepoConfig]) -> float:
+    """How long the requests of one renewal wait because of ``requests_per_second``:
+    three to claim each repository, and two for every lifetime that is tried."""
+    spacing = max(gate_for(c.base_url, c.requests_per_second).spacing for c in group)
+    return spacing * (3 * len(group) + 2 * (len(FALLBACK_LIFETIMES) + 1))
 
 
 class _Later(Exception):
@@ -376,9 +383,11 @@ class GitlabTokenRotator:
                 # go on until the end of that day.
                 last = expires - timedelta(days=1)
                 day = min(now.date(), last)
-                if day < last and (now + MIDNIGHT_MARGIN).date() != day:
+                turns = _turns_seconds(group)
+                margin = MIDNIGHT_MARGIN + timedelta(seconds=turns)
+                if day < last and (now + margin).date() != day:
                     raise _Later("no renewal is started just before midnight UTC")
-                started = time.monotonic()
+                use_before = time.monotonic() + CLAIM_VALID_SECONDS + turns
                 name = f"{CLAIM_PREFIX}{info.id}-{day:%Y%m%d}"
                 mine = earlier.claims if earlier else []
                 self._claim(group, token, name, name in mine, claims)
@@ -393,7 +402,9 @@ class GitlabTokenRotator:
                         "server its own",
                     )
                 try:
-                    self._exchange(group, config, token, info, expires, started, name)
+                    self._exchange(
+                        group, config, token, info, expires, use_before, name
+                    )
                 except _Unclear:
                     keep_claims = True
                     raise
@@ -463,7 +474,7 @@ class GitlabTokenRotator:
         token: str,
         info: _Info,
         expires: date,
-        started: float,
+        use_before: float,
         claim: str,
     ) -> None:
         store = self._tokens
@@ -486,7 +497,7 @@ class GitlabTokenRotator:
             # round, so one of the two always sees the other.
             self.renewing = True
             try:
-                if self.stopping or time.monotonic() - started > CLAIM_VALID_SECONDS:
+                if self.stopping or time.monotonic() > use_before:
                     raise _Later("the renewal was postponed")
                 store.begin(token, self._now(), [claim])
                 try:
@@ -496,7 +507,7 @@ class GitlabTokenRotator:
                         "POST",
                         "/personal_access_tokens/self/rotate",
                         {"expires_at": wanted.isoformat()},
-                        send_before=started + CLAIM_VALID_SECONDS,
+                        send_before=use_before,
                     )
                 except _Unclear:
                     raise
