@@ -50,6 +50,8 @@ export const logSettingsError = (log: LogSettings): string | null => {
   // It separates the parts of a volume in a compose file.
   if (log.dir.trim().replace(/^[A-Za-z]:/, "").includes(":"))
     return "The directory for the log files cannot have a colon in its name";
+  if (/\p{Cc}/u.test(log.dir.trim()))
+    return "The directory for the log files cannot have a tab or a line break in its name";
   if (!whole(log.splitMb, LOG_MIN_SPLIT_MB, LOG_MAX_SPLIT_MB))
     return `The size of one log file must be a whole number of MB from ${LOG_MIN_SPLIT_MB} to ${LOG_MAX_SPLIT_MB}`;
   if (!whole(log.keepDays, 0, 36500))

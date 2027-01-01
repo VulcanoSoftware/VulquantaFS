@@ -652,7 +652,7 @@ const KNOWN = {
     need: "leave",
     short: "Also lets in older programs that do not know the newest kind of encryption.",
     more: [
-      "**Post-quantum** encryption also protects against somebody who records your connection today and cracks it years later with a quantum computer. The server offers it, unless you leave it out of the list of methods below.",
+      "**Post-quantum** encryption also protects against somebody who records your connection today and cracks it years later with a quantum computer. The server offers the kinds that your installation supports, unless you leave them out of the list of methods below. The log says so when none is left.",
       "**On:** programs that do not know it can still connect, with encryption that is safe against the computers of today.",
       "**Off:** only programs that know it get in, such as OpenSSH 9.0 or newer. Many apps then cannot connect. First check in the log what your programs use.",
     ],
