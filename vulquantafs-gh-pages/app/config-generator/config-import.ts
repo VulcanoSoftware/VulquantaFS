@@ -58,6 +58,8 @@ export interface ImportedConfig {
   config: ConfigData;
   withUserAccountUpload: boolean;
   withUserAccountDownload: boolean;
+  // An account block that is used for nothing but the pinned message.
+  withUserAccountPinned: boolean;
   // What the form could not take over, one line each.
   notes: string[];
 }
@@ -499,7 +501,7 @@ const readSftpRateLimit = (
   notes.unknownKeys("vulquantafs.sftp.rate_limit", raw, ["enabled", ...keys]);
   const limit = { ...fallback, enabled: asBoolean(raw.enabled, true) };
   keys.forEach((key) => {
-    limit[key] = asNumber(raw[key], fallback[key]);
+    limit[key] = yamlInt(raw[key]) ?? asNumber(raw[key], fallback[key]);
   });
   return limit;
 };
@@ -843,6 +845,7 @@ export const importConfig = (text: string): ImportedConfig => {
     : undefined;
   let withUserAccountUpload = false;
   let withUserAccountDownload = false;
+  let withUserAccountPinned = false;
   // No Telegram block means a Discord-only deployment: the backend is off
   // in the form, as Discord is when its block is missing.
   config.telegram.enabled = telegram !== undefined;
@@ -887,6 +890,7 @@ export const importConfig = (text: string): ImportedConfig => {
         telegram.account.used_to_download,
         false
       );
+      withUserAccountPinned = !withUserAccountUpload && !withUserAccountDownload;
     }
   }
 
@@ -983,6 +987,7 @@ export const importConfig = (text: string): ImportedConfig => {
     config,
     withUserAccountUpload,
     withUserAccountDownload,
+    withUserAccountPinned,
     notes: notes.lines,
   };
 };

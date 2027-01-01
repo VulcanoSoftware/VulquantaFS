@@ -126,6 +126,10 @@ class TestConfig:
         [
             "$argon2id$v=19$m=65536,t=3",
             "$argon2id$",
+            "$argon2id$v=19$m=65536,t=3,p=4$$",
+            "$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHQ$not+base64!",
+            "$argon2id$v=19$m=65536,t=3,p=4$c2FsdA$aGFzaGhhc2hoYXNo",
+            "$argon2id$v=19$m=8,t=3,p=4$c2FsdHNhbHQ$aGFzaGhhc2hoYXNo",
             PasswordHasher(1, 64, 1, type=Type.I).hash("x"),
         ],
     )
@@ -133,6 +137,10 @@ class TestConfig:
         with pytest.raises(ValueError, match="password is an?|password is not") as ex:
             UserConfig.from_dict({"password": stored})
         assert stored not in str(ex.value)
+
+    def test_plain_text_that_only_looks_like_one_keeps_working(self):
+        stored = UserConfig.from_dict({"password": "$argon2-example"}).password
+        assert passwords.verify(stored, "$argon2-example")
 
 
 class TestAuthenticate:
@@ -202,3 +210,17 @@ class TestCommand:
         assert SECRET not in out and "bob" not in out and "carol: has no" in out
         block = out.split("\n\n")[1]
         assert passwords.verify(yaml.safe_load(block)["alice"]["password"], SECRET)
+
+    @pytest.mark.parametrize("name", ["on", "a: b", "it's", "007", "# x", "José", "*"])
+    def test_the_new_line_keeps_the_username(self, monkeypatch, capsys, name):
+        import yaml
+
+        monkeypatch.setattr(
+            "vulquantafs.config.get_config",
+            lambda: SimpleNamespace(
+                vulquantafs=SimpleNamespace(users=users(**{name: SECRET}))
+            ),
+        )
+        out = self.run(monkeypatch, capsys, ["--from-config"])
+
+        assert list(yaml.safe_load(out.split("\n\n")[1])) == [name]

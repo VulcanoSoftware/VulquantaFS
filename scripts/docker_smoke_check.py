@@ -31,6 +31,8 @@ import sys
 import tempfile
 
 PORT = int(os.environ.get("VULQUANTAFS_SMOKE_PORT", "22222"))
+# For a checkout on a machine without liboqs; an image must have it.
+WITHOUT_LIBOQS = os.environ.get("VULQUANTAFS_SMOKE_WITHOUT_LIBOQS") == "1"
 USERNAME = "smoke"
 # A fresh credential per run, so nothing fixed is ever written to disk.
 PASSWORD = secrets.token_urlsafe(16)
@@ -132,7 +134,12 @@ async def check_wrong_password_is_rejected() -> None:
 
 async def check_key_exchange() -> None:
     """The image has what every offered algorithm needs, liboqs included."""
-    for algorithm in ("mlkem768x25519-sha256", "sntrup761x25519-sha512"):
+    algorithms = ["mlkem768x25519-sha256"]
+    if WITHOUT_LIBOQS:
+        logger.info("liboqs is not checked")
+    else:
+        algorithms.append("sntrup761x25519-sha512")
+    for algorithm in algorithms:
         conn = await connect(PASSWORD, kex_algs=[algorithm])
         conn.close()
         await conn.wait_closed()

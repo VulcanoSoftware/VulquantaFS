@@ -493,7 +493,7 @@ export function DockerRunPanel({
               enough.
             </>
           )}{" "}
-          To avoid this, leave both settings for your own Telegram account
+          To avoid this, leave every setting for your own Telegram account
           off.
         </Alert>
       )}

@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from asyncssh.kex import get_kex_algs
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "docker_smoke_check.py"
@@ -52,8 +53,15 @@ def run_like_the_image(env_extra: dict) -> subprocess.CompletedProcess:
         capture_output=True,
         text=True,
         timeout=120,
-        env={**_clean_env(), **env_extra},
+        env={**_clean_env(), **_without_liboqs(), **env_extra},
     )
+
+
+def _without_liboqs() -> dict:
+    """liboqs is optional for development, but not in the image."""
+    if b"sntrup761x25519-sha512" in get_kex_algs():
+        return {}
+    return {"VULQUANTAFS_SMOKE_WITHOUT_LIBOQS": "1"}
 
 
 def _clean_env() -> dict:

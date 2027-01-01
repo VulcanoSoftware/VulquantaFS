@@ -5,14 +5,17 @@ Run as ``python -m vulquantafs.passwords`` to make a hash for the config file.
 """
 
 import argparse
+import base64
 import getpass
 import hashlib
 import hmac
 import logging
+import re
 import secrets
 import sys
 from typing import Dict, List, Mapping, Optional, Protocol
 
+import yaml
 from argon2 import PasswordHasher, Type, extract_parameters
 from argon2.exceptions import InvalidHashError, VerificationError
 
@@ -23,7 +26,7 @@ PARALLELISM = 4
 
 logger = logging.getLogger(__name__)
 
-_HASH_PREFIX = "$argon2"
+_HASH = re.compile(r"\$argon2(?:id|i|d)\$")
 _hasher = PasswordHasher(
     time_cost=TIME_COST,
     memory_cost=MEMORY_COST_MIB * 1024,
@@ -36,17 +39,32 @@ class _HasPassword(Protocol):
 
 
 def is_hash(stored: object) -> bool:
-    return isinstance(stored, str) and stored.startswith(_HASH_PREFIX)
+    return isinstance(stored, str) and _HASH.match(stored) is not None
 
 
 def check_hash(stored: str) -> None:
     """Raise ``ValueError`` for a hash no password can ever match."""
     try:
         parameters = extract_parameters(stored)
-    except InvalidHashError:
+        salt, digest = map(_decode, stored.split("$")[-2:])
+    except (InvalidHashError, ValueError):
         raise ValueError("is not a complete Argon2 hash") from None
     if parameters.type is not Type.ID:
         raise ValueError("is an Argon2 hash of another kind than Argon2id")
+    # The smallest values the algorithm itself accepts.
+    if (
+        len(salt) < 8
+        or len(digest) < 4
+        or parameters.version not in (16, 19)
+        or parameters.time_cost < 1
+        or parameters.parallelism < 1
+        or parameters.memory_cost < 8 * parameters.parallelism
+    ):
+        raise ValueError("is not a usable Argon2 hash")
+
+
+def _decode(text: str) -> bytes:
+    return base64.b64decode(text + "=" * (-len(text) % 4), validate=True)
 
 
 def hash_password(password: str, hasher: PasswordHasher = _hasher) -> str:
@@ -146,6 +164,14 @@ def _ask() -> str:
     return password
 
 
+def _yaml_key(name: str) -> str:
+    """Quoted where YAML would read something else, such as ``on`` as true."""
+    flow = yaml.safe_dump(
+        [name], default_flow_style=True, width=float("inf"), allow_unicode=True
+    )
+    return flow.strip()[1:-1]
+
+
 def main(arguments: Optional[List[str]] = None) -> None:
     parser = argparse.ArgumentParser(
         prog="python -m vulquantafs.passwords",
@@ -186,10 +212,11 @@ def main(arguments: Optional[List[str]] = None) -> None:
     out("Replace the password lines of these users in config.yaml:\n")
     for name in names:
         password = users[name].password
+        key = _yaml_key(name)
         if isinstance(password, str) and password:
-            out(f"\n{name}:\n  password: '{hash_password(password, hasher)}'\n")
+            out(f"\n{key}:\n  password: '{hash_password(password, hasher)}'\n")
         else:
-            out(f"\n{name}: has no usable password; choose one\n")
+            out(f"\n{key}: has no usable password; choose one\n")
 
 
 if __name__ == "__main__":

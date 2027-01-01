@@ -451,6 +451,15 @@ const KNOWN = {
     standard: "off",
     key: "backends.telegram.account.used_to_upload",
   },
+  accountPinned: {
+    need: "choose",
+    short: "Your config has your own Telegram account in it, only to find the pinned list of files. The bots can do that now.",
+    more: [
+      "**On:** nothing changes. The server keeps using your account for this.",
+      "**Off:** the account leaves the config, unless one of the two settings above needs it. The server never asks for your phone number then.",
+    ],
+    key: "backends.telegram.account",
+  },
   accountDownload: {
     need: "leave",
     short: "Downloads with your own Telegram account instead of the bots. There is no known advantage.",
@@ -630,7 +639,7 @@ const KNOWN = {
     short: "Lets people log in with an SSH key instead of a password. Leave it empty if you do not know what that is.",
     steps: [
       "Fill in a name for a folder, for example `sftp_authorized_keys`.",
-      "Make that folder next to config.yaml.",
+      "Make that folder in the data folder of the server (`VULQUANTAFS_DATA_DIR`). With the commands on this page that is the folder with config.yaml.",
       "Put a text file in it for every user, with exactly the username as its name and no extension.",
       "Put the **public** key in it, on one line. Several keys go on several lines.",
     ],
@@ -769,8 +778,9 @@ const KNOWN = {
   },
   passphraseFile: {
     need: "fill",
-    short: "Where the text file with the passphrase is, seen from the folder of config.yaml.",
+    short: "Where the text file with the passphrase is, seen from the data folder of the server.",
     more: [
+      "The data folder is `VULQUANTAFS_DATA_DIR`. With the commands on this page that is the folder with config.yaml.",
       "Put nothing but the passphrase in that file. Make a safe copy of it somewhere else.",
       "Never change the passphrase once you have files. Files that were locked with the old one can then no longer be opened.",
     ],
@@ -781,7 +791,7 @@ const KNOWN = {
     need: "leave",
     short: "The name of a small file you need, together with your passphrase, to open your files. **Make a copy of it.**",
     more: [
-      "The server makes this file the first time it starts with encryption on, in the folder of config.yaml. It is not secret, but without it the passphrase alone is useless.",
+      "The server makes this file the first time it starts with encryption on, in its data folder (`VULQUANTAFS_DATA_DIR`). With the commands on this page that is the folder with config.yaml. It is not secret, but without it the passphrase alone is useless.",
       "After the first start, copy the file to another place, such as a USB stick or your password manager. Never replace it.",
     ],
     standard: "`master.salt`",
@@ -825,8 +835,8 @@ const KNOWN = {
   },
   cacheDir: {
     need: "leave",
-    short: "The folder for these copies, seen from the folder of config.yaml.",
-    more: ["Keep it there, so the copies are still there after a restart."],
+    short: "The folder for these copies, seen from the data folder of the server.",
+    more: ["The data folder is `VULQUANTAFS_DATA_DIR`. With the commands on this page that is the folder with config.yaml. Keep it there, so the copies are still there after a restart."],
     standard: "`cache`",
     key: "vulquantafs.cache.dir",
   },

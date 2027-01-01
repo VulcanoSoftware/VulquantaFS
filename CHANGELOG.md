@@ -71,7 +71,8 @@ the fact on the commits that shipped them.
   Logins and SFTP security guide.
 - SFTP slows down and blocks password guessing, per client address and per
   username. **On by default.** Behind Docker Desktop or a proxy, where all
-  clients share one address, set `sftp.rate_limit.max_attempts_per_ip: 0`.
+  clients share one address, set `max_attempts_per_ip: 0` in the
+  `rate_limit` block of `vulquantafs.sftp`.
 - SFTP prefers the post-quantum key exchange algorithms `mlkem768x25519-sha256`
   and `sntrup761x25519-sha512`, and logs which one each connection uses. Other
   clients keep working unless `sftp.classical_kex_fallback` is `false`. The
@@ -87,6 +88,8 @@ the fact on the commits that shipped them.
   the bots find it themselves. A new setup therefore starts with
   `docker compose up -d` at once, without a phone number and a code. A config
   with a `telegram.account` block works as before.
+- `/webdav` and `/api` without the last slash redirect to an address on the same
+  scheme. Behind an HTTPS proxy they pointed to `http://`.
 - One damaged line in an `authorized_keys` file no longer disables the user's
   other keys.
 

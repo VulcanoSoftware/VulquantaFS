@@ -69,6 +69,7 @@ import {
   TransferConfig,
   UserConfig,
   defaultConfig,
+  rateLimitError,
   sftpSecurityError,
   splitAlgorithms,
   isValidDirectoryName,
@@ -253,6 +254,10 @@ export default function ConfigGenerator() {
 
   const [withUserAccountUpload, setWithUserAccountUpload] = useState(false);
   const [withUserAccountDownload, setWithUserAccountDownload] = useState(false);
+  // Only a config that was loaded can have this: the bots find the pinned
+  // message too, so there is no reason to start with it.
+  const [withUserAccountPinned, setWithUserAccountPinned] = useState(false);
+  const [offerAccountPinned, setOfferAccountPinned] = useState(false);
 
   const [config, setConfig] = useState<ConfigData>(defaultConfig);
   const [showAllHelp, setShowAllHelp] = useState(false);
@@ -333,6 +338,8 @@ export default function ConfigGenerator() {
       setConfig(imported.config);
       setWithUserAccountUpload(imported.withUserAccountUpload);
       setWithUserAccountDownload(imported.withUserAccountDownload);
+      setWithUserAccountPinned(imported.withUserAccountPinned);
+      setOfferAccountPinned(imported.withUserAccountPinned);
       setImportResult({
         severity: "success",
         message:
@@ -823,7 +830,9 @@ export default function ConfigGenerator() {
                 api_id: config.telegram.api_id,
                 api_hash: config.telegram.api_hash,
                 lib: config.telegram.lib,
-                ...(withUserAccountUpload || withUserAccountDownload
+                ...(withUserAccountUpload ||
+                withUserAccountDownload ||
+                withUserAccountPinned
                   ? {
                       account: {
                         session_file: "account.session",
@@ -899,9 +908,10 @@ export default function ConfigGenerator() {
           if (!sftp.classical_kex_fallback) block.classical_kex_fallback = false;
           // Only what differs from the server's defaults.
           const limit: Partial<SftpRateLimitConfig> = {};
-          if (!sftp.rate_limit.enabled) {
-            limit.enabled = false;
-          } else {
+          if (!sftp.rate_limit.enabled) limit.enabled = false;
+          // Kept for when it is turned on again, unless the server would
+          // refuse them.
+          if (sftp.rate_limit.enabled || rateLimitError(sftp.rate_limit) === null) {
             (
               Object.keys(SFTP_RATE_LIMIT_FIELDS) as (keyof typeof SFTP_RATE_LIMIT_FIELDS)[]
             ).forEach((key) => {
@@ -1018,7 +1028,18 @@ export default function ConfigGenerator() {
     (Number.isSafeInteger(config.vulquantafs.memory.max_mb) &&
       config.vulquantafs.memory.max_mb >= 64);
   const sftpError = sftpSecurityError(config.vulquantafs.sftp);
+  // vulquantafs/config.py refuses these at startup.
+  const renewalErrors = Array.from(
+    new Set(
+      config.filesystems
+        .flatMap((fs) => [fs.metadata, ...fs.metadata_mirrors])
+        .filter((entry) => entry.type === "gitlab_repo")
+        .map((entry) => tokenRotationError(entry.gitlab_repo.token_rotation))
+        .filter((error) => error !== null)
+    )
+  );
   const exportInvalid =
+    renewalErrors.length > 0 ||
     incompleteProxies.length > 0 ||
     !memoryBudgetValid ||
     sftpError !== null ||
@@ -1351,6 +1372,21 @@ export default function ConfigGenerator() {
                       }
                     />
                   </Explained>
+                  {offerAccountPinned && (
+                    <Explained id="accountPinned">
+                      <FormControlLabel
+                        label="Keep my own Telegram account from the loaded config"
+                        control={
+                          <Checkbox
+                            checked={withUserAccountPinned}
+                            onChange={(e) => {
+                              setWithUserAccountPinned(e.target.checked);
+                            }}
+                          />
+                        }
+                      />
+                    </Explained>
+                  )}
 
                   <Box>
                     <Box
@@ -2354,6 +2390,9 @@ export default function ConfigGenerator() {
                     </>
                   )}
                   {sftpError && <>SFTP: {sftpError} </>}
+                  {renewalErrors.length > 0 && (
+                    <>GitLab token renewal: {renewalErrors.join(". ")} </>
+                  )}
                   {passwords.failed && (
                     <>
                       This browser could not make the password hashes. Make

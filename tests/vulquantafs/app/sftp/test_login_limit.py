@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 
 import pytest
 
@@ -191,6 +192,19 @@ async def test_the_memory_it_uses_is_bounded(limiter):
     assert len(limit._known) <= 50
     assert max(map(len, limit._users._records)) <= 128
     assert await attempt(limit, EVIL, "y") is None
+
+
+async def test_many_at_once_are_all_checked_and_the_bound_returns(limiter):
+    limit = limiter(max_tracked=5)
+    async with contextlib.AsyncExitStack() as stack:
+        for i in range(20):
+            tried = limit.attempt(f"198.51.100.{i}", f"u{i}")
+            assert await stack.enter_async_context(tried) is not None
+
+    await attempt(limit, HOME, "alice")
+
+    assert len(limit._addresses) <= 5
+    assert len(limit._users) <= 5
 
 
 async def test_successes_leave_nothing_behind(limiter):

@@ -276,8 +276,11 @@ export const sftpSecurityError = (sftp: SftpConfig): string | null => {
   ) {
     return "Without the fallback, the list needs a post-quantum key exchange algorithm.";
   }
-  const limit = sftp.rate_limit;
-  if (!limit.enabled) return null;
+  return sftp.rate_limit.enabled ? rateLimitError(sftp.rate_limit) : null;
+};
+
+// The server checks the numbers, also of a limit that is turned off.
+export const rateLimitError = (limit: SftpRateLimitConfig): string | null => {
   const counts = [limit.max_attempts_per_ip, limit.max_attempts_per_user];
   const seconds = [
     limit.initial_backoff_s,

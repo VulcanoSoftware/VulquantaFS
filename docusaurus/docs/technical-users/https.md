@@ -67,7 +67,7 @@ volumes:
 docker compose up -d
 ```
 
-**7.** Connect your app to `https://files.example.com/webdav`, port `443`. Opening that address in a browser should ask for your username and password, without a warning about the certificate.
+**7.** Connect your app to `https://files.example.com/webdav/`, port `443`. Opening that address in a browser should ask for your username and password, without a warning about the certificate.
 
 Everybody on the internet can now try to log in, and VulquantaFS limits wrong passwords [for SFTP only](./sftp-security.md#wrong-passwords). Use long, random passwords.
 
@@ -105,7 +105,7 @@ DUCKDNS_TOKEN=your-token
 
 Leave it out when your server has a fixed address, and enter that address on the DuckDNS site.
 
-**5.** Start everything with `docker compose up -d` and connect to `https://yourname.duckdns.org/webdav`.
+**5.** Start everything with `docker compose up -d` and connect to `https://yourname.duckdns.org/webdav/`.
 
 This does not work when your provider shares one address between customers (CGNAT): the WAN address in your router then differs from the one that DuckDNS shows. Use Tailscale in that case.
 
@@ -115,12 +115,17 @@ This does not work when your provider shares one address between customers (CGNA
 
 **1.** Install Tailscale on the server itself (not in a container) and on your devices, and sign in with the same account.
 
-**2.** In `docker-compose.yml`, let only the server itself reach port `1900`, and run `docker compose up -d`:
+**2.** In `docker-compose.yml`, change the `ports` of `vulquantafs`. A port without an address in front is open to everybody who can reach the server:
 
 ```yaml
     ports:
-      - "127.0.0.1:1900:1900"
+      - "127.0.0.1:1900:1900"     # only the server itself; Tailscale adds the HTTPS
+      - "100.x.y.z:2222:2222"     # SFTP, only through Tailscale
 ```
+
+`100.x.y.z` is the Tailscale address of the server; `tailscale ip -4` shows it. Leave the SFTP line out if you do not use SFTP. Do you have the service `frontend` too, then change its `"8080:80"` to `"100.x.y.z:8080:80"`, or remove that service if you do not use it.
+
+Then run `docker compose up -d`.
 
 **3.** Turn on HTTPS on the server:
 
@@ -130,9 +135,9 @@ sudo tailscale serve --bg 1900
 
 The first time, this may show a link where you allow HTTPS for your network; run the command again afterwards. It keeps working after a restart. The name of your server becomes visible in the public certificate logs, but the server does not become reachable.
 
-**4.** The command shows an address such as `https://server.your-network.ts.net`. Connect your app to that address followed by `/webdav`, on a device where Tailscale is on.
+**4.** The command shows an address such as `https://server.your-network.ts.net`. Connect your app to that address followed by `/webdav/`, on a device where Tailscale is on.
 
-SFTP works as well, on the same name and port `2222`. To close that port for the rest of your network, use the server's Tailscale address in `ports`: `"100.x.y.z:2222:2222"`. Docker can then only start the container while Tailscale is running.
+SFTP works as well, on the same name and port `2222`. Docker can only open a port on the Tailscale address while Tailscale is running. If a container is not running after a restart of the server, run `docker compose up -d` once more.
 
 To turn HTTPS off again: `sudo tailscale serve --https=443 off`.
 
@@ -173,7 +178,7 @@ docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt .
 
 Never share the other files in that directory: with the private key somebody can imitate any website to your devices.
 
-**6.** Connect to `https://192.168.1.10/webdav`.
+**6.** Connect to `https://192.168.1.10/webdav/`.
 
 Keep the `caddy_data` volume. Without it Caddy makes a new certificate, which you have to install everywhere again.
 
@@ -183,7 +188,7 @@ Keep the `caddy_data` volume. Without it Caddy makes a new certificate, which yo
 | :--- | :--- |
 | No certificate, or a time-out | `docker compose logs caddy` gives the reason. Nearly always the name points to another address, or port 80 or 443 is closed. |
 | `502 Bad Gateway` | VulquantaFS is not running yet, or its service has another name than in the `Caddyfile`. |
-| `404` | The address has to end in `/webdav`. |
+| `404` | The address has to end in `/webdav/`. |
 | It works elsewhere but not at home | Some routers cannot reach their own public address from inside. Use Tailscale, or let your router or DNS server point the name to the local address. |
 | The app gives up at the end of a big upload | Raise its time-out. Through a proxy, VulquantaFS [cannot tell it to wait](./redundancy-and-mirroring.md). |
 

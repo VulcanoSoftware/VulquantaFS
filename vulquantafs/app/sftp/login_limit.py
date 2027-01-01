@@ -145,6 +145,10 @@ class _Counter:
                 del self._records[key]
 
     def _make_room(self) -> None:
+        # Records of passwords being checked now are never dropped, so for a
+        # moment there can be more than the maximum: one for each connection
+        # that is open anyway. Refusing those would let an attacker with many
+        # connections shut everybody out.
         if len(self._records) < self._config.max_tracked:
             return
         now = self._clock()
@@ -153,12 +157,11 @@ class _Counter:
                 del self._records[key]
         if len(self._records) < self._config.max_tracked:
             return
-        # Full of recent failures: the oldest goes, one that is locked last.
+        # Full of recent failures: the oldest go, those that are locked last.
         idle = [key for key, record in self._records.items() if not record.checking]
-        unlocked = (key for key in idle if not self._records[key].locked)
-        oldest = next(unlocked, idle[0] if idle else None)
-        if oldest is not None:
-            del self._records[oldest]
+        idle.sort(key=lambda key: self._records[key].locked)
+        for key in idle[: len(self._records) - self._config.max_tracked + 1]:
+            del self._records[key]
 
 
 class Attempt:

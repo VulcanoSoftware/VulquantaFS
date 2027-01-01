@@ -126,5 +126,5 @@ WebDAV `LOCK` requests are answered with a fixed dummy lock token; no real locki
 
 - **Connection Refused**: Check if your server firewall allows traffic on port `1900` (WebDAV) and port `2222` (SFTP).
 - **The right SFTP password is refused**: After many wrong passwords, a username or address is blocked for 15 minutes. Wait, or ask the administrator to look in the log. A forgotten app with an old password can cause this too.
-- **No matching key exchange method** (SFTP): The server accepts [post-quantum clients only](../technical-users/sftp-security.md#post-quantum-key-exchange). Update the app, or ask the administrator to allow the fallback.
+- **No matching key exchange method** (SFTP): The app and the server know no common way to agree on a key. Nearly always the app is too old; update it. If the administrator turned the fallback off, the server accepts [post-quantum clients only](../technical-users/sftp-security.md#post-quantum-key-exchange).
 - **Permission Denied**: If your user account is marked as `readonly: true`, you can download and view files, but attempting to upload or delete will return "Permission Denied".
