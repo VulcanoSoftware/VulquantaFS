@@ -19,6 +19,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Callable, Dict, Generator, List, Optional, Set, Type
 
+from vulquantafs import bandwidth
 from vulquantafs.backends.base import IStore
 from vulquantafs.errors import (
     RpcTimeoutError,
@@ -165,7 +166,7 @@ class MultiSourceRead:
             # Don't impose a failover deadline on the only remaining copy.
             return await self._fetch(view, piece)
         try:
-            async with asyncio.timeout(PIECE_FAILOVER_TIMEOUT_S):
+            async with bandwidth.timeout(PIECE_FAILOVER_TIMEOUT_S):
                 return await self._fetch(view, piece)
         except TimeoutError as ex:
             raise RpcTimeoutError(

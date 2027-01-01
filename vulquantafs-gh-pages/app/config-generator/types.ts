@@ -242,6 +242,88 @@ export interface MemoryLimitConfig {
   max_mb: number;
 }
 
+// "none" writes no limit; the number is kept for when it is chosen again.
+export type BandwidthUnit = "none" | "mbps" | "percent";
+
+export interface BandwidthLimit {
+  unit: BandwidthUnit;
+  value: number;
+}
+
+export interface BandwidthConfig {
+  upload_limit: BandwidthLimit;
+  download_limit: BandwidthLimit;
+  speedtest: boolean;
+  interval_hours: number;
+}
+
+// The defaults of the server (vulquantafs/bandwidth.py).
+export const newBandwidth = (): BandwidthConfig => ({
+  upload_limit: { unit: "none", value: 20 },
+  download_limit: { unit: "none", value: 80 },
+  speedtest: true,
+  interval_hours: 12,
+});
+
+// What the server refuses, in the words of the form.
+export const bandwidthLimitError = (limit: BandwidthLimit): string | null => {
+  const { unit, value } = limit;
+  if (unit === "mbps" && !(value >= 1 && value <= 1e6)) {
+    return "A number of at least 1";
+  }
+  if (unit === "percent" && !(value >= 1 && value <= 100)) {
+    return "A number from 1 to 100";
+  }
+  return null;
+};
+
+export const intervalError = (hours: number): string | null =>
+  hours === 0 || (hours >= 0.25 && hours <= 8760)
+    ? null
+    : "0, or a number from 0.25 to 8760";
+
+export const percentWithoutTest = (bandwidth: BandwidthConfig): boolean =>
+  !bandwidth.speedtest &&
+  [bandwidth.upload_limit, bandwidth.download_limit].some(
+    (limit) => limit.unit === "percent"
+  );
+
+export const bandwidthError = (bandwidth: BandwidthConfig): string | null => {
+  const upload = bandwidthLimitError(bandwidth.upload_limit);
+  if (upload) return `Maximum upload speed: ${upload}.`;
+  const download = bandwidthLimitError(bandwidth.download_limit);
+  if (download) return `Maximum download speed: ${download}.`;
+  if (percentWithoutTest(bandwidth)) {
+    return "A limit in percent needs the speed test.";
+  }
+  const interval = bandwidth.speedtest
+    ? intervalError(bandwidth.interval_hours)
+    : null;
+  return interval ? `Hours between two speed tests: ${interval}.` : null;
+};
+
+// The ``bandwidth`` block, with only what differs from the defaults.
+export const bandwidthBlock = (bandwidth: BandwidthConfig) => {
+  const limit = (key: "upload_limit" | "download_limit") => {
+    const { unit, value } = bandwidth[key];
+    if (unit === "none") return {};
+    return { [key]: unit === "percent" ? `${value}%` : `${value} Mbps` };
+  };
+  const test = {
+    ...(bandwidth.speedtest ? {} : { enabled: false }),
+    ...(bandwidth.speedtest &&
+    bandwidth.interval_hours !== newBandwidth().interval_hours
+      ? { interval_hours: bandwidth.interval_hours }
+      : {}),
+  };
+  const block = {
+    ...limit("upload_limit"),
+    ...limit("download_limit"),
+    ...(Object.keys(test).length ? { speedtest: test } : {}),
+  };
+  return Object.keys(block).length ? { bandwidth: block } : {};
+};
+
 export interface SftpRateLimitConfig {
   enabled: boolean;
   max_attempts_per_ip: number;
@@ -411,6 +493,7 @@ export interface ConfigData {
     cache: CacheConfig;
     listing: ListingConfig;
     memory: MemoryLimitConfig;
+    bandwidth: BandwidthConfig;
   };
   network: NetworkConfig;
 }
@@ -491,6 +574,7 @@ export const defaultConfig = (): ConfigData => ({
     cache: { ...CACHE_DEFAULTS },
     listing: { ...LISTING_DEFAULTS },
     memory: { enabled: false, max_mb: 1024 },
+    bandwidth: newBandwidth(),
     transfer: {
       enabled: false,
       upload_workers_small: 3,

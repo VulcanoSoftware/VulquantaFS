@@ -42,6 +42,7 @@ import { LoadConfigButton } from "./components/LoadConfigButton";
 import { NetworkField } from "./components/NetworkField";
 import { PYYAML_DUMP_SCHEMA } from "./yaml-scalars";
 import { SectionIntro } from "./components/SectionIntro";
+import { BandwidthField } from "./components/BandwidthField";
 import { SftpSecurityField } from "./components/SftpSecurityField";
 import { StartHere } from "./components/StartHere";
 import { StoreField } from "./components/StoreField";
@@ -58,7 +59,10 @@ import {
   LISTING_DEFAULTS,
   ListingConfig,
   DOCKER_HOST_NAME,
+  BandwidthConfig,
   MemoryLimitConfig,
+  bandwidthBlock,
+  bandwidthError,
   NetworkConfig,
   ProxyService,
   SFTP_RATE_LIMIT_FIELDS,
@@ -99,6 +103,7 @@ type ConfigUpdatePaths = {
   filesystems: FilesystemConfig[];
   "vulquantafs.users": UserConfig[];
   "vulquantafs.memory": MemoryLimitConfig;
+  "vulquantafs.bandwidth": BandwidthConfig;
   network: NetworkConfig;
   "vulquantafs.jwt.secret": string;
   "vulquantafs.jwt.algorithm": string;
@@ -316,6 +321,8 @@ export default function ConfigGenerator() {
         newConfig.vulquantafs.listing = value as ListingConfig;
       } else if (path === "vulquantafs.memory") {
         newConfig.vulquantafs.memory = value as MemoryLimitConfig;
+      } else if (path === "vulquantafs.bandwidth") {
+        newConfig.vulquantafs.bandwidth = value as BandwidthConfig;
       } else if (path === "network") {
         newConfig.network = value as NetworkConfig;
       }
@@ -963,6 +970,7 @@ export default function ConfigGenerator() {
           if (!memory.enabled) return {};
           return { memory: { max_mb: memory.max_mb } };
         })(),
+        ...bandwidthBlock(config.vulquantafs.bandwidth),
         encryption: (() => {
           const enc = config.vulquantafs.encryption;
           const block: {
@@ -1027,6 +1035,7 @@ export default function ConfigGenerator() {
     // 1e+21, which the server reads as text.
     (Number.isSafeInteger(config.vulquantafs.memory.max_mb) &&
       config.vulquantafs.memory.max_mb >= 64);
+  const internetError = bandwidthError(config.vulquantafs.bandwidth);
   const sftpError = sftpSecurityError(config.vulquantafs.sftp);
   // vulquantafs/config.py refuses these at startup.
   const renewalErrors = Array.from(
@@ -1043,6 +1052,7 @@ export default function ConfigGenerator() {
     incompleteProxies.length > 0 ||
     !memoryBudgetValid ||
     sftpError !== null ||
+    internetError !== null ||
     passwords.failed;
   const exportBlocked = exportInvalid || passwords.pending;
 
@@ -2055,6 +2065,19 @@ export default function ConfigGenerator() {
               ))}
             </FormSection>
 
+            <FormSection title="Internet Speed (Optional)">
+              <SectionIntro>
+                Keeps part of your internet connection free for everybody else
+                in the house, and measures how fast the connection is.
+              </SectionIntro>
+              <BandwidthField
+                bandwidth={config.vulquantafs.bandwidth}
+                onChange={(bandwidth) =>
+                  updateConfig("vulquantafs.bandwidth", bandwidth)
+                }
+              />
+            </FormSection>
+
             <FormSection title="Memory Limit (Optional)">
               <SectionIntro>
                 A gentle brake for a computer with little memory. Most people skip
@@ -2390,6 +2413,7 @@ export default function ConfigGenerator() {
                     </>
                   )}
                   {sftpError && <>SFTP: {sftpError} </>}
+                  {internetError && <>Internet speed: {internetError} </>}
                   {renewalErrors.length > 0 && (
                     <>GitLab token renewal: {renewalErrors.join(". ")} </>
                   )}

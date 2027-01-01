@@ -213,6 +213,10 @@ Main application parameters:
   - `classical_kex_fallback` *(bool, default `true`)*: Also accept clients without [post-quantum key exchange](./sftp-security.md#post-quantum-key-exchange).
   - `kex_algorithms` *(list, optional)*: The key exchange algorithms to offer, in order. Without it the post-quantum ones come first, then the usual classical ones.
   - `rate_limit` *(mapping, or `false`; on by default)*: Slows down and blocks password guessing. See [Wrong passwords](./sftp-security.md#wrong-passwords) for its settings.
+- **`bandwidth`** *(optional)*: How much of the internet connection the file transfers with Telegram and Discord may use, see [Internet speed](./internet-speed.md).
+  - `upload_limit`, `download_limit` *(default: no limit)*: A speed such as `20 Mbps` (a plain number is Mbps, at least 1), or a percentage of the measured speed such as `80%`.
+  - `speedtest.enabled` *(bool, default `true`)*: Measure the connection at the start, for the startup screen and for limits in percent.
+  - `speedtest.interval_hours` *(number, default `12`)*: Hours between two tests, at least `0.25`; `0` tests only at the start.
 - **`memory`** *(optional)*: A soft RAM budget, see [Resource limits and shutdown](./resources-and-shutdown.md).
   - `max_mb` *(int, at least `64`)*: When the process uses `max_mb` or more, new uploads wait until it falls below 90% of it. Without the key there is no budget.
   - `defer_timeout_s` *(number, default `30`)*: How long an upload waits before it proceeds anyway. The process is never killed by this budget.

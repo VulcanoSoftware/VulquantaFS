@@ -150,6 +150,8 @@ class ServerProcess:
                 "jwt": {"secret": "x" * 32, "algorithm": "HS256", "life": 3600},
                 "server": {"host": "127.0.0.1", "port": self.http},
                 "sftp": {"enabled": True, "host": "127.0.0.1", "port": self.sftp},
+                # The tests stay off the internet.
+                "bandwidth": {"speedtest": {"enabled": False}},
                 **(vulquantafs or {}),
             },
         }

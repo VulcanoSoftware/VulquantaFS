@@ -1,8 +1,8 @@
-import asyncio
 import logging
 from dataclasses import dataclass
 from typing import AsyncIterator, Dict, Generator, Iterable, List, Optional, Sequence
 
+from vulquantafs import bandwidth
 from vulquantafs.backends.base import IStore
 from vulquantafs.core.local_cache import (
     LocalCache,
@@ -628,11 +628,11 @@ class StoreFileContentRepository(IFileContentRepository):
                         else DEAD_STORE_READ_TIMEOUT_S
                     )
                 try:
-                    async with asyncio.timeout(deadline):
+                    async with bandwidth.timeout(deadline):
                         resp = await store.download_file(mid, begin + served, end)
                     try:
                         while True:
-                            async with asyncio.timeout(deadline):
+                            async with bandwidth.timeout(deadline):
                                 chunk = await anext(resp.chunks, None)
                             if chunk is None:
                                 break

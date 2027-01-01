@@ -17,6 +17,8 @@ import {
   PassphraseSource,
 } from "./components/EncryptionField";
 import {
+  BandwidthConfig,
+  BandwidthLimit,
   CACHE_DEFAULTS,
   CacheConfig,
   ConfigData,
@@ -48,7 +50,11 @@ import {
   TransferConfig,
   UserConfig,
   WriteAck,
+  bandwidthLimitError,
   defaultConfig,
+  intervalError,
+  newBandwidth,
+  percentWithoutTest,
   needsReupload,
   newFilesystem,
   newMetadataEntry,
@@ -590,6 +596,55 @@ const readMemory = (raw: unknown, notes: Notes): MemoryLimitConfig => {
   return { enabled: true, max_mb: maxMb };
 };
 
+// The same spellings as Limit.parse in vulquantafs/bandwidth.py: 20,
+// "20 Mbps" or "80%"; nothing or 0 is no limit.
+const readLimit = (
+  raw: unknown,
+  key: string,
+  standard: BandwidthLimit,
+  notes: Notes
+): BandwidthLimit => {
+  const text = asString(raw).trim();
+  if (["", "null", "~", "Null", "NULL"].includes(text)) return standard;
+  const match = /^(\d+(?:\.\d+)?)\s*(%|mbps|mbit\/s)?$/i.exec(text);
+  const value = Number(match?.[1]);
+  if (match && match[2] !== "%" && value === 0) return standard;
+  const limit: BandwidthLimit = {
+    unit: match?.[2] === "%" ? "percent" : "mbps",
+    value,
+  };
+  if (!match || bandwidthLimitError(limit)) {
+    notes.add(`${key} must be a speed like "20 Mbps" or a percentage like "80%"; it was left out`);
+    return standard;
+  }
+  return limit;
+};
+
+const readBandwidth = (raw: unknown, notes: Notes): BandwidthConfig => {
+  const where = "vulquantafs.bandwidth";
+  const data = asMapping(raw);
+  const test = asMapping(data.speedtest);
+  notes.unknownKeys(where, data, ["upload_limit", "download_limit", "speedtest"]);
+  notes.unknownKeys(`${where}.speedtest`, test, ["enabled", "interval_hours"]);
+  const standard = newBandwidth();
+  let hours = asNumber(test.interval_hours, standard.interval_hours);
+  if (intervalError(hours)) {
+    notes.add(`${where}.speedtest.interval_hours must be 0 or a number from 0.25 to 8760; the default is used`);
+    hours = standard.interval_hours;
+  }
+  const bandwidth: BandwidthConfig = {
+    upload_limit: readLimit(data.upload_limit, `${where}.upload_limit`, standard.upload_limit, notes),
+    download_limit: readLimit(data.download_limit, `${where}.download_limit`, standard.download_limit, notes),
+    speedtest: asBoolean(test.enabled, true),
+    interval_hours: hours,
+  };
+  if (percentWithoutTest(bandwidth)) {
+    notes.add(`${where}: a limit in percent needs the speed test, which was switched on`);
+    bandwidth.speedtest = true;
+  }
+  return bandwidth;
+};
+
 // Like Python's urllib.parse.unquote: decodes %XX (UTF-8, invalid bytes
 // replaced) and leaves a malformed escape such as "%zz" as written.
 const pyUnquote = (text: string): string =>
@@ -935,6 +990,7 @@ export const importConfig = (text: string): ImportedConfig => {
     "cache",
     "listing",
     "memory",
+    "bandwidth",
     ...(legacyLayout ? ["metadata"] : []),
   ]);
   config.vulquantafs.users = readUsers(app.users, notes);
@@ -992,6 +1048,7 @@ export const importConfig = (text: string): ImportedConfig => {
   config.vulquantafs.cache = readCache(app.cache, notes);
   config.vulquantafs.listing = readListing(app.listing, notes);
   config.vulquantafs.memory = readMemory(app.memory, notes);
+  config.vulquantafs.bandwidth = readBandwidth(app.bandwidth, notes);
   config.network = readNetwork(
     doc.network,
     notes,

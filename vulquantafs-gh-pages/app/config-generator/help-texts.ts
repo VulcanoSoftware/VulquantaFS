@@ -1028,6 +1028,69 @@ const KNOWN = {
     docs: "technical-users/proxies/",
   },
 
+  // ------------------------------------------------------------- bandwidth
+  uploadLimit: {
+    need: "choose",
+    short: "How much of your internet connection VulquantaFS may use to **send** files to Telegram and Discord.",
+    more: [
+      "Sending is where most home connections are slow. When it is completely full, everything else in the house gets slow too: video calls stutter and web pages take long to open. A limit leaves room.",
+      "The limit is for all uploads together. Is there more than one place a file goes to (mirrors), then they share it.",
+      "With a limit, a file takes longer to be stored. Below about 5 Mbps some programs may lose patience with large files.",
+    ],
+    options: [
+      ["No limit", "VulquantaFS uses what it can get."],
+      ["A fixed speed (Mbps)", "Never faster than the number you fill in. Choose this when you know how fast your connection is."],
+      ["A share of the connection (%)", "A part of what the speed test measures. Is the connection slower or faster later on, then the limit moves along after the next test."],
+    ],
+    example: "Your provider promises 25 Mbps upload: choose a fixed speed of `20`, or a share of `80`. 20 Mbps is about 2.5 MB per second, so 1 GB takes almost 7 minutes.",
+    standard: "No limit",
+    key: "vulquantafs.bandwidth.upload_limit",
+    docs: "technical-users/internet-speed/",
+  },
+  downloadLimit: {
+    need: "choose",
+    short: "How much of your internet connection VulquantaFS may use to **fetch** files from Telegram and Discord.",
+    more: [
+      "The limit is for all downloads together, also those VulquantaFS makes by itself, such as fetching a file to copy it to a mirror.",
+      "Keep it above the speed of the videos you want to watch: a film in high quality needs 10 to 25 Mbps, and 4K up to 80.",
+      "Files that go from VulquantaFS to your own computer or phone do not count: at home they do not use the internet connection.",
+    ],
+    options: [
+      ["No limit", "VulquantaFS uses what it can get."],
+      ["A fixed speed (Mbps)", "Never faster than the number you fill in."],
+      ["A share of the connection (%)", "A part of what the speed test measures."],
+    ],
+    example: "A connection of 100 Mbps: a fixed speed of `80` always leaves 20 Mbps for the rest of the house.",
+    standard: "No limit",
+    key: "vulquantafs.bandwidth.download_limit",
+    docs: "technical-users/internet-speed/",
+  },
+  speedtest: {
+    need: "leave",
+    short: "Measures how fast your internet connection is when the server starts, and shows it on the startup screen.",
+    more: [
+      "It takes about 10 seconds. During that time the connection is fully used, and the server waits with starting.",
+      "The test loads and sends data at a public measuring server of Cloudflare, the company behind speed.cloudflare.com. They see your internet address, as with every website. Nothing about your files is sent.",
+      "One test uses about 4 seconds of your full speed in both directions: roughly 60 MB on a connection of 100 Mbps, and never more than about 400 MB. Turn it off when you pay per GB.",
+      "A limit in percent needs this test. Limits in Mbps work without it.",
+    ],
+    standard: "on",
+    key: "vulquantafs.bandwidth.speedtest.enabled",
+    docs: "technical-users/internet-speed/",
+  },
+  speedtestInterval: {
+    need: "choose",
+    short: "After how many hours the speed is measured again. `0` measures only when the server starts.",
+    more: [
+      "The speed of a connection goes up and down, for example in the evening when everybody is online. With a limit in percent, a new test makes the limit fit again. With limits in Mbps it changes nothing, and `0` is fine.",
+      "More often is more precise, but every test fills the connection for a moment and uses data. A test waits while files are being transferred, for an hour at most.",
+      "Parts of an hour are allowed: `0.5` is every half hour. The shortest is `0.25`.",
+    ],
+    example: "`12` is twice a day, `1` is every hour, `24` is once a day.",
+    standard: "12",
+    key: "vulquantafs.bandwidth.speedtest.interval_hours",
+  },
+
   // ---------------------------------------------------------------- memory
   memoryEnabled: {
     need: "leave",

@@ -10,7 +10,7 @@ from pyrogram.errors import MessageIdsEmpty
 from pyrogram.raw import functions as rf
 from pyrogram.raw import types as rt
 
-from vulquantafs import faults, netproxy
+from vulquantafs import bandwidth, faults, netproxy
 from vulquantafs.backends.telegram.interface import ITDLibClient
 from vulquantafs.config import Config
 from vulquantafs.errors import RpcTimeoutError, TechnicalError, UnDownloadableMessage
@@ -393,6 +393,7 @@ class PyrogramAPI(ITDLibClient):
                         )
                     except StopAsyncIteration:
                         break
+                    await bandwidth.DOWNLOAD.take(len(chunk))
                     if skip:
                         if len(chunk) <= skip:
                             skip -= len(chunk)

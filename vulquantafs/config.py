@@ -8,6 +8,7 @@ from typing import Dict, List, Literal, Optional, Self, TypedDict
 import yaml
 
 from vulquantafs.backends import BACKEND_NAMES, BACKEND_PREFIXES, make_store_key
+from vulquantafs.bandwidth import BandwidthConfig
 from vulquantafs.netproxy import NetworkConfig
 from vulquantafs.passwords import check_hash, is_hash
 from vulquantafs.utils.memlimit import MemoryConfig
@@ -1113,6 +1114,7 @@ class TGFSConfig:
     cache: CacheConfig = field(default_factory=lambda: CacheConfig.disabled())
     listing: ListingConfig = field(default_factory=ListingConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
+    bandwidth: BandwidthConfig = field(default_factory=BandwidthConfig)
     # Overall budget of the graceful shutdown; keep it below the
     # container's stop grace period (docker stop waits 10 s by default).
     # Below Docker's default 10 s stop grace period, so a container stop
@@ -1159,6 +1161,7 @@ class TGFSConfig:
             cache=CacheConfig.from_dict(data.get("cache")),
             listing=ListingConfig.from_dict(data.get("listing")),
             memory=MemoryConfig.from_dict(data.get("memory")),
+            bandwidth=BandwidthConfig.from_dict(data.get("bandwidth")),
             shutdown_timeout_s=float(shutdown_timeout),
             outage_impact=outage_impact,
         )

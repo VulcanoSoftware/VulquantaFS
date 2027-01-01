@@ -36,6 +36,7 @@ from typing import (
 
 from lru import LRU  # type: ignore
 
+from vulquantafs import bandwidth
 from vulquantafs.backends.base import IStore, StoreCapabilities, make_store_key
 from vulquantafs.errors import MessageNotFound, TechnicalError
 from vulquantafs.reqres import (
@@ -356,9 +357,8 @@ class DiscordStore(IStore):
             nonlocal patience
             allowed, patience = patience, patience * 2
             try:
-                return await asyncio.wait_for(
-                    bot.send_file(self.channel_id, data, name), allowed
-                )
+                async with bandwidth.timeout(allowed):
+                    return await bot.send_file(self.channel_id, data, name)
             except TimeoutError as ex:
                 raise TimeoutError(
                     str(ex) or f"no answer within {allowed:.0f}s"

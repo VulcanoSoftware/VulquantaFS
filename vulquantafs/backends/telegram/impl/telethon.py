@@ -27,7 +27,7 @@ from telethon.sessions import StringSession
 from telethon.tl.functions.channels import GetFullChannelRequest
 from telethon.tl.types import InputDocumentFileLocation, PeerChannel
 
-from vulquantafs import faults, netproxy
+from vulquantafs import bandwidth, faults, netproxy
 from vulquantafs.backends.telegram.interface import (
     ITDLibClient,
     TransportCancelledError,
@@ -606,6 +606,7 @@ class TelethonAPI(ITDLibClient):
                             )
                         except StopAsyncIteration:
                             break
+                        await bandwidth.DOWNLOAD.take(len(chunk))
                         if skip:
                             if len(chunk) <= skip:
                                 skip -= len(chunk)

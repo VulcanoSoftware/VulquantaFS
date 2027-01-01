@@ -6,6 +6,7 @@ from typing import Awaitable, List, Optional
 
 from telethon.helpers import generate_random_long
 
+from vulquantafs import bandwidth
 from vulquantafs.config import get_config
 from vulquantafs.errors import RpcTimeoutError, TechnicalError
 from vulquantafs.reqres import (
@@ -140,7 +141,11 @@ class FileUploader:
         When the other copies have dropped out of a large upload there is
         nothing to take over: giving up throws away everything sent so far,
         so a connection that hangs for a moment gets the time to recover."""
-        bound = get_config().vulquantafs.transfer.upload_part_timeout_s
+        bound = float(get_config().vulquantafs.transfer.upload_part_timeout_s)
+        if bound > 0:
+            # Parts that wait for the upload limit are not being sent, so
+            # Telegram has nothing to answer in the meantime.
+            bound += self._num_workers * bandwidth.UPLOAD.seconds_for(self._chunk_size)
         has_other_copy = self._file_msg.has_other_copy
         if (
             bound > 0
@@ -191,6 +196,8 @@ class FileUploader:
         attempt = 0
         while True:
             attempt += 1
+            # Before the bound on the part starts to run.
+            await bandwidth.UPLOAD.take(len(chunk.content))
             if self._is_big:
                 call = bounded_part(
                     what,

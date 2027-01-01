@@ -84,6 +84,15 @@ the fact on the commits that shipped them.
   can stay as it is. It warns about the example password, about a config
   without users, and when the first start needs a login to Telegram. The JWT
   secret it makes now comes from the browser's secure random generator.
+- Limits for how much of the internet connection the transfers with Telegram and
+  Discord use (`vulquantafs.bandwidth`): `upload_limit` and `download_limit`, as
+  a speed (`20 Mbps`) or as a percentage of the measured speed (`80%`). No limit
+  by default. The config generator has both. See the Internet speed guide.
+- A speed test at the start, shown on the startup screen, and again every 12
+  hours or as often as `bandwidth.speedtest.interval_hours` says. **On by default,
+  also for existing configs**: the start takes about 10 seconds longer, and a test
+  uses up to about 400 MB with `speed.cloudflare.com`. Set
+  `bandwidth: {speedtest: {enabled: false}}` on a connection paid per GB.
 - A pinned metadata message in a Telegram channel no longer needs a user account:
   the bots find it themselves. A new setup therefore starts with
   `docker compose up -d` at once, without a phone number and a code. A config

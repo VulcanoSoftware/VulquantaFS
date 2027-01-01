@@ -21,7 +21,13 @@ from vulquantafs.app.sftp import start_sftp_server
 from vulquantafs.backends.base import IStore
 from vulquantafs.backends.discord import factory as discord
 from vulquantafs.backends.telegram import factory as telegram
-from vulquantafs.config import Config, MetadataType, StoreConfig, get_config
+from vulquantafs.config import (
+    Config,
+    MetadataType,
+    StoreConfig,
+    expand_path,
+    get_config,
+)
 from vulquantafs.core import Client, Clients
 from vulquantafs.core.client import StoreFactory
 from vulquantafs.core.gitlab_token_rotation import (
@@ -39,9 +45,13 @@ from vulquantafs.core.replication import (
 )
 from vulquantafs.passwords import warn_about_plaintext
 from vulquantafs.shutdown import Shutdown, wait_for_transfers
+from vulquantafs.speedtest import SpeedtestWorker
 from vulquantafs.startup import print_banner
 from vulquantafs.utils import memlimit
 from vulquantafs.utils.message_cache import set_message_cache_size
+
+# In the data directory: the last result, for a start without a fresh one.
+SPEEDTEST_FILE = "speedtest.json"
 
 # Closers of everything a backend login opened, run by the graceful shutdown.
 _backend_closers: List[Callable[[], Awaitable[None]]] = []
@@ -316,11 +326,19 @@ async def main():
     config = get_config()
     # What is secret is decided in vulquantafs.redact; nothing below prints
     # configuration on its own.
-    print_banner(config)
+    speedtest = SpeedtestWorker(
+        config.vulquantafs.bandwidth, expand_path(SPEEDTEST_FILE)
+    )
+    try:
+        # The proxies first: the speed test may not leave past them.
+        await prepare_network(config)
+        await speedtest.first_look()
+    finally:
+        # Also when the network stops the start: the report helps to see why.
+        print_banner(config, internet=speedtest.rows())
     warn_about_plaintext(config.vulquantafs.users)
     _backend_closers.clear()
     memlimit.install(memlimit.MemoryBudget(config.vulquantafs.memory))
-    await prepare_network(config)
     # Size and dates read by listings since the last write (see the
     # finally block): the watchdog reads the loop's pace off them while
     # a stall is ongoing, before any handler could log it.
@@ -370,6 +388,7 @@ async def main():
                 *(w.stop for w in workers),
                 heal_worker.stop,
                 token_worker.stop,
+                speedtest.stop,
             )
         ]
         _, late = await asyncio.wait(stops, timeout=shutdown.step_remaining() / 3)
@@ -501,6 +520,7 @@ async def main():
     shutdown.install()
     # Only now: a renewal must not be cut off by a signal half-way.
     token_worker.start()
+    speedtest.start()
 
     try:
         await _serve_until_shutdown(app, config, shutdown)

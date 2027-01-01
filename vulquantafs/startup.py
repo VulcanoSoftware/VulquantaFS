@@ -15,7 +15,7 @@ import platform
 import subprocess
 import sys
 import tomllib
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 import yaml
 
@@ -117,6 +117,9 @@ def _mb(value: Optional[int]) -> str:
     return UNKNOWN if value is None else f"{value} MiB"
 
 
+Rows = Sequence[tuple[str, str]]
+
+
 def proxy_overview(network: netproxy.NetworkConfig) -> List[str]:
     """One line per service; host and port but never credentials."""
     lines = []
@@ -132,7 +135,9 @@ def proxy_overview(network: netproxy.NetworkConfig) -> List[str]:
     return lines
 
 
-def sections(config: Any) -> List[tuple[str, List[tuple[str, str]]]]:
+def sections(
+    config: Any, internet: Rows = ()
+) -> List[tuple[str, List[tuple[str, str]]]]:
     total, available = memory_mb()
     app = config.vulquantafs
     backends = [n for n, used in config.uses_backend.items() if used] or [UNKNOWN]
@@ -191,16 +196,18 @@ def sections(config: Any) -> List[tuple[str, List[tuple[str, str]]]]:
                 ("Proxies", "; ".join(proxy_overview(config.network))),
             ],
         ),
+        *([("Internet", list(internet))] if internet else []),
     ]
 
 
-def render(config: Any, colour: bool = False) -> str:
+def render(config: Any, colour: bool = False, internet: Rows = ()) -> str:
     """The full report as one string."""
     redacted, secrets = redact_config(config)
-    width = max(len(k) for _, rows in sections(config) for k, _ in rows)
+    parts = sections(config, internet)
+    width = max(len(k) for _, rows in parts for k, _ in rows)
     bold = (lambda s: f"\033[1m{s}\033[0m") if colour else (lambda s: s)
     out: List[str] = [*LOGO, ""]
-    for title, rows in sections(config):
+    for title, rows in parts:
         out.append(bold(f"[{title}]"))
         out.extend(f"  {k.ljust(width)}  {v}" for k, v in rows)
         out.append("")
@@ -213,13 +220,13 @@ def render(config: Any, colour: bool = False) -> str:
     return mask_text("\n".join(out), secrets)
 
 
-def print_banner(config: Any, stream: Any = None) -> None:
+def print_banner(config: Any, stream: Any = None, internet: Rows = ()) -> None:
     stream = stream or sys.stdout
     colour = (
         bool(getattr(stream, "isatty", lambda: False)())
         and not os.environ.get("NO_COLOR")
         and os.environ.get("TERM", "dumb") != "dumb"
     )
-    stream.write(render(config, colour) + "\n")
+    stream.write(render(config, colour, internet) + "\n")
     stream.flush()
     _ = memlimit  # the soft budget is reported above; kept importable for tests

@@ -206,3 +206,21 @@ def test_url_password_containing_an_at_sign_is_fully_masked():
     )
     assert mask_text("https://u:p@h/a@b") == "https://***@h/a@b"
     assert mask_text("http://h/plain") == "http://h/plain"
+
+
+def test_the_internet_gets_a_section_of_its_own(config):
+    report = startup.render(
+        config, internet=[("Download", "94.3 Mbps"), ("Upload limit", "none")]
+    )
+    assert "[Internet]" in report
+    assert "  Download" in report and "94.3 Mbps" in report
+    assert report.index("[Internet]") < report.index("[Effective configuration]")
+    assert "[Internet]" not in startup.render(config)
+
+
+def test_the_configured_limits_are_read():
+    data = config_dict()
+    data["vulquantafs"]["bandwidth"] = {"upload_limit": "80%", "download_limit": 50}
+    limits = Config.from_dict(data).vulquantafs.bandwidth
+    assert limits.upload_limit is not None and limits.upload_limit.percent == 80
+    assert limits.download_limit is not None and limits.download_limit.mbps == 50
