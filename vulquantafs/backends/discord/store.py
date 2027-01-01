@@ -71,6 +71,10 @@ _OVERFLOW_CAPTIONS = _LEGACY_OVERFLOW_CAPTIONS | {OVERFLOW_CAPTION}
 
 # Reads a part in this many bytes at a time while buffering it.
 READ_CHUNK = 1024 * 1024
+# How long the first attempt to send a part waits for Discord's answer: this,
+# and the time the bytes take over a slow line that other transfers share.
+UPLOAD_ANSWER_S = 30.0
+UPLOAD_SLOWEST_BPS = 100 * 1024
 
 # A live upload can have all its WRITEs acknowledged before the final
 # Discord attachments have been accepted. Bound that tail per file,
@@ -343,10 +347,24 @@ class DiscordStore(IStore):
         return bytes(data)
 
     async def _send_part(self, data: bytes, name: str) -> SentFileMessage:
-        sent = await self._send(
-            f"upload of {name}",
-            lambda bot: bot.send_file(self.channel_id, data, name),
-        )
+        # A connection that died without a word is only noticed after minutes,
+        # while a client waits. Longer for each further attempt: a line that
+        # is merely slow must get there in the end.
+        patience = UPLOAD_ANSWER_S + len(data) / UPLOAD_SLOWEST_BPS
+
+        async def send(bot: DiscordBotAPI) -> SentMessage:
+            nonlocal patience
+            allowed, patience = patience, patience * 2
+            try:
+                return await asyncio.wait_for(
+                    bot.send_file(self.channel_id, data, name), allowed
+                )
+            except TimeoutError as ex:
+                raise TimeoutError(
+                    str(ex) or f"no answer within {allowed:.0f}s"
+                ) from ex
+
+        sent = await self._send(f"upload of {name}", send)
         # Discord's POST response already identifies and sizes the
         # attachment. A queued heal may validate hundreds of these
         # messages immediately after upload: don't GET all of them again.

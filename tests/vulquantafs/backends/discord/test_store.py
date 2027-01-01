@@ -9,6 +9,7 @@ import aiohttp
 import discord
 import pytest
 
+from vulquantafs.backends.discord import store as store_module
 from vulquantafs.backends.discord.client import DiscordBotAPI, SentMessage
 from vulquantafs.backends.discord.store import (
     MAX_TEXT_CHARS,
@@ -544,6 +545,28 @@ class TestUpload:
         sent = await store.upload(FileMessageFromBuffer.new(buffer=b"data", name="f"))
         assert len(sent) == 1
         assert bot.calls.count("send_file") == 3
+
+    async def test_an_upload_without_an_answer_is_sent_again(self, store, bot, mocker):
+        """One hung for 141 seconds on a connection that was long dead."""
+        mocker.patch.object(store_module, "UPLOAD_ANSWER_S", 0.05)
+        send = bot.send_file
+        waited: List[float] = []
+
+        async def silent_twice(*args):
+            if len(waited) < 2:
+                began = asyncio.get_running_loop().time()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    waited.append(asyncio.get_running_loop().time() - began)
+            return await send(*args)
+
+        mocker.patch.object(bot, "send_file", silent_twice)
+        upload = store.upload(FileMessageFromBuffer.new(buffer=b"data", name="f"))
+        sent = await asyncio.wait_for(upload, 5)
+        resp = await store.download_file(sent[0].message_id, 0, -1)
+        assert b"".join([c async for c in resp.chunks]) == b"data"
+        assert 0.04 < waited[0] < waited[1]
 
     async def test_permanent_failures_are_not_retried(self, store, bot):
         bot.fail_next["send_file"] = [Forbidden()]

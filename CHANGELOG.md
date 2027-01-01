@@ -107,6 +107,12 @@ the fact on the commits that shipped them.
   the internet connection or the proxy was away for a moment. It now waits for
   a store to come back, and answers `503` when none does.
 - While a mirror was away, every small file waited 10 seconds for it again.
+- A background copy counted as complete although the mirror had missed the
+  descriptor it changed. The file then could not be read while the store with
+  the only good descriptor was away.
+- An upload to Discord on a connection that had silently died waited minutes
+  for an answer. It is now sent again after 30 seconds, or later for large
+  parts.
 - A background copy that finished while its file was being overwritten put the
   previous version back, although the client had been told that the new one was
   stored.

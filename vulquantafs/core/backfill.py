@@ -376,11 +376,9 @@ async def _backfill_file(
         # Commit point: the (possibly updated) mirrors map is persisted
         # in the FD message, and the FD itself gets its mirror copies.
         await _save(client, fd_repo, fr, fd, read)
-        descriptors_missing = (
-            fd_missing
-            - {key for key, mid in fr.mirrors.items() if mid > 0}
-            - {fr.store}
-        )
+        # Looked up again: a store that had its copy can have missed this
+        # very change, and then it lacks the descriptor as well.
+        descriptors_missing = _fd_missing(mirror_group, fr)
         if descriptors_missing:
             report.failures.append(
                 f"{fr.name}: could not refresh the descriptor in "

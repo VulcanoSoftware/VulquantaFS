@@ -1317,6 +1317,33 @@ class TestGithubFolders:
         with pytest.raises(TechnicalError, match="removed or renamed"):
             await copying
 
+    async def test_a_descriptor_copy_lost_by_the_copying_is_reported(
+        self, stack: Stack
+    ):
+        """It had its copy before, missed the change that the copying made
+        and was called complete: unreadable while the first store is down."""
+        stack.mirror_group._strict = False
+        await stack.put("a", b"x" * 100)
+        fr = stack.root.find_file("a")
+        await backfill_file(stack, fr, False, BackfillReport())  # type: ignore[arg-type]
+        version = (await stack.fd_repo.get(fr)).get_latest_version()
+        for copy in version.replicas[stack.mirror.key].message_ids:
+            stack.mirror.messages.pop(copy)
+        assert fr.mirrors[stack.mirror.key] > 0
+        stack.mirror.fail.add("edit_message_text")
+        report = BackfillReport()
+        await backfill_file(stack, fr, True, report)  # type: ignore[arg-type]
+        assert fr.mirrors[stack.mirror.key] < 0
+        assert ["could not refresh the descriptor" in f for f in report.failures] == [
+            True
+        ]
+
+        stack.mirror.fail.clear()
+        report = BackfillReport()
+        await backfill_file(stack, fr, False, report)  # type: ignore[arg-type]
+        assert report.failures == [] and report.fds_mirrored == 1
+        assert fr.mirrors[stack.mirror.key] > 0
+
     async def test_a_name_that_is_used_again_is_not_dropped(self, ghc):
         root = GithubDirectory(ghc, "root", None)
         ghc.pending_drops.update({"x.1", "x.2"})
