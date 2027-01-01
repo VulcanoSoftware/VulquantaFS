@@ -259,6 +259,7 @@ class TestMain:
         mock_config.vulquantafs.server.port = 9000
         mock_config.vulquantafs.cache.enabled = False
         mock_config.vulquantafs.listing.message_cache_size = 1024
+        mock_config.vulquantafs.users = {}
         mock_config.vulquantafs.memory = MemoryConfig()
         mock_config.vulquantafs.shutdown_timeout_s = 5.0
         mock_config.network = NetworkConfig()
