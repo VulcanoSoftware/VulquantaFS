@@ -102,16 +102,16 @@ export const TOKEN_ROTATION_DEFAULTS: TokenRotationConfig = {
 // What the loader accepts at most, for either number of days.
 const TOKEN_ROTATION_MAX_DAYS = 36500;
 
+export const isTokenRotationDays = (days: number): boolean =>
+  Number.isInteger(days) && days >= 1 && days <= TOKEN_ROTATION_MAX_DAYS;
+
 // Why the loader would refuse these settings; null when it would not.
 export const tokenRotationError = (
   rotation: TokenRotationConfig
 ): string | null => {
   if (!rotation.enabled) return null;
-  const valid = [rotation.renew_days_before, rotation.lifetime_days].every(
-    (days) =>
-      Number.isInteger(days) && days >= 1 && days <= TOKEN_ROTATION_MAX_DAYS
-  );
-  if (!valid) {
+  const days = [rotation.renew_days_before, rotation.lifetime_days];
+  if (!days.every(isTokenRotationDays)) {
     return `token renewal needs whole numbers of days from 1 to ${TOKEN_ROTATION_MAX_DAYS}`;
   }
   if (rotation.lifetime_days <= rotation.renew_days_before) {

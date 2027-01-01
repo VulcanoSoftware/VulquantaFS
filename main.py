@@ -489,6 +489,7 @@ async def main():
     # Uploads still waiting for the memory budget must not start once the
     # shutdown has begun (they are not yet transfers it would wait for).
     shutdown.on_request(memlimit.close)
+    shutdown.on_request(token_worker.admit_no_more)
     shutdown.add_step("Waiting for active operations", wait_for_transfers)
     shutdown.add_step("Flushing pending operations", flush_pending)
     shutdown.add_step("Closing connections", close_connections)
@@ -508,6 +509,8 @@ async def main():
         await asyncio.to_thread(
             flush_logging, max(shutdown.remaining(), FINAL_FLUSH_FLOOR_S)
         )
+        # Outside the budget: what it waits for cannot be done again.
+        await token_worker.finish()
 
 
 FINAL_FLUSH_FLOOR_S = 0.5

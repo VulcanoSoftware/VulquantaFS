@@ -22,6 +22,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -91,15 +92,24 @@ def _open(token: str, sealed: str) -> str:
         raise StateUnreadable("a stored token cannot be decrypted") from ex
 
 
+# How os.path writes bytes that are not UTF-8 too.
+ERRORS = "surrogateescape"
+
+
 def filesystem_type(directory: str) -> str:
     """The type of the filesystem ``directory`` is on; empty when unknown."""
     target = os.path.realpath(directory)
     best, found = "", ""
     try:
-        with open("/proc/self/mountinfo", encoding="utf-8") as f:
+        with open("/proc/self/mountinfo", encoding="utf-8", errors=ERRORS) as f:
             for line in f:
                 left, _, right = line.partition(" - ")
-                mount = left.split(" ")[4].encode().decode("unicode_escape")
+                # Only these are escaped (as \040); other characters are as they are.
+                mount = re.sub(
+                    r"\\([0-7]{3})",
+                    lambda code: chr(int(code[1], 8)),
+                    left.split(" ")[4],
+                )
                 inside = target == mount or target.startswith(mount.rstrip("/") + "/")
                 # Of two mounts on one place, the later one is on top.
                 if inside and len(mount) >= len(best):

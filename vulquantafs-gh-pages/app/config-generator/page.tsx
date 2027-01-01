@@ -70,6 +70,7 @@ import {
   GITLAB_DEFAULTS,
   TOKEN_ROTATION_DEFAULTS,
   TokenRotationConfig,
+  isTokenRotationDays,
   tokenRotationError,
   METADATA_PUSH_DEFAULTS,
   MetadataEntry,
@@ -146,16 +147,19 @@ const metadataPushYaml = (push: MetadataPushConfig): MetadataPushYaml | undefine
   return Object.keys(yaml).length > 0 ? yaml : undefined;
 };
 
-// Turned off is always spelled out: the server renews tokens by default.
+// Turned off is always spelled out: the server renews tokens by default. The
+// days are kept for when it is turned on again, except a number the loader
+// refuses: while it is off, the form does not ask to correct that.
 const tokenRotationYaml = (
   rotation: TokenRotationConfig
 ): { token_rotation?: Partial<TokenRotationConfig> } => {
-  if (!rotation.enabled) return { token_rotation: { enabled: false } };
   const yaml: Partial<TokenRotationConfig> = {};
-  if (rotation.renew_days_before !== TOKEN_ROTATION_DEFAULTS.renew_days_before)
-    yaml.renew_days_before = rotation.renew_days_before;
-  if (rotation.lifetime_days !== TOKEN_ROTATION_DEFAULTS.lifetime_days)
-    yaml.lifetime_days = rotation.lifetime_days;
+  if (!rotation.enabled) yaml.enabled = false;
+  for (const key of ["renew_days_before", "lifetime_days"] as const) {
+    const days = rotation[key];
+    if (days === TOKEN_ROTATION_DEFAULTS[key]) continue;
+    if (rotation.enabled || isTokenRotationDays(days)) yaml[key] = days;
+  }
   return Object.keys(yaml).length > 0 ? { token_rotation: yaml } : {};
 };
 

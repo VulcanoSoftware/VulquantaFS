@@ -410,6 +410,70 @@ class TestTwoServers:
         assert len(world.tokens.rotations) == 1
 
 
+class TestTheLastDay:
+    def test_renewed_just_before_it_expires(self, world, start, clock):
+        world.tokens.add(OLD, days=1)
+        clock.now = clock.now.replace(hour=23, minute=55)
+        server = start()
+        server.check()
+        assert server.token() in world.tokens.active
+        assert unharmed(world)
+
+    def test_a_server_whose_clock_is_ahead_makes_the_same_claim(
+        self, world, start, clock, tmp_path
+    ):
+        world.tokens.add(OLD, days=1)
+        world.tokens.on_rotate = no_answer("before")
+        clock.now = clock.now.replace(hour=23, minute=59)
+        start().check()
+        (claim,) = claims(world)
+        assert claim.endswith("-20270301")
+        # For this one it is the next day already, for GitLab it is not.
+        world.tokens.today = lambda: datetime(2027, 3, 1).date()
+        clock.forward(minutes=2)
+        start(path=tmp_path / "other" / "gitlab-tokens.json").check()
+        assert len(world.tokens.rotations) == 1
+
+    @pytest.mark.parametrize("minutes, wait", [(180, 60), (40, 20), (1, 1)])
+    def test_the_next_try_is_in_time(self, world, start, clock, minutes, wait):
+        world.tokens.add(OLD, days=1)
+        clock.now = clock.now.replace(hour=0) + timedelta(days=1, minutes=-minutes)
+        world.tokens.on_rotate = no_answer("before")
+        server = start()
+        assert server.check() == wait * 60
+        world.tokens.on_rotate = lambda moment: None
+        clock.forward(seconds=wait * 60 - 1)
+        server.check()
+        assert len(world.tokens.rotations) == 1  # still waiting for the first
+        if minutes > wait:
+            clock.forward(seconds=1)
+            server.check()
+            assert server.token() in world.tokens.active
+            assert unharmed(world)
+
+    def test_gitlab_is_away_until_shortly_before(self, world, start, clock):
+        world.tokens.add(OLD, days=1)
+        clock.now = clock.now.replace(hour=23, minute=20)
+        server = start()
+        server.check(renew=False)
+        world.gitlab.down = "refuses"
+        assert server.check() == 20 * 60
+        world.gitlab.down = None
+        clock.forward(minutes=20)
+        server.check()
+        assert server.token() in world.tokens.active
+
+    def test_the_daily_check_does_not_come_too_late(self, world, start, clock):
+        world.tokens.add(OLD, days=2)
+        clock.now = clock.now.replace(hour=23, minute=59)
+        rules = {"renew_days_before": 1, "lifetime_days": 90}
+        server = start(config(world, token_rotation=rules))
+        clock.forward(seconds=server.check())
+        assert world.tokens.rotations == []
+        server.check()
+        assert server.token() in world.tokens.active
+
+
 def no_answer(when):
     def hook(moment):
         if moment == when:
@@ -632,6 +696,31 @@ class TestStorage:
     def test_the_type_of_a_filesystem(self):
         assert gitlab_token.filesystem_type("/proc/self") == "proc"
         assert gitlab_token.filesystem_type("/") != ""
+
+    @pytest.mark.parametrize(
+        "folder, written",
+        [
+            ("/srv/tökens", "/srv/tökens"),
+            ("/srv/my tokens", r"/srv/my\040tokens"),
+            (r"/srv/a\b", r"/srv/a\134b"),
+            ("/srv/\udcff", "/srv/\udcff"),  # not UTF-8
+        ],
+    )
+    def test_a_mount_with_a_special_name(self, monkeypatch, folder, written, tmp_path):
+        info = tmp_path / "mountinfo"
+        info.write_text(
+            "1 0 0:1 / / rw - overlay overlay rw\n"
+            f"2 1 8:1 / {written} rw - ext4 /dev/sda1 rw\n",
+            encoding="utf-8",
+            errors="surrogateescape",
+        )
+        real = open
+        monkeypatch.setattr(
+            gitlab_token, "open", lambda _, **how: real(info, **how), raising=False
+        )
+        monkeypatch.setattr(os.path, "realpath", lambda path: path)
+        assert gitlab_token.filesystem_type(folder + "/data") == "ext4"
+        assert gitlab_token.filesystem_type("/srv") == "overlay"
 
 
 class TestTheUsersToken:
@@ -856,6 +945,43 @@ class TestWorker:
         go_on.set()
         await stop
         assert start().token() in world.tokens.active
+
+    async def test_the_end_of_the_process_waits_for_a_renewal(
+        self, world, start, caplog
+    ):
+        world.tokens.add(OLD, days=5)
+        world.tokens.add("glpat-other", days=5)
+        revoked, go_on = threading.Event(), threading.Event()
+
+        def slow(moment):
+            if moment == "after":
+                revoked.set()
+                go_on.wait(10)
+
+        world.tokens.on_rotate = slow
+        configs = config(world), config(world, "glpat-other", "me/document")
+        worker = GitlabTokenWorker(start(*configs).rotator)
+        worker.start()
+        assert await asyncio.to_thread(revoked.wait, 10)
+        worker.admit_no_more()
+        # The shutdown gives up on its stop, which goes on.
+        late = asyncio.create_task(worker.stop())
+        finish = asyncio.create_task(worker.finish())
+        await asyncio.sleep(0.1)
+        assert not finish.done()
+        assert "waiting for the new one" in caplog.text
+        go_on.set()
+        await asyncio.gather(finish, late)
+        server = start(*configs)
+        assert server.token(0) in world.tokens.active
+        assert server.token(0) != OLD
+        # The next token was not begun with any more.
+        assert server.token(1) == "glpat-other"
+
+    async def test_nothing_to_wait_for_at_the_end(self, world, start, caplog):
+        worker = GitlabTokenWorker(start().rotator)
+        await worker.finish()
+        assert caplog.text == ""
 
     async def test_no_renewal_once_stopped(self, world, start):
         world.tokens.add(OLD, days=5)

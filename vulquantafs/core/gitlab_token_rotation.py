@@ -67,6 +67,8 @@ RETRY_INTERVAL_SECONDS = 3600.0
 SAVE_RETRY_SECONDS = 60.0
 # How long a rotate request without an answer may still be at work at GitLab.
 UNCLEAR_PAUSE = timedelta(hours=1)
+# The shortest wait when a token is about to expire; see ``_wait``.
+SHORTEST_WAIT = timedelta(minutes=1)
 REQUEST_TIMEOUT_SECONDS = 60.0
 # The first look at the tokens must not hold up the start for longer.
 FIRST_LOOK_SECONDS = 10.0
@@ -133,6 +135,19 @@ def _lower_limit(wanted: date, today: date, message: str) -> Optional[date]:
     return next((day for day in options if today < day < wanted), None)
 
 
+def _wait(usual: timedelta, now: datetime, expires: Optional[date]) -> timedelta:
+    """``usual``, or less when the token expires before it could be used.
+
+    GitLab refuses a token from the start (UTC) of the day it expires."""
+    if expires is None:
+        return usual
+    end = datetime(expires.year, expires.month, expires.day, tzinfo=timezone.utc)
+    left = end - now
+    if left <= timedelta(0):
+        return usual
+    return min(usual, max(left / 2, SHORTEST_WAIT))
+
+
 class GitlabTokenRotator:
     """One check of every token; blocking, so it runs on a worker thread."""
 
@@ -146,8 +161,11 @@ class GitlabTokenRotator:
         self._tokens = store or tokens()
         self._now = now
         self._warned: Dict[str, float] = {}
+        self._expires: Dict[str, Optional[date]] = {}
         # Set by the shutdown: start no renewal any more.
         self.stopping = False
+        # GitLab may have revoked the old token, and the new one is not saved.
+        self.renewing = False
 
     @classmethod
     def from_config(cls, config: "Config") -> "GitlabTokenRotator":
@@ -164,6 +182,8 @@ class GitlabTokenRotator:
         Returns the seconds until the next check; never raises."""
         complete = True
         for group in self._groups():
+            if self.stopping:
+                break
             try:
                 self._check_group(group, renew)
             except _Stop as ex:
@@ -189,7 +209,15 @@ class GitlabTokenRotator:
                     _names(group),
                     type(ex).__name__,
                 )
-        return CHECK_INTERVAL_SECONDS if complete else RETRY_INTERVAL_SECONDS
+        usual = CHECK_INTERVAL_SECONDS if complete else RETRY_INTERVAL_SECONDS
+        return self._until_next(timedelta(seconds=usual)).total_seconds()
+
+    def _until_next(self, usual: timedelta) -> timedelta:
+        """In time for every token that is still in use."""
+        now = self._now()
+        used = {self._tokens.current(config.access_token) for config in self._configs}
+        self._expires = {t: day for t, day in self._expires.items() if t in used}
+        return min([usual, *(_wait(usual, now, d) for d in self._expires.values())])
 
     def _groups(self) -> List[List[GitlabRepoConfig]]:
         """The stores by the token they use now, whatever their config says."""
@@ -228,6 +256,7 @@ class GitlabTokenRotator:
                 # Renewed by another server in the same data directory?
                 if self._tokens.recover(config.access_token, token) is None:
                     raise _Stop(self._rejected(config, token, str(ex))) from None
+        self._expires[token] = info.expires
         if info.expires is None:
             return
         # Said well before the renewal is due, while there is time to act.
@@ -329,12 +358,21 @@ class GitlabTokenRotator:
                 if store.current(config.access_token) != token:
                     return  # another server was first; its token is in use now
                 now, earlier = self._now(), store.attempt(token)
-                if earlier and abs(now - earlier.at) < UNCLEAR_PAUSE:
+                # Shorter when the token does not live that long: waiting would
+                # lose it for certain.
+                if earlier and abs(now - earlier.at) < _wait(
+                    UNCLEAR_PAUSE, earlier.at, expires
+                ):
                     raise _Later("the outcome of the last renewal is not clear yet")
-                if (now + MIDNIGHT_MARGIN).date() != now.date():
+                # Never a later day than the last one the token works on, so its
+                # last renewals have one claim, whatever the clocks say, and can
+                # go on until the end of that day.
+                last = expires - timedelta(days=1)
+                day = min(now.date(), last)
+                if day < last and (now + MIDNIGHT_MARGIN).date() != day:
                     raise _Later("no renewal is started just before midnight UTC")
                 started = time.monotonic()
-                name = f"{CLAIM_PREFIX}{info.id}-{now:%Y%m%d}"
+                name = f"{CLAIM_PREFIX}{info.id}-{day:%Y%m%d}"
                 mine = earlier.claims if earlier else []
                 self._claim(group, token, name, name in mine, claims)
                 # Left by an attempt on an earlier day.
@@ -429,26 +467,32 @@ class GitlabTokenRotator:
                     raise _Later("GitLab answered for another token")
             except _Rejected:
                 raise _Later("it was renewed or revoked elsewhere") from None
-            if self.stopping or time.monotonic() - started > CLAIM_VALID_SECONDS:
-                raise _Later("the renewal was postponed")
-            store.begin(token, self._now(), [claim])
+            # Before looking at ``stopping``: the shutdown does it the other way
+            # round, so one of the two always sees the other.
+            self.renewing = True
             try:
-                answer = self._call(
-                    config,
-                    token,
-                    "POST",
-                    "/personal_access_tokens/self/rotate",
-                    {"expires_at": wanted.isoformat()},
-                    unclear=True,
-                )
-            except _Unclear:
-                raise
-            except _Later:  # refused by the rate limit: nothing happened
-                store.cancel(token)
-                raise
-            if answer.status in (200, 201):
-                self._accept(group, token, answer)
-                return
+                if self.stopping or time.monotonic() - started > CLAIM_VALID_SECONDS:
+                    raise _Later("the renewal was postponed")
+                store.begin(token, self._now(), [claim])
+                try:
+                    answer = self._call(
+                        config,
+                        token,
+                        "POST",
+                        "/personal_access_tokens/self/rotate",
+                        {"expires_at": wanted.isoformat()},
+                        unclear=True,
+                    )
+                except _Unclear:
+                    raise
+                except _Later:  # refused by the rate limit: nothing happened
+                    store.cancel(token)
+                    raise
+                if answer.status in (200, 201):
+                    self._accept(group, token, answer)
+                    return
+            finally:
+                self.renewing = False
             if answer.status == 408 or not 400 <= answer.status < 500:
                 raise _Unclear(
                     f"GitLab answered HTTP {answer.status} to the renewal, so it is "
@@ -616,9 +660,25 @@ class GitlabTokenWorker:
         if self._task is None:
             self._task = asyncio.create_task(self.run(), name="gitlab-token-rotation")
 
+    def admit_no_more(self) -> None:
+        """For the moment the shutdown is asked for, so that a renewal already
+        sent has all of the shutdown to finish."""
+        self._rotator.stopping = True
+
+    async def finish(self) -> None:
+        """The last thing before the process ends: wait for a renewal that
+        outlasted the shutdown. Its answer holds the only copy of the new token,
+        so giving up on it, however late it is, could only lose that token."""
+        if self._rotator.renewing:
+            logger.warning(
+                "GitLab is still renewing an access token; waiting for the new one. "
+                "Ending VulquantaFS now would lose it"
+            )
+        await self.stop()
+
     async def stop(self) -> None:
         """Start nothing new, and let a renewal that is going on finish."""
-        self._rotator.stopping = True
+        self.admit_no_more()
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)

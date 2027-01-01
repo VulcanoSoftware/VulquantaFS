@@ -206,8 +206,8 @@ const readTokenRotation = (
   notes.unknownKeys(path, raw, ["enabled", "renew_days_before", "lifetime_days"]);
   return {
     enabled: asBoolean(raw.enabled, defaults.enabled),
-    renew_days_before: asNumber(raw.renew_days_before, defaults.renew_days_before),
-    lifetime_days: asNumber(raw.lifetime_days, defaults.lifetime_days),
+    renew_days_before: yamlInt(raw.renew_days_before) ?? defaults.renew_days_before,
+    lifetime_days: yamlInt(raw.lifetime_days) ?? defaults.lifetime_days,
   };
 };
 

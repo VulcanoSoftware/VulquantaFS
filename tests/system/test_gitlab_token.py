@@ -3,6 +3,7 @@
 import asyncio
 import shutil
 import stat
+import threading
 
 from tests.system.harness import ServerProcess, webdav
 
@@ -56,5 +57,47 @@ async def test_renewed_while_running_and_kept_by_a_new_container(world, tmp_path
     new = world.tokens.active[-1]
     assert TOKEN not in log
     assert new not in log
+    assert len(world.tokens.rotations) == 1
+    assert world.tokens.families_revoked == 0
+
+
+async def test_stopped_while_gitlab_takes_its_time(world, tmp_path):
+    """The old token is revoked already, and the answer with the new one comes
+    after the time the shutdown has."""
+    world.tokens.add(TOKEN, days=3)
+    revoked, answer = threading.Event(), threading.Event()
+
+    def slow(moment):
+        if moment == "after":
+            revoked.set()
+            answer.wait(50)
+
+    world.tokens.on_rotate = slow
+    server = ServerProcess(
+        world,
+        tmp_path / "one",
+        metadata="gitlab only",
+        gitlab_repo={"access_token": TOKEN},
+        vulquantafs={"shutdown_timeout_s": 2},
+    )
+    try:
+        await server.start()
+        assert await asyncio.to_thread(revoked.wait, 30)
+        stop = asyncio.create_task(server.stop())
+        async with asyncio.timeout(30):
+            while "waiting for the new one" not in server.log.read_text():
+                await asyncio.sleep(0.05)
+        assert not stop.done()
+        answer.set()
+        assert await stop == 0
+        world.tokens.on_rotate = lambda moment: None
+        await server.start()
+        async with webdav(server) as dav:
+            await dav.put("/after.txt", b"renewed")
+        assert await server.stop() == 0
+    finally:
+        answer.set()
+        await server.close()
+        print(server.tail(150))
     assert len(world.tokens.rotations) == 1
     assert world.tokens.families_revoked == 0

@@ -61,7 +61,9 @@ Do the same for a token that other programs use as well. When stores of one serv
 | `was revoked. A renewal was interrupted` | The server or the connection stopped between GitLab making the new token and the server saving it. Nobody has the new token any more. |
 | `could NOT be saved` | The disk failed right after the renewal. The server goes on with the new token and tries to save it every minute; fix the disk before you restart. |
 
-When a renewal gets no answer, the server waits an hour before it looks again, because the request may still be at work at GitLab.
+When a renewal gets no answer, the server waits an hour before it tries again, because the request may still be at work at GitLab. For a token that expires sooner it waits half of the time that is left.
+
+A renewal takes about a second, and by default happens about once a year. Stopping the server in that second is safe: it waits for the new token and saves it, even beyond the shutdown timeout. If GitLab happens to be slow then, Docker's 10 seconds may not be enough, and being killed would lose the token. A longer [stop grace period](./resources-and-shutdown.md#graceful-shutdown) (90 seconds) rules that out.
 
 A token that is not renewed in time makes the store unavailable. With [metadata mirrors](./redundancy-and-mirroring.md) the file system keeps working from the others meanwhile.
 
