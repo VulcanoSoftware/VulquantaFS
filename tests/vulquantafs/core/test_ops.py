@@ -5,7 +5,6 @@ from vulquantafs.core.ops import Ops
 from vulquantafs.core.client import Client
 from vulquantafs.core.model import TGFSDirectory, TGFSFileRef, TGFSFileDesc
 from vulquantafs.errors import FileOrDirectoryDoesNotExist, InvalidPath
-from vulquantafs.reqres import MessageRespWithDocument
 
 
 class TestOps:
@@ -549,30 +548,6 @@ class TestOps:
         dirname, file_msg = mock_upload.call_args[0]
         assert dirname == "/remote"
         assert file_msg.name == "file.txt"
-        assert result == mock_file_desc
-
-    @pytest.mark.asyncio
-    async def test_import_from_existing_file_message(self, ops, mocker):
-        mock_parent_dir = mocker.Mock(spec=TGFSDirectory)
-        mock_file_desc = mocker.Mock(spec=TGFSFileDesc)
-
-        # Create mock message with document
-        mock_document = mocker.Mock()
-        mock_document.size = 2048
-        mock_message = mocker.Mock(spec=MessageRespWithDocument)
-        mock_message.document = mock_document
-        mock_message.message_id = 123456
-
-        ops._client.file_api.upload = mocker.AsyncMock(return_value=mock_file_desc)
-
-        mocker.patch.object(ops, "cd", return_value=mock_parent_dir)
-        result = await ops.import_from_existing_file_message(
-            mock_message, "/remote/imported_file.txt"
-        )
-
-        ops._client.file_api.upload.assert_called_once()
-        call_args = ops._client.file_api.upload.call_args
-        assert call_args[0][0] == mock_parent_dir
         assert result == mock_file_desc
 
     @pytest.mark.asyncio

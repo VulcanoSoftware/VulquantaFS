@@ -1,11 +1,18 @@
+import asyncio
+import logging
 from typing import List, Optional
 
 from vulquantafs.backends.base import IStore
 from vulquantafs.core.model import TGFSDirectory, TGFSFileRef
-from vulquantafs.errors import FileOrDirectoryDoesNotExist
+from vulquantafs.errors import (
+    FileOrDirectoryAlreadyExists,
+    FileOrDirectoryDoesNotExist,
+)
 
 from .file import FileApi
 from .metadata import MetaDataApi
+
+logger = logging.getLogger(__name__)
 
 
 class DirectoryApi:
@@ -24,12 +31,42 @@ class DirectoryApi:
         return self.__metadata_api.get_root_directory()
 
     async def create(self, name: str, under: TGFSDirectory) -> TGFSDirectory:
+        """A new directory; ``FileOrDirectoryAlreadyExists`` when there is one.
+
+        That answer waits for a creation that is under way: whoever gets it
+        goes on to use the directory."""
+        while True:
+            try:
+                return await self._create(name, under)
+            except FileOrDirectoryAlreadyExists:
+                settled = getattr(under, "pending_dir_settled", None)
+                waited = await settled(name) if settled is not None else False
+                if not waited or under.find_dirs([name]):
+                    raise
+                # The other creation failed: try it ourselves.
+
+    async def _create(self, name: str, under: TGFSDirectory) -> TGFSDirectory:
         # A backend whose placeholder write blocks (GitHub) offers an async
         # variant that keeps its retry pauses off the event loop.
         acreate = getattr(under, "acreate_dir", None)
         new_dir = await acreate(name) if acreate else under.create_dir(name)
-        await self.__metadata_api.push()
+        # A placeholder may be committed already. The rest of the push is the
+        # mirrors and whatever others have pending, which can take longer than
+        # a client waits for its folder.
+        await self.__metadata_api.push_folders(stored=under.file_refs_persist_on_create)
         return new_dir
+
+    async def ensure(self, name: str, under: TGFSDirectory) -> TGFSDirectory:
+        """The directory ``name``, created unless it exists.
+
+        Parallel transfers into a new folder all start by creating it. The
+        one that comes second waits for the first instead of failing."""
+        try:
+            return await self.create(name, under)
+        except FileOrDirectoryAlreadyExists:
+            if found := under.find_dirs([name]):
+                return found[0]
+            raise
 
     @staticmethod
     def ls(directory: TGFSDirectory) -> List[TGFSDirectory | TGFSFileRef]:
@@ -43,7 +80,7 @@ class DirectoryApi:
 
     async def rm_empty(self, directory: TGFSDirectory) -> None:
         await directory.delete_empty_async()
-        await self.__metadata_api.push()
+        await self.__metadata_api.push_folders()
 
     async def move(
         self,
@@ -56,19 +93,39 @@ class DirectoryApi:
         The subtree keeps referring to the same Telegram messages, so nothing
         is uploaded and, crucially, nothing is deleted from the channel.
         """
-        await self.__metadata_api.flush_removals()
-        await self.__metadata_api.flush_uploads(directory=directory)
-        directory.move_to(to_parent, name)
-        await self.__metadata_api.push()
+
+        async def move() -> None:
+            await self.__metadata_api.settle_uploads(directory)
+
+            def moved(old_path: str, new_path: str) -> None:
+                self.__metadata_api.restage_uploads(directory)
+                self.__metadata_api.came_back(self.__subtree_file_refs(directory))
+                self.__file_api.on_moved(old_path, new_path)
+
+            await directory.move_to_async(to_parent, name, moved)
+            await self.__metadata_api.push_folders()
+
+        # To the end, also when the client goes away.
+        await asyncio.shield(asyncio.create_task(move()))
         return directory
 
     async def rm_dangerously(self, directory: TGFSDirectory) -> None:
+        refs = self.__subtree_file_refs(directory)
         message_ids, mirror_ids = await self.__file_api.collect_deletable_message_ids(
-            self.__subtree_file_refs(directory)
+            refs
         )
-        await self.__metadata_api.flush_uploads(directory=directory)
-        directory.delete()
-        await self.__metadata_api.push()
+        await self.__metadata_api.settle_uploads(directory)
+        recorded = self.__metadata_api.journal_removals(refs)
+        try:
+            await directory.delete_async()
+        except Exception as ex:
+            if not recorded:
+                raise
+            # The files are gone for good: the journal repeats their removal
+            # until the metadata stores have it.
+            logger.warning(f"Removing {directory.name} is finished later: {ex}")
+            directory.detach()
+        await self.__metadata_api.push_folders()
         await self.__message_api.delete_messages(message_ids)
         await self.__file_api.delete_mirrored(mirror_ids)
 

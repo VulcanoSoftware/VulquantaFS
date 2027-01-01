@@ -453,6 +453,96 @@ class TestWritePath:
         assert all(part.store == dc.key for part in sent)
         assert b"".join(dc.document_of(part.message_id) for part in sent) == DATA
 
+    async def test_a_live_mirror_outside_the_tee_does_not_skip_the_primary(self):
+        """The tee'd mirror is cooling down; the server-side-copy mirror is
+        live but gets no stream, so it cannot take the write: the primary
+        (perhaps back already) is tried rather than skipped."""
+        tg, spare, dc = telegram_like(), telegram_spare(), discord_like()
+        stack = Stack(tg, spare, dc)
+        group = stack.mirror_group
+        assert [ch.key for ch in group.tee_targets()] == [dc.key]
+        group.mark_primary_dead()
+        group.mark_store_dead(dc.key)
+
+        sent = await stack.fc_repo.save(FileMessageFromBuffer.new(DATA, "a.bin"))
+
+        assert "upload" in tg.calls
+        assert all(part.store in (None, "", tg.key) for part in sent)
+        assert not group.primary_dead()
+
+    async def test_a_failed_tee_leaves_no_cycle_behind(self):
+        """Primary and mirror both fail: the error raised to the client must
+        not keep the tee's frames (and their buffers) in a reference cycle,
+        which only a full garbage collection would free."""
+        from tests.fakes.cycles import cyclic_frames
+
+        tg, dc = telegram_like(), discord_like()
+        tg.fail = {"upload"}
+        dc.fail = {"upload"}
+        stack = Stack(tg, dc)
+
+        async def source():
+            yield DATA
+
+        with cyclic_frames("vulquantafs/core/") as cycles:
+            try:
+                await stack.fc_repo.save(
+                    FileMessageFromStream.new(stream=source(), size=-1, name="a.bin")
+                )
+            except TechnicalError:
+                pass
+            await asyncio.sleep(0.05)
+        assert cycles == []
+
+    async def test_a_skipped_primary_and_a_failed_mirror_leave_no_cycle(self):
+        """The primary is skipped (breaker open, the tee'd mirror live) and
+        the mirror fails: the mirror's error is raised, and no local of the
+        tee may keep holding it."""
+        from tests.fakes.cycles import cyclic_frames
+
+        tg, dc = telegram_like(), discord_like()
+        dc.fail = {"upload"}
+        stack = Stack(tg, dc)
+        stack.mirror_group.mark_primary_dead()
+
+        async def source():
+            yield DATA
+
+        with cyclic_frames("vulquantafs/core/") as cycles:
+            try:
+                await stack.fc_repo.save(
+                    FileMessageFromStream.new(stream=source(), size=-1, name="a.bin")
+                )
+            except TechnicalError:
+                pass
+            # Let the finished store tasks go, so only a real cycle remains.
+            await asyncio.sleep(0.05)
+        assert "upload" not in tg.calls  # the primary really was skipped
+        assert cycles == []
+
+    async def test_a_download_that_fails_over_leaves_no_cycle_behind(self):
+        """The primary fails and the mirror serves the read; with both down
+        the read fails. Either way the kept error must not hold the
+        download's frames (and chunks) in a cycle."""
+        from tests.fakes.cycles import cyclic_frames
+
+        tg, dc = telegram_like(), discord_like()
+        stack = await Stack(tg, dc).init()
+        await stack.put("a.bin", DATA)
+        tg.fail = {"download_file"}
+        with cyclic_frames("vulquantafs/") as cycles:
+            assert await stack.read("a.bin") == DATA
+            await asyncio.sleep(0.05)
+        assert cycles == []
+        dc.fail = {"download_file"}
+        with cyclic_frames("vulquantafs/") as cycles:
+            try:
+                await stack.read("a.bin")
+            except Exception:
+                pass
+            await asyncio.sleep(0.05)
+        assert cycles == []
+
     async def test_disconnect_cancels_the_producer_and_all_store_uploads(self, mocker):
         tg, dc = telegram_like(), discord_like()
         stack = Stack(tg, dc)
@@ -884,4 +974,90 @@ class TestHealThroughput:
             await worker.run_once()
 
     def client_of_stack_only(self) -> object:
-        return type("C", (), {"name": "fs", "metadata_api": None})()
+        dir_api = type("D", (), {"root": TGFSDirectory.root_dir()})()
+        return type("C", (), {"name": "fs", "metadata_api": None, "dir_api": dir_api})()
+
+
+class TestPrimaryGrace:
+    """A slow primary (a Telegram flood wait) must not hold the CLOSE of an
+    upload whose mirror copy is complete past an SFTP client's patience."""
+
+    async def _run(self, primary_delay: float, grace: float | None):
+        from vulquantafs.core.tee import TeeUpload
+
+        data = b"x" * 1000
+        branch = TeeBranch("dc", capacity=4096)
+        message = TeeFileMessage.wrap(
+            FileMessageFromBuffer.new(buffer=data, name="a.bin"), [branch]
+        )
+
+        async def mirror(b: TeeBranch) -> Replica:
+            got = await drain(b)
+            return Replica(message_ids=[7], part_sizes=[len(got)])
+
+        tee = TeeUpload(message, {"dc": mirror})
+        started = asyncio.Event()
+
+        async def primary(msg):
+            started.set()
+            await msg.open()
+            try:
+                while await msg.read(4096):
+                    pass
+            finally:
+                await msg.close()
+            await asyncio.sleep(primary_delay)
+            return []
+
+        return await tee.run("tg", primary, 4096, grace_s=grace)
+
+    async def test_a_slow_primary_is_cut_after_the_grace(self):
+        result = await asyncio.wait_for(self._run(5.0, 0.05), 2)
+        assert isinstance(result.primary, TechnicalError)
+        assert isinstance(result.mirrors["dc"], Replica)
+        assert result.mirrors["dc"].size == result.size == 1000
+
+    async def test_a_primary_within_the_grace_is_waited_for(self):
+        result = await asyncio.wait_for(self._run(0.01, 1.0), 2)
+        assert result.primary == []
+
+    async def test_without_a_grace_the_primary_is_waited_for(self):
+        result = await asyncio.wait_for(self._run(0.2, None), 2)
+        assert result.primary == []
+
+
+class TestPrimaryGraceTwoMirrors:
+    async def test_the_grace_starts_with_the_first_complete_mirror(self):
+        from vulquantafs.core.tee import TeeUpload
+
+        data = b"y" * 500
+        fast, slow = TeeBranch("dc", 4096), TeeBranch("dc2", 4096)
+        message = TeeFileMessage.wrap(
+            FileMessageFromBuffer.new(buffer=data, name="b.bin"), [fast, slow]
+        )
+
+        async def quick(b: TeeBranch) -> Replica:
+            got = await drain(b)
+            return Replica(message_ids=[1], part_sizes=[len(got)])
+
+        async def stuck(b: TeeBranch) -> Replica:
+            await drain(b)
+            await asyncio.sleep(30)
+            return Replica(message_ids=[2], part_sizes=[len(data)])
+
+        tee = TeeUpload(message, {"dc": quick, "dc2": stuck})
+
+        async def primary(msg):
+            await msg.open()
+            try:
+                while await msg.read(4096):
+                    pass
+            finally:
+                await msg.close()
+            await asyncio.sleep(30)
+            return []
+
+        result = await asyncio.wait_for(tee.run("tg", primary, 4096, grace_s=0.05), 2)
+        assert isinstance(result.primary, TechnicalError)
+        assert isinstance(result.mirrors["dc"], Replica)
+        assert isinstance(result.mirrors["dc2"], TechnicalError)

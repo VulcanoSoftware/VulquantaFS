@@ -64,7 +64,10 @@ class GatedRepo(CountingRepo):
             raise self.fail
 
 
-async def test_removals_replay_from_a_stale_remote_after_restart(tmp_path):
+@pytest.mark.parametrize("earlier", [b"key", None])
+async def test_removals_replay_from_a_stale_remote_after_restart(tmp_path, earlier):
+    """Also when the encryption was turned on in between."""
+
     class Repo(CountingRepo):
         async def get(self):
             root = TGFSDirectory.root_dir()
@@ -74,7 +77,7 @@ async def test_removals_replay_from_a_stale_remote_after_restart(tmp_path):
             return TGFSMetadata(root)
 
     path = str(tmp_path / "removes.sqlite3")
-    first = RemovalJournal(path, b"key")
+    first = RemovalJournal(path, earlier)
     root = TGFSDirectory.root_dir()
     first.add(root.create_file_ref("one", 11))
     first.add(root.create_file_ref("two", 22))
@@ -111,7 +114,7 @@ async def test_failed_journal_write_rolls_back_the_file_reference(
     await api.init()
     root = api.get_root_directory()
 
-    def disk_full(_ref):
+    def disk_full(_ref, replacing=()):
         raise sqlite3.OperationalError("database or disk is full")
 
     monkeypatch.setattr(journal, "add", disk_full)
@@ -202,7 +205,10 @@ async def test_acting_store_uploads_survive_a_restart_with_their_store(tmp_path)
         await api.close()
 
 
-async def test_mutation_flush_targets_only_its_subtree(tmp_path):
+async def test_mutation_flush_takes_the_others_along(tmp_path):
+    """Each of them had a commit of its own, seconds long, with a caller
+    waiting for every one."""
+
     class Repo(CountingRepo):
         async def get(self):
             return TGFSMetadata(TGFSDirectory.root_dir())
@@ -221,8 +227,12 @@ async def test_mutation_flush_targets_only_its_subtree(tmp_path):
         api.stage_upload(moving, "in-subtree", 2, {}, None)
         await api.flush_uploads(directory=moving)
         moving.move_to(root, "moved")
-        assert pushed == ["in-subtree"]
-        assert [row.name for row in journal.load()] == ["unrelated"]
+        assert pushed == ["in-subtree", "unrelated"]
+        assert journal.load() == []
+        # Nothing of this folder is waiting: neither is the caller.
+        api.stage_upload(root, "another", 3, {}, None)
+        await api.flush_uploads(directory=moving)
+        assert [row.name for row in journal.load()] == ["another"]
     finally:
         await api.close()
 

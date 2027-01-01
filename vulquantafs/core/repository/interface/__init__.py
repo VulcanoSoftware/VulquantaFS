@@ -78,9 +78,10 @@ class IFileContentRepository(metaclass=ABCMeta):
 
         Defaults to the stored on-wire size. The encryption decorator overrides
         this to subtract its per-chunk overhead and the file header so WebDAV
-        clients see the plaintext length.
+        clients see the plaintext length. A version without content has no
+        recorded size at all, which is a length of zero.
         """
-        return fv.size
+        return max(0, fv.size)
 
 
 class IFDRepository(metaclass=ABCMeta):
@@ -166,6 +167,35 @@ class IMetaDataRepository(metaclass=ABCMeta):
     @abstractmethod
     async def get(self) -> TGFSMetadata:
         pass
+
+    # How often the caller changed a folder so far.
+    folder_changes: int = 0
+
+    @property
+    def stored_folder_changes(self) -> int:
+        """How many of those the primary store has, as far as is known; the
+        caller goes by its own successful writes as well."""
+        return self.folder_changes
+
+    def allow_local_folders(self) -> None:
+        """Let changes of folders succeed while the store is away. The caller
+        checks :attr:`behind` after each and keeps the tree itself then."""
+
+    @property
+    def behind(self) -> bool:
+        """Whether the store missed something that only a write of the whole
+        tree repairs."""
+        return False
+
+    def adopt(self, tree: TGFSMetadata) -> None:
+        """Go on with ``tree`` instead of the one that was loaded."""
+        self.metadata = tree
+
+    async def loaded_revision(self) -> Optional[float]:
+        """The date of what :meth:`init` loaded, when it can be told."""
+        if self.metadata is not None and self.metadata.revision is not None:
+            return self.metadata.revision
+        return await self.head_revision()
 
     async def head_revision(self) -> Optional[float]:
         """The revision the store would date its tree with, read cheaply.

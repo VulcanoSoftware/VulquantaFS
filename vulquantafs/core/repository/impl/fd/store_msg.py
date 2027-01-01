@@ -17,7 +17,9 @@ from vulquantafs.errors import (
     MessageNotFound,
     RpcTimeoutError,
     TechnicalError,
+    TemporaryError,
     is_store_outage,
+    is_unreachable,
 )
 from vulquantafs.reqres import MessageResp
 
@@ -74,6 +76,21 @@ def _bounded_read(
     return run()
 
 
+def _was_silent(ex: BaseException) -> bool:
+    """Whether ``ex`` is ``_bounded_read`` giving up on a store that did not
+    answer, rather than a failure the store or its client reported."""
+    return isinstance(ex, RpcTimeoutError) and isinstance(ex.__cause__, TimeoutError)
+
+
+# The stores that could not be asked, and whether that was for want of an
+# answer: only then does asking again help.
+Failures = Dict[str, bool]
+
+
+def _note_failure(failures: Failures, store_key: str, ex: Exception) -> None:
+    failures[store_key] = failures.get(store_key, False) or is_unreachable(ex)
+
+
 class StoreFDRepository(IFDRepository):
     """File descriptors as JSON text messages in a store.
 
@@ -93,6 +110,15 @@ class StoreFDRepository(IFDRepository):
         # full (``write_ack: cache``). Such a version is readable here and
         # nowhere else.
         self._local_versions = local_versions
+
+    def _note_primary_failure(self, ex: BaseException) -> None:
+        """Tell the breaker about a failed read of the primary."""
+        if self._mirror_group is None or not is_store_outage(ex):
+            return
+        if _was_silent(ex):
+            self._mirror_group.note_primary_silent()
+        else:
+            self._mirror_group.mark_primary_dead()
 
     def _readable_locally(self, version: TGFSFileVersion) -> bool:
         return (
@@ -206,7 +232,7 @@ class StoreFDRepository(IFDRepository):
         # acting store writes the descriptor and owns it in its place; the
         # backfill returns both to the primary once it is back.
         group = self._mirror_group
-        candidates = group.acting_candidates() if group is not None else []
+        candidates = group.descriptor_candidates() if group is not None else []
         if not (group and candidates and group.primary_dead()):
             try:
                 return await self._save_into(self._message_api, fd, fr, self.key)
@@ -218,16 +244,25 @@ class StoreFDRepository(IFDRepository):
                     f"primary store ({ex}); an acting store takes the write"
                 )
         last: Optional[Exception] = None
-        for ch in candidates:
-            try:
-                return await self._save_into(ch.store, fd, fr, ch.key, skip=ch.key)
-            except Exception as ex:
-                last = ex
-                logger.warning(
-                    f"Could not write the file descriptor of {fd.name} to the "
-                    f"acting store {ch.key}: {ex}"
-                )
-        raise last or TechnicalError(f"No store accepted the descriptor of {fd.name}")
+        try:
+            for ch in candidates:
+                try:
+                    return await self._save_into(ch.store, fd, fr, ch.key, skip=ch.key)
+                except Exception as ex:
+                    last = ex
+                    logger.warning(
+                        f"Could not write the file descriptor of {fd.name} to the "
+                        f"acting store {ch.key}: {ex}"
+                    )
+            raise last or TechnicalError(
+                f"No store accepted the descriptor of {fd.name}"
+            )
+        finally:
+            # However this ends -- success, failure, or cancelled while waiting --
+            # the kept error's traceback holds this frame: let go of it, or the
+            # two keep each other (and what the frame holds) alive until a full
+            # garbage collection.
+            last = None
 
     async def _save_into(
         self,
@@ -325,12 +360,13 @@ class StoreFDRepository(IFDRepository):
         return True
 
     async def _lookup_mirror_parts(
-        self, missing: List[Tuple[str, int]]
+        self, missing: List[Tuple[str, int]], unavailable: Failures
     ) -> Dict[Tuple[str, int], int]:
         """Fetch mirror copies of content messages, batched per channel.
 
         ``missing`` is a list of (store_key, message_id) pairs; the
         result maps each found pair to the document size of the copy.
+        Stores that could not be asked are added to ``unavailable``.
         """
         res: Dict[Tuple[str, int], int] = {}
         if not self._mirror_group:
@@ -348,6 +384,7 @@ class StoreFDRepository(IFDRepository):
                     timeout=PART_LOOKUP_TIMEOUT_S,
                 )
             except Exception as ex:
+                _note_failure(unavailable, store_key, ex)
                 logger.warning(
                     f"Could not check mirror store {store_key} for "
                     f"messages {mids}: {ex}"
@@ -358,9 +395,12 @@ class StoreFDRepository(IFDRepository):
                     res[(store_key, mid)] = message.document.size
         return res
 
-    async def _verify_replicas(self, version: TGFSFileVersion) -> bool:
+    async def _verify_replicas(
+        self, version: TGFSFileVersion, unavailable: Failures
+    ) -> bool:
         """Whether some replica of ``version`` is complete; fills in the
-        replica's part sizes when they were not recorded."""
+        replica's part sizes when they were not recorded. Stores that could
+        not be asked are added to ``unavailable``."""
         if not self._mirror_group:
             return False
         complete = False
@@ -375,6 +415,7 @@ class StoreFDRepository(IFDRepository):
                     timeout=PART_LOOKUP_TIMEOUT_S,
                 )
             except Exception as ex:
+                _note_failure(unavailable, store_key, ex)
                 logger.warning(
                     f"Could not check replica in store {store_key} for "
                     f"version {version.id}: {ex}"
@@ -388,7 +429,7 @@ class StoreFDRepository(IFDRepository):
 
     async def _acting_map(
         self, versions: List[TGFSFileVersion]
-    ) -> Tuple[Dict[Tuple[str, int], MessageResp], set[str]]:
+    ) -> Tuple[Dict[Tuple[str, int], MessageResp], Failures]:
         """Look up the parts of acting-owned versions in their stores.
 
         A version a failed-over write owns lives in a live mirror; its
@@ -397,7 +438,7 @@ class StoreFDRepository(IFDRepository):
         simply contributes nothing, like a mirror below.
         """
         if self._mirror_group is None:
-            return {}, set()
+            return {}, {}
         by_store: Dict[str, List[int]] = {}
         for version in versions:
             if version.owned_by(self.key):
@@ -411,7 +452,7 @@ class StoreFDRepository(IFDRepository):
                 mid for mid in version.message_ids if mid > 0
             )
         res: Dict[Tuple[str, int], MessageResp] = {}
-        unavailable: set[str] = set()
+        unavailable: Failures = {}
         for store_key, ids in by_store.items():
             api = self._mirror_group.store_for(store_key)
             if api is None:
@@ -423,7 +464,7 @@ class StoreFDRepository(IFDRepository):
                     timeout=PART_LOOKUP_TIMEOUT_S,
                 )
             except Exception as ex:
-                unavailable.add(store_key)
+                _note_failure(unavailable, store_key, ex)
                 logger.warning(
                     f"Could not check the acting store {store_key} for the "
                     f"parts it owns: {ex}"
@@ -435,6 +476,11 @@ class StoreFDRepository(IFDRepository):
     async def _validate_fv(
         self, fd: TGFSFileDesc, include_all_versions: bool
     ) -> TGFSFileDesc:
+        latest = fd.versions.get(fd.latest_version_id)
+        if latest is not None and latest.is_empty and not include_all_versions:
+            # Nothing to look up: the older versions are not asked for, and a
+            # store that does not answer must not make this one unreadable.
+            return self._point_at_readable(fd, True)
         versions = fd.get_versions(exclude_invalid=True)
 
         # Files in the channel may be deleted manually, so we need to check if the messages for the versions exist.
@@ -481,6 +527,9 @@ class StoreFDRepository(IFDRepository):
             # Nothing was verified against the owner; the stat writer and
             # the backfill must not take this read as complete.
             fd.complete = False
+        primary_suspect = (
+            self._mirror_group is not None and self._mirror_group.primary_suspect()
+        )
         try:
             file_messages = (
                 await _bounded_read(
@@ -488,7 +537,7 @@ class StoreFDRepository(IFDRepository):
                     self._message_api.get_messages(asked_ids),
                     timeout=(
                         UNREACHABLE_PROBE_TIMEOUT_S
-                        if primary_down
+                        if primary_suspect
                         else PART_LOOKUP_TIMEOUT_S
                     ),
                 )
@@ -499,8 +548,8 @@ class StoreFDRepository(IFDRepository):
             # primary stays "dead" for the full window after it recovered,
             # and every version that fully trusts its mirrors spends that
             # minute asking a mirror that just went down.
-            if primary_down and self._mirror_group is not None:
-                self._mirror_group.mark_primary_alive()
+            if asked_ids and primary_suspect and self._mirror_group is not None:
+                self._mirror_group.note_primary_read()
         except Exception as ex:
             # An unreachable primary (banned channel, network down) must
             # not make every file look invalid while a mirror has it: treat
@@ -512,10 +561,11 @@ class StoreFDRepository(IFDRepository):
                 f"Could not check the primary store for the parts of {fd.name}: "
                 f"{ex}; checking the mirrors"
             )
-            if is_store_outage(ex):
-                self._mirror_group.mark_primary_dead()
+            self._note_primary_failure(ex)
             file_messages = [None] * len(asked_ids)
             fd.complete = False
+            fd.content_unreachable = True
+            fd.unanswered |= is_unreachable(ex)
 
         message_map = {msg.message_id: msg for msg in file_messages if msg}
         acting_map, unavailable = await self._acting_map(versions)
@@ -535,6 +585,8 @@ class StoreFDRepository(IFDRepository):
             # went to. Anything else reads the mirrors.
             version.part_sizes = []
             primary_layout_ok = True
+            # The mirrors that could not be asked about this version.
+            failed: Failures = {}
             for j, message_id in enumerate(version.message_ids):
                 file_message = (
                     message_map.get(message_id)
@@ -556,7 +608,9 @@ class StoreFDRepository(IFDRepository):
                     for store_key, mirror_ids in version.mirrors.items()
                     if j < len(mirror_ids) and mirror_ids[j] > 0
                 ]
-                mirror_sizes = await self._lookup_mirror_parts(mirror_candidates)
+                mirror_sizes = await self._lookup_mirror_parts(
+                    mirror_candidates, failed
+                )
                 if mirror_sizes:
                     if not acting or (version.store, message_id) not in mirror_sizes:
                         logger.warning(
@@ -565,6 +619,8 @@ class StoreFDRepository(IFDRepository):
                             f"store, serving from mirror"
                         )
                     version.part_sizes.append(next(iter(mirror_sizes.values())))
+                    # Whoever was silent about this part is not needed for it.
+                    failed = dict.fromkeys(failed, False)
                     continue
 
                 primary_layout_ok = False
@@ -575,7 +631,7 @@ class StoreFDRepository(IFDRepository):
                 # A replica with its own layout still makes the version
                 # readable; the primary layout is marked unusable by
                 # leaving its part sizes empty.
-                if await self._verify_replicas(version):
+                if await self._verify_replicas(version, failed):
                     logger.warning(
                         f"{fd.name}@{version.id} has no complete aligned copy, "
                         f"serving from a replica"
@@ -583,10 +639,24 @@ class StoreFDRepository(IFDRepository):
                     version.part_sizes = []
                     version._size = INVALID_FILE_SIZE
                 else:
-                    if version.store in unavailable:
+                    if version.store in unavailable or failed:
+                        # A copy may well exist in a store that gave no
+                        # answer. Such a version must not count as deleted:
+                        # the heal would save the descriptor without it.
                         fd.complete = False
+                        fd.content_unreachable = True
+                        fd.unanswered |= any(failed.values()) or (
+                            version.store is not None
+                            and unavailable.get(version.store, False)
+                        )
                     logger.warning(
-                        f"File messages of {fd.name}@{version.id} not found in any store"
+                        f"File messages of {fd.name}@{version.id} "
+                        + (
+                            "could not be found: a store that may hold them "
+                            "does not answer"
+                            if fd.content_unreachable
+                            else "not found in any store"
+                        )
                     )
                     version.set_invalid()
             if version.is_valid():
@@ -607,9 +677,13 @@ class StoreFDRepository(IFDRepository):
         # (in memory only: the pointer is derived, never written). A
         # readable latest version is left alone, ties and all.
         def readable(version: TGFSFileVersion) -> bool:
-            return version.is_valid() or self._readable_locally(version)
+            return (
+                version.is_valid()
+                or version.is_empty
+                or self._readable_locally(version)
+            )
 
-        if any(self._readable_locally(v) for v in fd.get_versions()):
+        if any(v.is_empty or self._readable_locally(v) for v in fd.get_versions()):
             has_valid_version = True
         current = fd.versions.get(fd.latest_version_id)
         if current is None or not readable(current):
@@ -625,6 +699,8 @@ class StoreFDRepository(IFDRepository):
             return fd
         empty = TGFSFileDesc.empty(fd.name)
         empty.complete = fd.complete
+        empty.content_unreachable = fd.content_unreachable
+        empty.unanswered = fd.unanswered
         return empty
 
     async def _get_fd_text(self, fr: TGFSFileRef) -> Optional[str]:
@@ -636,7 +712,12 @@ class StoreFDRepository(IFDRepository):
         transient store problem into downloads of empty files.
         """
         message = None
-        failure: Optional[Exception] = None
+        # Only the description of a failure is kept: the error itself would
+        # hold this frame through its traceback (a cycle).
+        failure: Optional[str] = None
+        failure_cause: Optional[str] = None
+        # Whether a store that may have it gave no answer at all.
+        silent = False
         acting = (
             self._mirror_group.store_for(fr.store)
             if self._mirror_group is not None
@@ -657,7 +738,8 @@ class StoreFDRepository(IFDRepository):
                     )
                 )[0]
             except Exception as ex:
-                failure = ex
+                failure, failure_cause = str(ex), str(ex) or type(ex).__name__
+                silent = silent or is_unreachable(ex)
                 logger.warning(
                     f"Could not read file descriptor {fr.message_id} for "
                     f"{fr.name} from the acting store {fr.store}: {ex}"
@@ -672,7 +754,7 @@ class StoreFDRepository(IFDRepository):
         skip_primary = (
             self._mirror_group is not None
             and self._mirror_group.primary_dead()
-            and bool(fr.mirrors)
+            and any(mid > 0 for mid in fr.mirrors.values())
         )
         try:
             if acting is None and fr.owned_by(self.key) and not skip_primary:
@@ -692,13 +774,14 @@ class StoreFDRepository(IFDRepository):
                         timeout=(
                             UNREACHABLE_PROBE_TIMEOUT_S
                             if self._mirror_group is not None
-                            and self._mirror_group.primary_dead()
+                            and self._mirror_group.primary_suspect()
                             else PART_LOOKUP_TIMEOUT_S
                         ),
                     )
                 )[0]
         except Exception as ex:
-            failure = ex
+            failure, failure_cause = str(ex), str(ex) or type(ex).__name__
+            silent = silent or is_unreachable(ex)
             logger.warning(
                 f"Could not read file descriptor {fr.message_id} for "
                 f"{fr.name} from the primary store: {ex}"
@@ -708,21 +791,29 @@ class StoreFDRepository(IFDRepository):
             # descriptor, not with the store: taking the primary away from
             # every other file for a minute is how one bad id became a
             # wave of empty downloads.
-            if self._mirror_group and is_store_outage(ex):
-                self._mirror_group.mark_primary_dead()
+            self._note_primary_failure(ex)
 
         if message and message.text:
             # A primary that answers again ends its own outage: keeping the
             # breaker open after a successful read would send the next
             # files to mirrors that may just have gone down themselves.
             if self._mirror_group is not None:
-                self._mirror_group.mark_primary_alive()
+                self._mirror_group.note_primary_read()
             return message.text
 
         group = self._mirror_group
-        for store_key, mirror_mid in fr.mirrors.items():
+        # Copies that missed a change come last, and only when no store
+        # failed: they do not say what the file is now, but are better than
+        # nothing once the descriptor itself is gone.
+        for store_key, mirror_mid in sorted(
+            fr.mirrors.items(), key=lambda item: item[1] < 0
+        ):
             if group is None or (api := group.store_for(store_key)) is None:
                 continue
+            if mirror_mid < 0:
+                if failure is not None or skip_primary:
+                    break
+                mirror_mid = -mirror_mid
             try:
                 mirror_message = (
                     await _bounded_read(
@@ -733,6 +824,8 @@ class StoreFDRepository(IFDRepository):
                     )
                 )[0]
             except Exception as ex:
+                failure, failure_cause = str(ex), str(ex) or type(ex).__name__
+                silent = silent or is_unreachable(ex)
                 logger.warning(
                     f"Could not read FD mirror {mirror_mid} in store "
                     f"{store_key} for {fr.name}: {ex}"
@@ -744,7 +837,26 @@ class StoreFDRepository(IFDRepository):
                     f"store {store_key}"
                 )
                 return mirror_message.text
-        if fr.store is not None and fr.store != self.key:
+        if skip_primary and acting is None and fr.owned_by(self.key):
+            # No mirror had it either: the primary the breaker took away is
+            # the one place left, and it may have recovered already.
+            try:
+                message = (
+                    await _bounded_read(
+                        f"the read of file descriptor {fr.message_id} for {fr.name}",
+                        self._message_api.get_messages([fr.message_id]),
+                        timeout=UNREACHABLE_PROBE_TIMEOUT_S,
+                    )
+                )[0]
+            except Exception as ex:
+                failure, failure_cause = str(ex), str(ex) or type(ex).__name__
+                silent = silent or is_unreachable(ex)
+                message = None
+            if message and message.text:
+                if self._mirror_group is not None:
+                    self._mirror_group.note_primary_read()
+                return message.text
+        if fr.store is not None and fr.store != self.key and acting is None:
             # Nothing was even asked: the ref names a store this file system
             # does not have (a renamed or removed store). Say so instead of
             # leaving a bare "not found" and an empty file behind it.
@@ -754,9 +866,9 @@ class StoreFDRepository(IFDRepository):
                 f"read from {self.key}"
             )
         if failure is not None:
-            raise TechnicalError(
+            raise (TemporaryError if silent else TechnicalError)(
                 f"The file descriptor of {fr.name} could not be read: {failure}",
-                cause=str(failure) or type(failure).__name__,
+                cause=failure_cause,
             )
         return None
 
@@ -799,6 +911,8 @@ class StoreFDRepository(IFDRepository):
             )
             missing = TGFSFileDesc.empty(fr.name)
             missing.complete = False
+            missing.unreadable = True
+            missing.unanswered = isinstance(ex, TemporaryError)
             return missing
 
         if not text:

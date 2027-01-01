@@ -377,7 +377,12 @@ class TestDownloadsDuringAnOutage:
 
         assert fd.get_latest_version().part_sizes == [5]
         assert elapsed < 5
-        # A store that does not answer is a store that is down.
+        # Once is no outage yet, but the next question to it is a short one;
+        # a store that keeps silent is down.
+        assert not group.primary_dead() and group.primary_suspect()
+        monkeypatch.setattr(store_msg, "UNREACHABLE_PROBE_TIMEOUT_S", 0.05)
+        await repo.get(fr)
+        await repo.get(fr)
         assert group.primary_dead()
 
     @pytest.mark.asyncio

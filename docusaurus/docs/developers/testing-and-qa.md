@@ -102,7 +102,37 @@ Fault injection is a set of method names: `store.fail.add("download_file")` make
 
 ---
 
-## 3. Static Typechecking with `mypy`
+## 3. System Tests (`tests/system/`)
+
+The unit tests prove each part by itself. The system tests start the **whole server in its own process**, real protocols, journals, queue and metadata store included, and only replace the outside world: `tests/system/world.py` plays Telegram, Discord, GitHub and GitLab over HTTP. What such a service accepted survives a killed server, and it can be made slow, unreliable or silent while transfers run.
+
+| File | What it does |
+| :--- | :--- |
+| `test_busy_server.py` | Many files at once over WebDAV and SFTP while a service goes away; checks every byte, every listing, and that each store alone holds everything afterwards |
+| `test_power_cut.py` | Kills the server (`SIGKILL`) in the middle of its work, several times; what a client was told is done must still be there |
+| `test_random_operations.py` | Random operations by several clients, compared with a plain dictionary |
+| `test_metadata_outage.py` | Changes files and folders while GitHub or GitLab refuses, hangs, reports a broken storage or limits requests, and kills the server on top |
+| `test_real_clients.py` | `rclone` (copy, check, sync, move) and the WebDAV compliance suite `litmus` |
+| `test_impatient_client.py` | A client that gives up after 20 seconds without a byte, as FileZilla does, while stores are slow or away |
+| `test_downloads.py` | Ranges, empty files and dates in WebDAV answers |
+| `test_endurance.py` | Ordinary work for as long as you ask, watching memory and open files |
+
+```bash
+export VULQUANTAFS_DATA_DIR=. VULQUANTAFS_CONFIG_FILE=config-test.yaml
+poetry run pytest tests/system                    # about half an hour
+VULQUANTAFS_TEST_SEEDS="41 42" poetry run pytest tests/system/test_random_operations.py
+VULQUANTAFS_ENDURANCE_MINUTES=60 poetry run pytest -s tests/system/test_endurance.py
+```
+
+Random operations and power cuts run for four places to keep the metadata: GitHub, GitHub with a copy on GitLab, GitLab with a copy on GitHub, and GitLab alone.
+
+`rclone` and `litmus` are skipped when they are not installed. Every push runs these tests next to the unit tests; the *Endurance* workflow runs an hour of work and twenty new seeds every night, and can be started by hand. The fake services know nothing of the real ones' quirks, so the [manual procedure](./endurance-and-failover-testing.md) stays worthwhile before a release.
+
+`litmus` has two suites that are left out: locks are only pretended (a `LOCK` always succeeds), and properties of a client's own are not stored.
+
+---
+
+## 4. Static Typechecking with `mypy`
 
 VulquantaFS uses strict `mypy` configuration for full static type coverage:
 
@@ -116,7 +146,7 @@ Ensure no type errors (`Success: no issues found in XX source files`) remain.
 
 ---
 
-## 4. Linting & Code Style with `ruff`
+## 5. Linting & Code Style with `ruff`
 
 VulquantaFS uses **Ruff** for fast linting and code formatting:
 
@@ -133,7 +163,7 @@ make ruff
 
 ---
 
-## 5. Docker Smoke Check Script (`scripts/docker_smoke_check.py`)
+## 6. Docker Smoke Check Script (`scripts/docker_smoke_check.py`)
 
 To verify that a built Docker image or container starts properly and serves SFTP/WebDAV requests:
 

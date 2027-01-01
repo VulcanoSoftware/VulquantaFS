@@ -429,3 +429,36 @@ class TestStagingDiskFull:
         await handle.close()
 
         assert ops.digests == {"/file.bin": digest_of(payload)}
+
+
+class TestBusyStores:
+    async def test_a_store_that_confirms_slowly_does_not_silence_the_client(
+        self, tmp_path, monkeypatch
+    ):
+        """Two 10 MB parts on their way to Discord took more than the 20
+        seconds after which the client called the upload dead."""
+        from vulquantafs.utils import trickle
+
+        monkeypatch.setattr(trickle, "TRICKLE_INTERVAL_S", 0.02)
+        monkeypatch.setattr(trickle, "TRICKLE_BACKLOG_BYTES", 10 * CHUNK)
+        gate = asyncio.Event()
+        ops = CollectingOps(gate=gate)
+        handle = WriteHandle(ops.as_mock(), "/f", 0, str(tmp_path))
+        payload = random.Random(1).randbytes(30 * CHUNK)
+        acknowledged = 0
+
+        async def client():
+            nonlocal acknowledged
+            for i in range(30):
+                await handle.write(i * CHUNK, payload[i * CHUNK : (i + 1) * CHUNK])
+                acknowledged += 1
+
+        writing = asyncio.create_task(client())
+        await asyncio.sleep(0.09)
+        assert 2 <= acknowledged <= 6
+        await asyncio.sleep(0.5)
+        assert acknowledged == 10  # memory stays bounded
+        gate.set()
+        await asyncio.wait_for(writing, 5)
+        await handle.close()
+        assert ops.digests["/f"] == hashlib.sha256(payload).hexdigest()

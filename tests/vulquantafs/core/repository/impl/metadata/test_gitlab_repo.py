@@ -164,9 +164,16 @@ class TestPush:
         with pytest.raises(MetadataNotInitialized):
             await repo.push()
 
-    async def test_the_first_push_creates_the_document(self):
+    @pytest.mark.parametrize(
+        "missing",
+        [
+            (404, ""),
+            (400, """{"message":"A file with this name doesn't exist"}"""),
+        ],
+    )
+    async def test_the_first_push_creates_the_document(self, missing):
         def handler(m, u, j):
-            return (404, "") if m == "PUT" else (201, "{}")
+            return missing if m == "PUT" else (201, "{}")
 
         session = FakeGitlabSession(handler)
         repo = repository(session)
@@ -359,11 +366,7 @@ class TestReplicationBackup:
             lambda m, u, j: (
                 200,
                 json.dumps(
-                    {
-                        "content": base64.b64encode(
-                            base64.b64encode(payload)
-                        ).decode()
-                    }
+                    {"content": base64.b64encode(base64.b64encode(payload)).decode()}
                 ),
             )
         )

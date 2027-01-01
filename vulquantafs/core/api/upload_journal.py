@@ -49,7 +49,8 @@ class UploadJournal:
             self._db = db
         return self._db
 
-    def add(self, ref: TGFSFileRef) -> int:
+    def add(self, ref: TGFSFileRef, replacing: Iterable[int] = ()) -> int:
+        """Record ``ref``, in the place of what these entries recorded."""
         payload = json.dumps(
             [
                 ref.location.absolute_path,
@@ -67,6 +68,9 @@ class UploadJournal:
             conn = db.execute("INSERT INTO uploads(payload) VALUES (?)", (payload,))
             if conn.lastrowid is None:
                 raise sqlite3.DatabaseError("The upload journal did not record an ID")
+            db.executemany(
+                "DELETE FROM uploads WHERE id = ?", ((id_,) for id_ in replacing)
+            )
             return conn.lastrowid
 
     def load(self) -> list[UploadRecord]:

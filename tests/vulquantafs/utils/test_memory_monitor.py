@@ -97,3 +97,15 @@ def test_a_bytesio_sharing_its_payload_is_measured_by_the_payload():
 
     assert memory_monitor._buffer_size(shared) >= len(payload)
     assert shared.tell() == 0
+
+
+def test_a_closed_bytesio_does_not_break_the_description():
+    """A closed BytesIO raised ValueError and the whole description of the
+    memory use was lost (four times in one real run)."""
+    import io
+
+    from vulquantafs.utils.memory_monitor import _buffer_size
+
+    buf = io.BytesIO(b"x" * 10)
+    buf.close()
+    assert _buffer_size(buf) == 0

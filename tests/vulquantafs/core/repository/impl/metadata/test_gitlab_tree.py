@@ -644,7 +644,9 @@ class TestFacade:
             for _, url, params, _ in gitlab.requests
             if url.endswith("repository/tree") and params.get("page")
         ]
-        assert pages == [1, 2, 3]
+        # Page 1 first (it reports the count); the rest go out together, so
+        # their order is up to the threads.
+        assert pages[0] == 1 and sorted(pages) == [1, 2, 3]
         assert len(tree.tree) == 250
         assert {e.path for e in tree.tree} == {f"f{i}.123" for i in range(250)}
 

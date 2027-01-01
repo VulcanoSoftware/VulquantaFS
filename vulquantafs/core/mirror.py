@@ -57,12 +57,26 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, AsyncGenerator, Dict, List, Literal, Optional
+from typing import (
+    TYPE_CHECKING,
+    AsyncGenerator,
+    Dict,
+    Iterable,
+    List,
+    Literal,
+    Optional,
+    Tuple,
+)
 
 from vulquantafs.backends.base import IStore
 from vulquantafs.core.tee import TeeBranch, TeeFileMessage, TeeUpload
 from vulquantafs.errors import MessageNotFound, TechnicalError
-from vulquantafs.reqres import FileMessageFromStream, Replica, UploadableFileMessage
+from vulquantafs.reqres import (
+    FileMessageFromStream,
+    Replica,
+    SentFileMessage,
+    UploadableFileMessage,
+)
 
 if TYPE_CHECKING:
     from vulquantafs.core.local_cache import VersionBytes, VersionCache
@@ -75,7 +89,28 @@ MIRROR_MODES: tuple[MirrorMode, ...] = ("auto", "forward", "reupload")
 
 # How long reads prefer the mirrors after a primary-store failure.
 PRIMARY_DEAD_SECONDS = 60.0
+# How long uploads do not wait for a store that was late with a small one.
+OVERDUE_SECONDS = 30.0
+SMALL_UPLOAD_BYTES = 8 * 1024 * 1024
+# The same for a primary that works but fell behind its mirrors.
+PRIMARY_SLOW_SECONDS = 20.0
+# One read without an answer in time says little: a single bot connection
+# can hang while the store is fine. This many within the window, with no
+# success in between, count as an outage.
+PRIMARY_SILENCES = 3
+PRIMARY_SILENCE_WINDOW_S = 30.0
 TEE_DESCRIPTOR_TIMEOUT_S = 8.0
+# A copy that re-partitions a version uploads about this much at a time, so
+# an interrupted one continues at the last finished segment.
+REPLICA_SEGMENT_BYTES = 200_000_000
+# How many interrupted copies are remembered; only large files have one.
+MAX_PARTIAL_REPLICAS = 64
+
+
+def _segment_bytes(max_part_bytes: int) -> int:
+    """The segment size for a store: a whole number of its full parts, so
+    the copy is cut exactly as one upload would have cut it."""
+    return max(1, REPLICA_SEGMENT_BYTES // max_part_bytes) * max_part_bytes
 
 
 @dataclass
@@ -122,8 +157,18 @@ class MirrorGroup:
         self._strict = strict
         self._by_key = {ch.key: ch for ch in stores}
         self._primary_dead_until = 0.0
+        self._primary_silences: List[float] = []
         self._bound_mirror_descriptors = tee and not strict
         self._fd_mirror_dead_until: Dict[str, float] = {}
+        # Mirrors whose last content upload failed, until when: a write
+        # skips a dead primary only while some acting store may take it.
+        self._content_dead_until: Dict[str, float] = {}
+        self._overdue_until: Dict[str, float] = {}
+        # Interrupted copies: the messages already uploaded, by target store,
+        # source store and source messages.
+        self._partial_replicas: Dict[
+            Tuple[str, str, Tuple[int, ...]], List[SentFileMessage]
+        ] = {}
 
     @property
     def primary(self) -> IStore:
@@ -150,8 +195,31 @@ class MirrorGroup:
 
     # -- primary health (read-path circuit breaker) ------------------------
 
-    def mark_primary_dead(self) -> None:
-        self._primary_dead_until = time.monotonic() + PRIMARY_DEAD_SECONDS
+    def mark_primary_dead(self, seconds: Optional[float] = None) -> None:
+        self._primary_dead_until = time.monotonic() + (
+            PRIMARY_DEAD_SECONDS if seconds is None else seconds
+        )
+
+    def note_primary_silent(self) -> None:
+        """A read of the primary got no answer in time.
+
+        Opening the breaker on the first one sent every upload of the next
+        minute to the mirror because one connection had hung."""
+        now = time.monotonic()
+        self._primary_silences = [
+            t for t in self._primary_silences if now - t < PRIMARY_SILENCE_WINDOW_S
+        ]
+        self._primary_silences.append(now)
+        if len(self._primary_silences) >= PRIMARY_SILENCES:
+            self._primary_silences.clear()
+            self.mark_primary_dead()
+
+    def primary_suspect(self) -> bool:
+        """Dead, or silent a moment ago: worth only a short question."""
+        return self.primary_dead() or any(
+            time.monotonic() - t < PRIMARY_SILENCE_WINDOW_S
+            for t in self._primary_silences
+        )
 
     def mark_primary_alive(self) -> None:
         """A write into the primary just succeeded: drop the breaker.
@@ -159,20 +227,91 @@ class MirrorGroup:
         The backfill proves the primary is back before the 60 seconds
         are up, and saves the second-guessing of every later write."""
         self._primary_dead_until = 0.0
+        self._primary_silences.clear()
+
+    def note_primary_read(self) -> None:
+        """A read of the primary was answered: drop the breaker as well, but
+        keep the silences. The answer may have come from the message cache,
+        which says nothing about whether the store can be reached."""
+        self._primary_dead_until = 0.0
 
     def primary_dead(self) -> bool:
         return time.monotonic() < self._primary_dead_until
 
     # -- write failover (acting store) -----------------------------------
 
+    def mark_store_dead(self, key: str) -> None:
+        """A content upload into mirror ``key`` just failed."""
+        self._content_dead_until[key] = time.monotonic() + PRIMARY_DEAD_SECONDS
+
+    def mark_store_alive(self, key: str) -> None:
+        """A content upload into mirror ``key`` just succeeded."""
+        self._content_dead_until.pop(key, None)
+
+    def note_upload_end(
+        self, keys: Iterable[str], late: Iterable[str], size: int
+    ) -> None:
+        """Which stores of an upload were ``late`` with the last of it. Only
+        a small file says that a store does not answer: the end of a big one
+        takes long over a slow uplink too."""
+        missed, overdue = set(late), self.overdue
+        for key in keys:
+            if key not in missed:
+                self._overdue_until.pop(key, None)
+            # Not longer for one that already was: it gets the whole grace
+            # again after that time, to see whether it is back.
+            elif size <= SMALL_UPLOAD_BYTES and key not in overdue:
+                self._overdue_until[key] = time.monotonic() + OVERDUE_SECONDS
+
+    @property
+    def overdue(self) -> set[str]:
+        """The stores that the next uploads do not wait for: every one of
+        them would take the whole grace while such a store is away."""
+        now = time.monotonic()
+        return {key for key, until in self._overdue_until.items() if now < until}
+
+    def store_dead(self, key: str) -> bool:
+        return time.monotonic() < self._content_dead_until.get(key, 0.0)
+
     def acting_candidates(self) -> List[MirrorStore]:
         """The stores a write falls back to while the primary is dead.
 
-        Mirrors in configuration order; the caller tries them one by one
-        and raises when none of them accepts the write either. A file
-        system without mirrors has no acting store: its writes fail as
-        they always did.
+        Mirrors in configuration order, without those whose last content
+        upload failed within the breaker window; a write goes to the first
+        (``acting_store``). When every mirror is down too (none left),
+        ``acting_store`` picks the store that failed longest ago, the
+        primary included -- skipping every store would fail the write for
+        certain, while one may well take it. A file system without mirrors
+        has no acting store: its writes fail as they always did.
         """
+        return [ch for ch in self._stores if not self.store_dead(ch.key)]
+
+    def acting_store(self) -> Optional[MirrorStore]:
+        """The one store a write goes to while the primary is dead, decided
+        before the first byte is read (a failed upload cannot be handed on).
+
+        The first live mirror; when every mirror failed recently too, the
+        one whose failure came before the primary's, longest ago -- it has
+        had longer to recover than the primary (the windows are equally
+        long). ``None`` when the primary failed longest ago: the write then
+        tries the primary after all rather than failing for certain.
+        """
+        live = self.acting_candidates()
+        if live:
+            return live[0]
+        older = [
+            ch
+            for ch in self._stores
+            if self._content_dead_until.get(ch.key, 0.0) < self._primary_dead_until
+        ]
+        if not older:
+            return None
+        return min(older, key=lambda ch: self._content_dead_until.get(ch.key, 0.0))
+
+    def descriptor_candidates(self) -> List[MirrorStore]:
+        """The stores a descriptor write falls back to: every mirror. A
+        failed *content* upload says nothing about whether a store takes a
+        small text message, so the content cooldown does not apply here."""
         return list(self._stores)
 
     # -- content parts -----------------------------------------------------
@@ -184,14 +323,17 @@ class MirrorGroup:
     def missing_fd_stores(
         self, owned_store: Optional[str], recorded: Dict[str, int]
     ) -> List[str]:
-        """Mirror stores that hold no copy of a file's descriptor.
+        """Stores that hold no copy of a file's descriptor.
 
-        ``recorded`` is the file ref's ``mirrors`` map; the store the
-        descriptor itself lives in counts as having it."""
+        ``recorded`` is the file ref's ``mirrors`` map, in which a negative
+        id is a copy that missed a change; the store the
+        descriptor itself lives in counts as having it. When that is a
+        mirror, because the primary refused the write, the primary is one of
+        the stores without: the file cannot be read while that mirror is
+        down, however many copies of its content there are."""
         have = {key for key, mid in recorded.items() if mid > 0}
-        if owned_store:
-            have.add(owned_store)
-        return [key for key in self.store_keys if key not in have]
+        have.add(owned_store or self.primary.key)
+        return [key for key in (self.primary.key, *self.store_keys) if key not in have]
 
     async def mirror_parts(
         self,
@@ -226,7 +368,13 @@ class MirrorGroup:
                 continue
             try:
                 if sizes is None or len(sizes) != len(message_ids):
+                    # Reads the source: a failure here says nothing about
+                    # the mirror, so it does not start the mirror's cooldown.
                     sizes = await self._part_sizes(source, message_ids)
+            except Exception as ex:
+                self._handle_write_error(ch.key, "content parts", ex)
+                continue
+            try:
                 if self._fits_aligned(ch.store, source, sizes):
                     res.mirrors[ch.key] = await self._copy_to(
                         ch, source, message_ids, sizes, cache, name
@@ -236,7 +384,11 @@ class MirrorGroup:
                         ch, source, message_ids, sizes, cache, name
                     )
                 self._fd_mirror_dead_until.pop(ch.key, None)
+                self.mark_store_alive(ch.key)
             except Exception as ex:
+                # A failed copy into the mirror: no acting store for the
+                # next writes either, like a failed acting upload.
+                self.mark_store_dead(ch.key)
                 self._handle_write_error(ch.key, "content parts", ex)
         return res
 
@@ -291,10 +443,24 @@ class MirrorGroup:
                 stream = branch.stream()
                 try:
                     msg = FileMessageFromStream.new(stream=stream, size=size, name=name)
-                    msg.failover = branch.has_alternative
                     sent = await ch.store.upload(msg)
+                except Exception as ex:
+                    if not branch.too_slow:
+                        # Said here, not only when the whole upload is over:
+                        # that can be an hour later for a large file.
+                        logger.warning(
+                            "Mirror store %s failed during upload of %s after "
+                            "%d bytes: %s",
+                            ch.key,
+                            name,
+                            message.fed,
+                            ex,
+                        )
+                        self.mark_store_dead(ch.key)
+                    raise
                 finally:
                     await stream.aclose()
+                self.mark_store_alive(ch.key)
                 return Replica(
                     message_ids=[m.message_id for m in sent],
                     part_sizes=[m.size for m in sent],
@@ -333,7 +499,12 @@ class MirrorGroup:
         a replica, independent of the primary (write-back distribution)."""
         from vulquantafs.core.local_cache import FileMessageFromCache
 
-        sent = await target.store.upload(FileMessageFromCache.new(local, name))
+        try:
+            sent = await target.store.upload(FileMessageFromCache.new(local, name))
+        except Exception:
+            self.mark_store_dead(target.key)
+            raise
+        self.mark_store_alive(target.key)
         return Replica(
             message_ids=[m.message_id for m in sent],
             part_sizes=[m.size for m in sent],
@@ -506,77 +677,112 @@ class MirrorGroup:
         happen fills the cache on the way when the cache keeps entries.
         """
         total = sum(part_sizes)
+        # The messages of an earlier attempt that was cut short. Their ids
+        # are recorded nowhere else yet, so nothing can have deleted them.
+        checkpoint = (target.key, source.key, tuple(message_ids))
+        sent = self._partial_replicas.pop(checkpoint, [])
+        done = sum(part.size for part in sent)
+        if sent:
+            logger.info(
+                "Continuing the copy into store %s at %d of %d bytes",
+                target.key,
+                done,
+                total,
+            )
         local = cache.local() if cache is not None else None
-        filler = cache.filler() if cache is not None and local is None else None
-        read = 0
+        filler = (
+            cache.filler() if cache is not None and local is None and not sent else None
+        )
+        segment = _segment_bytes(target.store.caps.max_part_bytes)
         last_progress = time.monotonic()
 
-        async def content() -> AsyncGenerator[bytes, None]:
-            nonlocal read, last_progress
+        async def content(begin: int, end: int) -> AsyncGenerator[bytes, None]:
+            """The bytes ``begin`` up to, not including, ``end``."""
+            nonlocal last_progress
             if local is not None:
-                async for chunk in local.read(0, total - 1):
-                    read += len(chunk)
+                async for chunk in local.read(begin, end - 1):
                     yield chunk
                 return
+            offset = 0
             for mid, size in zip(message_ids, part_sizes):
-                if size <= 0:
+                first, last = max(begin - offset, 0), min(end - offset, size)
+                offset += size
+                if first >= last:
                     continue
-                resp = await source.download_file(mid, 0, size - 1)
+                wanted = last - first
+                resp = await source.download_file(mid, first, last - 1)
                 part_read = 0
                 try:
                     async for chunk in resp.chunks:
                         part_read += len(chunk)
-                        if part_read > size:
+                        if part_read > wanted:
                             raise TechnicalError(
-                                f"Store {source.key} returned more than {size} "
+                                f"Store {source.key} returned more than {wanted} "
                                 f"bytes for message {mid}"
                             )
                         if filler is not None:
                             await filler.write(chunk)
-                        read += len(chunk)
-                        if restoring_version is not None:
-                            now = time.monotonic()
-                            if now - last_progress >= 30:
-                                logger.info(
-                                    "Restoring version %s to %s: read %d/%d bytes "
-                                    "from %s",
-                                    restoring_version,
-                                    target.key,
-                                    read,
-                                    total,
-                                    source.key,
-                                )
-                                last_progress = now
+                        now = time.monotonic()
+                        if restoring_version is not None and now - last_progress >= 30:
+                            logger.info(
+                                "Restoring version %s to %s: read %d/%d bytes from %s",
+                                restoring_version,
+                                target.key,
+                                offset - size + first + part_read,
+                                total,
+                                source.key,
+                            )
+                            last_progress = now
                         yield chunk
-                    if part_read != size:
+                    if part_read != wanted:
                         raise TechnicalError(
-                            f"Store {source.key} returned {part_read} of {size} "
+                            f"Store {source.key} returned {part_read} of {wanted} "
                             f"bytes for message {mid}"
                         )
                 finally:
                     if (aclose := getattr(resp.chunks, "aclose", None)) is not None:
                         await aclose()
 
-        stream = content()
-        file_msg = FileMessageFromStream.new(
-            stream=stream,
-            size=total,
-            # The store numbers its parts exactly like the original write.
-            name=name or f"replica-{message_ids[0]}",
-        )
-        file_msg.background = restoring_version is not None
         try:
-            sent = await target.store.upload(file_msg)
+            # A large version goes in segments: a failure then costs the
+            # segment it happened in, not the hours before it.
+            while True:
+                end = min(done + segment, total)
+                stream = content(done, end)
+                file_msg = FileMessageFromStream.new(
+                    stream=stream,
+                    size=end - done,
+                    # The store numbers its parts exactly like the original
+                    # write.
+                    name=name or f"replica-{message_ids[0]}",
+                )
+                file_msg.first_part = len(sent) + 1
+                file_msg.background = restoring_version is not None
+                try:
+                    parts = await target.store.upload(file_msg)
+                finally:
+                    # The target reads exactly the segment's bytes and leaves
+                    # the generator suspended; close it so its downloads are
+                    # released.
+                    await stream.aclose()
+                if sum(part.size for part in parts) != end - done:
+                    raise TechnicalError(
+                        f"Store {target.key} did not copy the complete "
+                        f"{total}-byte version"
+                    )
+                sent = [*sent, *parts]
+                done = end
+                if done >= total:
+                    break
+        except BaseException:
+            if sent:
+                self._partial_replicas[checkpoint] = sent
+                while len(self._partial_replicas) > MAX_PARTIAL_REPLICAS:
+                    self._partial_replicas.pop(next(iter(self._partial_replicas)))
+            raise
         finally:
-            # The target reads exactly ``total`` bytes and leaves the
-            # generator suspended; close it so its downloads are released.
-            await stream.aclose()
             if filler is not None:
                 await filler.close()
-        if read != total or sum(part.size for part in sent) != total:
-            raise TechnicalError(
-                f"Store {target.key} did not copy the complete {total}-byte version"
-            )
         return Replica(
             message_ids=[m.message_id for m in sent],
             part_sizes=[m.size for m in sent],
@@ -593,16 +799,21 @@ class MirrorGroup:
         """Send or update the FD text message in every mirror store.
 
         Returns the map of current FD message ids per store: existing
-        entries merged with this round's successful writes, so a store
-        that fails transiently keeps its (stale but recoverable) copy.
+        entries merged with this round's successful writes. A store that
+        did not take the text keeps its message under the negative of its id:
+        a copy that is out of date, which counts as missing (see
+        :meth:`missing_fd_stores`) until a later write reaches it.
         With ``skip`` the write failover leaves out the store that holds
         the descriptor itself: it would receive the same text twice.
         """
         res: Dict[str, int] = dict(existing or {})
         for ch in self._stores:
-            if ch.key == skip or time.monotonic() < self._fd_mirror_dead_until.get(
-                ch.key, 0
-            ):
+            if ch.key == skip:
+                continue
+            mid = abs(res.get(ch.key, 0))
+            if mid:
+                res[ch.key] = -mid
+            if time.monotonic() < self._fd_mirror_dead_until.get(ch.key, 0):
                 continue
             try:
                 # A failed optional mirror may not block the authoritative
@@ -611,7 +822,7 @@ class MirrorGroup:
                 async with asyncio.timeout(
                     TEE_DESCRIPTOR_TIMEOUT_S if self._bound_mirror_descriptors else None
                 ):
-                    if mid := res.get(ch.key):
+                    if mid:
                         try:
                             res[ch.key] = await ch.store.edit_message_text(
                                 message_id=mid, message=text

@@ -88,7 +88,8 @@ def _buffer_size(obj: object) -> int:
             # with the BytesIO, which is the case worth finding.
             size = max(size, obj.getbuffer().nbytes)
         return size
-    except TypeError:
+    except (TypeError, ValueError):
+        # ValueError: a closed BytesIO has no buffer left to measure.
         return 0
 
 

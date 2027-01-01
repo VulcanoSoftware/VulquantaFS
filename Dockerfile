@@ -36,7 +36,14 @@ COPY --from=builder /usr/local/bin /usr/local/bin
 # Copy application code
 COPY vulquantafs/ ./vulquantafs/
 COPY asgidav/ ./asgidav/
-COPY main.py ./
+COPY main.py pyproject.toml ./
+
+# Shown in the startup report; docker-publish.yml passes them. Without them
+# the version still comes from pyproject.toml and the commit reads "unknown".
+ARG VULQUANTAFS_COMMIT=""
+ARG VULQUANTAFS_BUILD=""
+ENV VULQUANTAFS_COMMIT=${VULQUANTAFS_COMMIT}
+ENV VULQUANTAFS_BUILD=${VULQUANTAFS_BUILD}
 
 # Create non-root user
 RUN useradd --create-home --shell /bin/bash vulquantafs
@@ -52,6 +59,8 @@ EXPOSE 2222
 # -- without it, `--user <uid with no passwd entry>` makes Python's expanduser
 # return "~/.vulquantafs" literally and the config is looked for under /app/~/.vulquantafs.
 ENV VULQUANTAFS_DATA_DIR=/home/vulquantafs/.vulquantafs
+# Lets the proxy check explain that 127.0.0.1 is the container, not the host.
+ENV VULQUANTAFS_IN_CONTAINER=1
 # glibc gives every thread its own malloc arena; with a dozen bot and writer
 # threads the freed memory stays scattered across them and the resident size
 # climbs without a leak. Two arenas keep it compact.

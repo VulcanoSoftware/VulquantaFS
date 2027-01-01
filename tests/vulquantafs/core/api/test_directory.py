@@ -46,7 +46,7 @@ class TestDirectoryApi:
         empty_dir = TGFSDirectory.root_dir()
         await dir_api.rm_empty(empty_dir)
 
-        mock_metadata_api.push.assert_called_once()
+        mock_metadata_api.push_folders.assert_called_once()
         mock_file_api.collect_deletable_message_ids.assert_not_called()
         mock_message_api.delete_messages.assert_not_called()
 
@@ -87,7 +87,7 @@ class TestDirectoryApi:
         collected = mock_file_api.collect_deletable_message_ids.call_args[0][0]
         assert sorted(fr.message_id for fr in collected) == [10, 20]
 
-        mock_metadata_api.push.assert_called_once()
+        mock_metadata_api.push_folders.assert_called_once()
         mock_message_api.delete_messages.assert_called_once()
         deleted = mock_message_api.delete_messages.call_args[0][0]
         assert sorted(deleted) == [10, 20, 100, 101, 200]
@@ -110,7 +110,7 @@ class TestDirectoryApi:
         assert src.find_dirs() == []
         # The subtree still points at the very same descriptor message.
         assert moved_me.find_file("inner.txt").message_id == 20
-        mock_metadata_api.push.assert_called_once()
+        mock_metadata_api.push_folders.assert_called_once()
         mock_message_api.delete_messages.assert_not_called()
 
     @pytest.mark.asyncio

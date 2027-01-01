@@ -489,10 +489,15 @@ class TestStreamedUpload:
             "vulquantafs.backends.telegram.store.FileUploader", side_effect=build
         )
         file_msg = StreamedMockFileMessage("big.bin", STREAM_PART_SIZE + 5)
+        file_msg.has_other_copy = lambda: False
 
         result = await store.upload(file_msg)
 
         assert len(result) == 2
+        # How long to wait for a silent Telegram depends on both.
+        parts = [call.args[1] for call in uploader_cls.call_args_list]
+        assert all(part.has_other_copy is file_msg.has_other_copy for part in parts)
+        assert [part.sent_before for part in parts] == [0, STREAM_PART_SIZE]
         names = [call.args[1].name for call in uploader_cls.call_args_list]
         assert names == ["[part1]big.bin", "[part2]big.bin"]
 

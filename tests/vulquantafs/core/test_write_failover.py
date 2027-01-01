@@ -504,7 +504,9 @@ class TestWriteFailover:
         config = Config.from_dict(raw)
         mocker.patch.object(TransferConfig, "tee_buffer_bytes", 4096)
         mocker.patch.object(TransferConfig, "parallel_download_threshold_bytes", 8192)
-        mocker.patch("vulquantafs.backends.discord.store.LIVE_PART_TIMEOUT_S", 0.15)
+        mocker.patch("vulquantafs.core.tee.STALL_LIMIT_S", 0.15)
+        mocker.patch("vulquantafs.core.tee.STALL_CHECK_S", 0.02)
+        mocker.patch("vulquantafs.core.repository.impl.file_content.TEE_GRACE_S", 0.15)
         mocker.patch("vulquantafs.core.multisource.PIECE_FAILOVER_TIMEOUT_S", 0.15)
         mocker.patch(
             "vulquantafs.core.repository.impl.file_content.PIECE_FAILOVER_TIMEOUT_S",
@@ -860,6 +862,135 @@ class TestWriteFailover:
 
         stream = await client.file_api.retrieve(fr, 0, -1, "a.txt")
         assert b"".join([chunk async for chunk in stream]) == b"data"
+
+    async def test_with_every_mirror_down_too_the_write_tries_the_primary(self):
+        """The breaker skips a dead primary only while an acting store may
+        take the write. A mirror whose upload just failed is no candidate:
+        with none left, the write goes to the primary after all (which may
+        well be back) instead of failing for certain."""
+        client, tg, dc, _ = await make_client()
+        root = tree(client)
+        tg.fail = set(PRIMARY_DOWN)
+        with pytest.raises(TechnicalError):
+            await client.file_api.upload(
+                root, FileMessageFromBuffer.new(buffer=b"one", name="a.txt")
+            )
+        group = client.mirror_group
+        assert group is not None and group.primary_dead()
+
+        # The primary recovers, the mirror goes down: the acting store
+        # refuses the next write and is marked down itself.
+        tg.fail = set()
+        # The mirror is down completely, text operations included.
+        dc.fail = set(PRIMARY_DOWN)
+        with pytest.raises(Exception):
+            await client.file_api.upload(
+                root, FileMessageFromBuffer.new(buffer=b"two", name="a.txt")
+            )
+        assert group.store_dead(dc.key)
+        assert group.acting_candidates() == []
+
+        # Now the write goes to the primary and succeeds there.
+        await client.file_api.upload(
+            root, FileMessageFromBuffer.new(buffer=b"three", name="a.txt")
+        )
+        fr = root.find_file("a.txt")
+        assert fr is not None
+        version = (await client.file_api.desc(fr)).get_latest_version()
+        assert version.store in (None, "", tg.key)
+        stream = await client.file_api.retrieve(fr, 0, -1, "a.txt")
+        assert b"".join([chunk async for chunk in stream]) == b"three"
+
+    async def test_a_mirror_that_failed_before_the_primary_is_tried_first(self):
+        """Every store cooling down: a mirror whose failure came before the
+        primary's has had longer to recover, so the write tries it rather
+        than going straight to the primary that failed last."""
+        client, tg, dc, _ = await make_client()
+        root = tree(client)
+        group = client.mirror_group
+        assert group is not None
+        group.mark_primary_dead()
+        group._content_dead_until[dc.key] = group._primary_dead_until - 5
+        assert group.acting_candidates() == []
+        acting = group.acting_store()
+        assert acting is not None and acting.key == dc.key
+        tg.fail = set(PRIMARY_DOWN)
+
+        await client.file_api.upload(
+            root, FileMessageFromBuffer.new(buffer=b"data", name="a.txt")
+        )
+
+        fr = root.find_file("a.txt")
+        assert fr is not None and fr.store == dc.key
+        assert not group.store_dead(dc.key)
+
+    async def test_a_failed_acting_upload_is_not_handed_to_another_store(self):
+        """A failed upload has changed its message (a multipart upload
+        points it at the failed part), so it goes nowhere else in the same
+        call: the store is marked down and the client's retry, with a
+        fresh message, lands in the next one."""
+        client, tg, dc, _ = await make_client()
+        root = tree(client)
+        group = client.mirror_group
+        assert group is not None
+        group.mark_primary_dead()
+        group._content_dead_until[dc.key] = group._primary_dead_until - 5
+        dc.fail = set(PRIMARY_DOWN)
+        tg_docs = documents(tg)
+
+        with pytest.raises(Exception):
+            await client.file_api.upload(
+                root, FileMessageFromBuffer.new(buffer=b"data", name="a.txt")
+            )
+        assert documents(tg) == tg_docs  # not retried on the primary
+        assert group.store_dead(dc.key) and group.acting_store() is None
+
+        await client.file_api.upload(
+            root, FileMessageFromBuffer.new(buffer=b"data", name="a.txt")
+        )
+        fr = root.find_file("a.txt")
+        assert fr is not None
+        version = (await client.file_api.desc(fr)).get_latest_version()
+        assert version.store in (None, "", tg.key)
+        stream = await client.file_api.retrieve(fr, 0, -1, "a.txt")
+        assert b"".join([chunk async for chunk in stream]) == b"data"
+
+    async def test_a_failed_replication_upload_starts_the_cooldown(self):
+        client, tg, dc, _ = await make_client()
+        group = client.mirror_group
+        assert group is not None
+        await client.file_api.upload(
+            tree(client), FileMessageFromBuffer.new(buffer=b"data", name="a.txt")
+        )
+        fr = tree(client).find_file("a.txt")
+        version = (await client.file_api.desc(fr)).get_latest_version()
+        dc.fail = set(PRIMARY_DOWN)
+
+        await group.mirror_parts(version.message_ids, None)
+
+        assert group.store_dead(dc.key)
+
+    async def test_a_failed_content_upload_does_not_block_descriptor_failover(self):
+        client, tg, dc, _ = await make_client()
+        group = client.mirror_group
+        assert group is not None
+        group.mark_store_dead(dc.key)
+        assert group.acting_candidates() == []
+        assert [ch.key for ch in group.descriptor_candidates()] == [dc.key]
+
+    async def test_a_successful_repair_clears_the_content_cooldown(self):
+        client, tg, dc, _ = await make_client()
+        root = tree(client)
+        await client.file_api.upload(
+            root, FileMessageFromBuffer.new(buffer=b"one", name="r.txt")
+        )
+        group = client.mirror_group
+        assert group is not None
+        group.mark_store_dead(dc.key)
+        fr = root.find_file("r.txt")
+        version = (await client.file_api.desc(fr)).get_latest_version()
+        await group.mirror_parts(version.message_ids, version.part_sizes)
+        assert not group.store_dead(dc.key)
 
     async def test_an_existing_file_fails_over_too(self):
         client, tg, dc, _ = await make_client()

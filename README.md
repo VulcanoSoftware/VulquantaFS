@@ -38,7 +38,11 @@ server.
 * Optional RAID-1-style channel redundancy with automatic failover
 * Optional local disk cache with write-back uploads and multi-source
   downloads
-* Telegram Mini App with a file explorer and background task management
+* Manager API for background tasks, cache and replication status
+* Optional per-service proxies (Telegram, Discord, GitHub, GitLab) with a kill
+  switch, a soft RAM budget, graceful shutdown and a startup report
+* An administrator page for simulating service outages with real effect on the
+  server's own calls (`/outage`), to test how transfers and failover react
 
 ## Getting started
 
@@ -64,7 +68,10 @@ server.
 | Mirroring, redundancy and the promotion runbook | [Redundancy, Mirroring & Disaster Recovery](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/redundancy-and-mirroring/) |
 | Local cache, transfer tuning and large folders | [Local Cache & Performance Tuning](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/cache-and-performance/) |
 | At-rest encryption, master salt and passphrase | [Security & At-Rest Encryption](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/encryption/) |
-| Manager API and Telegram Mini App | [Management API](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/management-api/) · [Telegram Mini App](https://vulcanosoftware.github.io/VulquantaFS/docs/users/mini-app/) |
+| Proxies, kill switch | [Proxies](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/proxies/) |
+| RAM budget, graceful shutdown, startup report | [Resource limits and shutdown](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/resources-and-shutdown/) |
+| Outage status page for administrators | [Outage status page](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/outage/) |
+| Manager API | [Management API](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/management-api/) |
 | Deployment with Docker, compose, systemd or Kubernetes | [Deployment](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/deployment/) |
 | Fork setup: publish under your own name | [Fork Setup & Self-Publishing](https://vulcanosoftware.github.io/VulquantaFS/docs/developers/fork-setup/) |
 | Questions and known issues | [FAQ](https://vulcanosoftware.github.io/VulquantaFS/docs/users/faq/) |

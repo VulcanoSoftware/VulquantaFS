@@ -7,6 +7,7 @@ import json
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from typing import Callable, Iterable, NamedTuple, Optional, Sequence, Set, cast
 
 from github import Github, GithubException, InputGitTreeElement
@@ -63,6 +64,11 @@ from .tree_snapshot import TreeSnapshot, snapshot_file_name
 logger = logging.getLogger(__name__)
 
 
+# Per directory: its storage path and ``(name, descriptor id, mirrors)`` of
+# each file in it.
+_TreeSnapshot = list[tuple[str, list[tuple[str, int, dict[str, int]]]]]
+
+
 class _TreeEntry(NamedTuple):
     """The part of a git tree entry the tree builder reads: a full storage
     path, ``"tree"`` or ``"blob"``, the object's sha and its file mode."""
@@ -105,6 +111,21 @@ def _blob_sha(content: str) -> str:
     return hashlib.sha1(
         b"blob %d\0" % len(data) + data, usedforsecurity=False
     ).hexdigest()
+
+
+def _has_shadows(directory: TGFSDirectory) -> bool:
+    return any(fr.shadows for fr in directory.find_files()) or any(
+        _has_shadows(child) for child in directory.find_dirs()
+    )
+
+
+def _copy_shadows(source: TGFSDirectory, target: TGFSDirectory) -> None:
+    for fr in source.find_files():
+        if fr.shadows:
+            copied = target.find_file(fr.name)
+            copied.shadows = [replace(other, location=target) for other in fr.shadows]
+    for child in source.find_dirs():
+        _copy_shadows(child, target.find_dir(child.name))
 
 
 class GithubRepoMetadataRepository(IMetaDataRepository):
@@ -198,7 +219,10 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         self._metadata = metadata
 
     def export_for_primary(self, metadata: TGFSMetadata) -> TGFSMetadata:
-        return TGFSMetadata.from_dict(metadata.to_dict())
+        exported = TGFSMetadata.from_dict(metadata.to_dict())
+        # Not part of the document, and still to be decided.
+        _copy_shadows(metadata.dir, exported.dir)
+        return exported
 
     def _as_github_tree(self, metadata: TGFSMetadata) -> TGFSMetadata:
         if isinstance(metadata.dir, GithubDirectory):
@@ -243,15 +267,33 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                     store=fr.store,
                     stat=fr.stat,
                     stat_epoch=fr.stat_epoch,
+                    shadows=fr.shadows,
                 )
             )
 
+    def allow_local_folders(self) -> None:
+        self._ghc.local_folders = True
+
+    @property
+    def behind(self) -> bool:
+        return self._ghc.unsynced > 0
+
+    def adopt(self, tree: TGFSMetadata) -> None:
+        self.metadata = tree
+        self._ghc.unsynced += 1
+
+    async def heal(self) -> None:
+        if self.behind:
+            await self.push_full()
+
     async def push(self) -> None:
-        if self.metadata is not None and not isinstance(
-            self.metadata.dir, GithubDirectory
+        if self.behind or (
+            self.metadata is not None
+            and not isinstance(self.metadata.dir, GithubDirectory)
         ):
             # Booted on a fallback; the plain tree intentionally has no
-            # write-through hooks to a possibly unreachable primary.
+            # write-through hooks to a possibly unreachable primary. Or a
+            # change of a folder did not get here.
             await self.push_full()
             return
         await self._flush_ref_updates()
@@ -306,7 +348,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             for update in updates:
                 drops.add(update.committed_path)
                 fr = update.file_ref
-                if not any(ref is fr for ref in update.directory.find_files([fr.name])):
+                if fr.location is not update.directory or not fr.attached:
                     continue
                 creates.add(update.directory._ref_path_of(fr))
             drops -= creates
@@ -459,16 +501,25 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             raise MetadataNotInitialized()
         # Under the write lock, like the incremental writes: a deferred file
         # reference create that is still retrying must not race the sync.
-        # The tree is read on the event loop (it is mutated there); only the
-        # GitHub round trips run on the writer thread.
+        # The tree is only listed on the event loop (it is mutated there).
+        # Encrypting a hundred thousand names takes seconds, in which no
+        # transfer would move: that runs on the writer thread, like the
+        # GitHub round trips.
         async with self._ghc.lock:
-            desired_blobs = self._desired_blobs()
-            await self._ghc.write(self._full_sync_writer(), desired_blobs)
+            unsynced = self._ghc.unsynced
+            snapshot = self._tree_snapshot()
+            writer = self._full_sync_writer()
+            await self._ghc.write(
+                lambda: writer(self._blob_paths(snapshot)),
+            )
             # The sync reconciled the whole tree; every pending blob delete
             # it covered is durable now -- and a tree a file reference was
             # dropped from wrote them all out.
             self._ghc.pending_drops.clear()
             self._ghc.pending_drops_since = 0.0
+            if unsynced and self._ghc.unsynced == unsynced:
+                self._ghc.unsynced = 0
+                logger.info(f"{self._ghc.repo_name} has the changed folders now")
 
     def _full_sync_writer(self) -> Callable[[Set[str]], None]:
         return self._sync_tree_commit
@@ -477,27 +528,32 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         self, refs: Sequence[TGFSFileRef], *, full: bool = False
     ) -> None:
         root = self.root()
-        if full or not isinstance(root, GithubDirectory):
+        if full or self.behind or not isinstance(root, GithubDirectory):
             # A plain tree loaded from another replica has no write-through
             # paths. Replay conflicts also need to reconcile obsolete blobs.
             await self.push_full()
             return
+        # The updates first: they replace the old name of a file in the commit
+        # that adds the new one. Two names of one file must not be stored.
+        await self._flush_ref_updates()
         async with self._ghc.lock:
             # An overlay is safe to replay even if GitHub moved the branch
             # but its reply was lost. Only a confirmed ref edit clears the
             # outbox; do not use the legacy single-file 422 heuristic.
-            await self._ghc.write(
-                self._write_upload_refs,
-                [
-                    (
-                        self._ref_blob_path(
-                            ref.location, self._dir_storage_path(ref.location), ref
-                        ),
-                        ref.name,
-                    )
-                    for ref in refs
-                ],
-            )
+            paths = [
+                (
+                    self._ref_blob_path(
+                        ref.location, self._dir_storage_path(ref.location), ref
+                    ),
+                    ref.name,
+                )
+                for ref in refs
+                # Renamed or removed while this waited: a sync that ran before
+                # it may have settled that already.
+                if ref.attached
+            ]
+            if paths:
+                await self._ghc.write(self._write_upload_refs, paths)
 
     def _write_upload_refs(self, refs: Sequence[tuple[str, str]]) -> None:
         repo, branch = self._ghc.repo, self._ghc.commit
@@ -532,7 +588,10 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         at-rest encryption is enabled -- the snapshot names files, and a
         plain git tree would expose every name -- and base64-encoded
         otherwise. Replaces the previous snapshot in place; without a
-        branch yet there is nothing worth backing up."""
+        branch yet there is nothing worth backing up. Nor does it go before
+        a sync that is due: the branch would look newer than it is."""
+        if self.behind:
+            return False
         if self._blob_key is not None:
             text = encrypt_metadata_blob(self._blob_key, data)
         else:
@@ -592,23 +651,41 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             )
         return base64.b64decode(committed)
 
-    def _desired_blobs(self) -> Set[str]:
-        """The blob paths the in-memory tree implies."""
+    def _tree_snapshot(self) -> _TreeSnapshot:
+        """Every directory's storage path with its file references, copied
+        in one go so later changes to the tree cannot mix into it."""
         if self.metadata is None:
             raise MetadataNotInitialized()
-        metadata = self.metadata
-        blob_paths: Set[str] = set()
-        dir_paths: Set[str] = set()
+        snapshot: _TreeSnapshot = []
 
         def walk(directory: TGFSDirectory) -> None:
-            path = self._dir_storage_path(directory)
-            dir_paths.add(path)
-            for fr in directory.find_files():
-                blob_paths.add(self._ref_blob_path(directory, path, fr))
+            snapshot.append(
+                (
+                    self._dir_storage_path(directory),
+                    [
+                        (fr.name, fr.message_id, dict(fr.mirrors))
+                        for fr in directory.find_files()
+                    ],
+                )
+            )
             for child in directory.find_dirs():
                 walk(child)
 
-        walk(metadata.dir)
+        walk(self.metadata.dir)
+        return snapshot
+
+    def _blob_paths(self, snapshot: _TreeSnapshot) -> Set[str]:
+        """The blob paths a tree snapshot implies. Touches no live tree, so
+        it may run on any thread."""
+        blob_paths: Set[str] = set()
+        dir_paths: Set[str] = set()
+        for path, files in snapshot:
+            dir_paths.add(path)
+            for name, message_id, mirrors in files:
+                segment = file_ref_segment(
+                    self._encode_segment(name), message_id, mirrors
+                )
+                blob_paths.add(GithubDirectory.join_path(path, segment))
         # Git cannot represent an empty directory: every directory without
         # a blob beneath it gets a ``.gitkeep``, like ``create_dir`` makes.
         sorted_blobs = sorted(blob_paths)
@@ -874,6 +951,8 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         Raises when a folder's stored stats could not be read first or the
         commit failed; the caller keeps the folders and tries again.
         """
+        if self.behind:
+            raise TechnicalError("The changed folders have to be stored first")
         changes: list[tuple[GithubDirectory, Optional[str]]] = []
         unreadable: list[str] = []
         # Directories compare by content, so they are told apart by identity.
@@ -992,7 +1071,9 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         # during the read fails the load anyway; an empty repository has no
         # head and simply dates as unknown.
         metadata.revision = head.epoch if head else None
-        if head is not None:
+        # A copy has room for one file per name; with two of them stored, which
+        # one was removed only shows later.
+        if head is not None and not _has_shadows(root_dir):
             await asyncio.to_thread(
                 self._snapshot.save,
                 self._ghc.repo_name,
@@ -1196,18 +1277,28 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
         until a full sync removes it; of two segments for one name the
         freshest wins -- the highest descriptor id, then the one that
         carries mirror copies.
+
+        The other one is kept with it: an older file may have been given the
+        name of a newer one that was removed.
         """
         existing = directory.find_files([name])
+        shadows: list[TGFSFileRef] = []
         if existing:
             current = existing[0]
             if (message_id, bool(mirrors)) <= (
                 current.message_id,
                 bool(current.mirrors),
             ):
+                current.shadows.append(
+                    TGFSFileRef(message_id, name, directory, mirrors=mirrors)
+                )
                 return
             directory.files.remove(current)
+            shadows = [current, *current.shadows]
+            current.shadows = []
         fr = directory.attach_file_ref(name, message_id)
         fr.mirrors = mirrors
+        fr.shadows = shadows
 
     def _build_from_tree(
         self, entries: Sequence[_TreeEntry], root: GithubDirectory

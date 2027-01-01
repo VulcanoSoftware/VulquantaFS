@@ -20,7 +20,9 @@ logger = logging.getLogger(__name__)
 
 CHECK_INTERVAL_SECONDS = 1.0
 WARN_LAG_SECONDS = 5.0
-DUMP_LAG_SECONDS = 10.0
+# Below the warning on purpose: a stall that is reported without a stack
+# leaves nobody any wiser about its cause.
+DUMP_LAG_SECONDS = 3.0
 STACK_FRAME_LIMIT = 15
 
 

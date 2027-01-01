@@ -1,9 +1,11 @@
 import asyncio
+import logging
 from abc import ABCMeta, abstractmethod
 from dataclasses import dataclass
 from itertools import cycle
 from typing import Any, Awaitable, Optional, Sequence
 
+from vulquantafs import faults
 from vulquantafs.config import get_config
 from vulquantafs.errors import RpcTimeoutError
 from vulquantafs.reqres import (
@@ -41,6 +43,8 @@ def bounded_part(what: str, action: Awaitable):
     retry. ``0`` leaves the part to the wide ``rpc_timeout_s`` bound of
     ``_bounded``.
     """
+    # The client call inside ``action`` goes through ``_bounded``, which
+    # applies a simulated Telegram outage (once per RPC).
     timeout = get_config().vulquantafs.transfer.upload_part_timeout_s
     if timeout <= 0:
         return action
@@ -65,6 +69,10 @@ class TransportCancelledError(ConnectionError):
 
 
 class ITDLibClient(metaclass=ABCMeta):
+    async def close(self) -> None:
+        """Disconnect from Telegram (a no-op for clients with nothing to close)."""
+        return
+
     def __init__(self):
         self._me: Optional[GetMeResp] = None
 
@@ -82,6 +90,14 @@ class ITDLibClient(metaclass=ABCMeta):
         immediately: a silent store has nothing to negotiate.
         ``0`` switches the bound off.
         """
+        # A simulated Telegram outage acts here, on every call, as a store
+        # that does not answer (RpcTimeoutError) -- without the wait.
+        return await self._timed(
+            what, faults.gated("telegram", what, action, RpcTimeoutError)
+        )
+
+    async def _timed(self, what: str, action: Awaitable):
+        """``_bounded`` without the simulated outage (the caller applied it)."""
         timeout = get_config().vulquantafs.transfer.rpc_timeout_s
         if timeout <= 0:
             return await action
@@ -180,6 +196,18 @@ class TDLibApi:
     @property
     def bot(self) -> ITDLibClient:
         return self.bots[0]
+
+    async def close(self) -> None:
+        """Disconnect every logged-in client; one failing never stops the rest."""
+        clients = [*self.bots, *([self.account] if self.account else [])]
+        results = await asyncio.gather(
+            *(c.close() for c in clients), return_exceptions=True
+        )
+        for result in results:
+            if isinstance(result, BaseException):
+                logging.getLogger(__name__).warning(
+                    "Closing a Telegram client failed: %s", type(result).__name__
+                )
 
     @property
     def next_bot(self) -> ITDLibClient:

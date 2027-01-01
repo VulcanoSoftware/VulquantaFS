@@ -8,6 +8,8 @@ from typing import Dict, List, Literal, Optional, Self, TypedDict
 import yaml
 
 from vulquantafs.backends import BACKEND_NAMES, BACKEND_PREFIXES, make_store_key
+from vulquantafs.netproxy import NetworkConfig
+from vulquantafs.utils.memlimit import MemoryConfig
 
 logger = logging.getLogger(__name__)
 
@@ -90,12 +92,28 @@ class ManagerConfig:
 
 @dataclass
 class UserConfig:
+    """One user.
+
+    ``admin`` (default false) grants access to the administrator-only
+    parts of the manager API (the ``/outage`` simulation). It is separate
+    from ``readonly``: nobody is an administrator unless configured so.
+    """
+
     password: str
     readonly: bool
+    admin: bool = False
 
     @classmethod
     def from_dict(cls, data: dict) -> Self:
-        return cls(password=data["password"], readonly=data.get("readonly", False))
+        admin = data.get("admin", False)
+        if not isinstance(admin, bool):
+            raise ValueError("users.<name>.admin must be true or false")
+        readonly = data.get("readonly", False)
+        if admin and readonly:
+            raise ValueError(
+                "users.<name>.admin needs readonly: false (administrators change state)"
+            )
+        return cls(password=data["password"], readonly=readonly, admin=admin)
 
 
 @dataclass
@@ -946,9 +964,31 @@ class TGFSConfig:
     transfer: TransferConfig
     cache: CacheConfig = field(default_factory=lambda: CacheConfig.disabled())
     listing: ListingConfig = field(default_factory=ListingConfig)
+    memory: MemoryConfig = field(default_factory=MemoryConfig)
+    # Overall budget of the graceful shutdown; keep it below the
+    # container's stop grace period (docker stop waits 10 s by default).
+    # Below Docker's default 10 s stop grace period, so a container stop
+    # does not SIGKILL the shutdown half way.
+    shutdown_timeout_s: float = 8.0
+    # A status set on the /outage page really affects this process's calls
+    # to that service (see vulquantafs/faults.py). Off: announcements only.
+    outage_impact: bool = True
 
     @classmethod
     def from_dict(cls, data: Dict) -> Self:
+        outage_impact = data.get("outage_impact", True)
+        if not isinstance(outage_impact, bool):
+            raise ValueError("vulquantafs.outage_impact must be true or false")
+        shutdown_timeout = data.get("shutdown_timeout_s", 8.0)
+        if (
+            isinstance(shutdown_timeout, bool)
+            or not isinstance(shutdown_timeout, (int, float))
+            or not math.isfinite(shutdown_timeout)
+            or shutdown_timeout <= 0
+        ):
+            raise ValueError(
+                "vulquantafs.shutdown_timeout_s must be a finite positive number"
+            )
         metadata_config: Dict[str, MetadataConfigDict] = data.get("metadata", {})
 
         return cls(
@@ -970,6 +1010,9 @@ class TGFSConfig:
             transfer=TransferConfig.from_dict(data.get("transfer")),
             cache=CacheConfig.from_dict(data.get("cache")),
             listing=ListingConfig.from_dict(data.get("listing")),
+            memory=MemoryConfig.from_dict(data.get("memory")),
+            shutdown_timeout_s=float(shutdown_timeout),
+            outage_impact=outage_impact,
         )
 
 
@@ -1652,6 +1695,15 @@ class Config:
     stores: Dict[str, StoreConfig] = field(default_factory=dict)
     filesystems: Dict[str, FilesystemConfig] = field(default_factory=dict)
     discord: Optional[DiscordConfig] = None
+    network: NetworkConfig = field(default_factory=NetworkConfig)
+
+    @property
+    def outage_state_file(self) -> str:
+        return expand_path("outage_state.json")
+
+    @property
+    def admin_users(self) -> List[str]:
+        return [n for n, u in self.vulquantafs.users.items() if u.admin]
 
     def filesystem_for_store(self, store_name: str) -> Optional[FilesystemConfig]:
         """The file system whose primary is ``store_name``."""
@@ -1762,6 +1814,7 @@ class Config:
             stores=stores,
             filesystems=filesystems,
             discord=discord,
+            network=NetworkConfig.from_dict(data.get("network")),
         )
 
 

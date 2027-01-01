@@ -1,8 +1,11 @@
 from .base import (
+    LocalReadError,
     PendingCommitError,
     RpcTimeoutError,
     TechnicalError,
+    TemporaryError,
     is_store_outage,
+    is_unreachable,
 )
 from .path import (
     DirectoryIsNotEmpty,
@@ -26,9 +29,12 @@ from .vulquantafs import (
 )
 
 __all__ = [
+    "LocalReadError",
     "TechnicalError",
+    "TemporaryError",
     "PendingCommitError",
     "is_store_outage",
+    "is_unreachable",
     "RpcTimeoutError",
     "DirectoryIsNotEmpty",
     "FileOrDirectoryAlreadyExists",

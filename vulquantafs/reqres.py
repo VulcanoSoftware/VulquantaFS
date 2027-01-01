@@ -2,7 +2,7 @@ import asyncio
 import os
 from dataclasses import dataclass, field
 from io import IOBase
-from typing import AsyncIterator, Dict, List, Optional, Tuple
+from typing import AsyncIterator, Callable, Dict, List, Optional, Tuple
 
 from vulquantafs.tasks.integrations import TaskTracker
 
@@ -211,9 +211,14 @@ class UploadableFileMessage(FileMessage):
     version_id: Optional[str] = field(default=None, kw_only=True)
     # A restore has no client waiting for its final upload acknowledgement.
     background: bool = field(default=False, kw_only=True)
-    # This live upload shares its stream with other stores. A stalled
-    # backend should get out of the way rather than retry in the foreground.
-    failover: bool = field(default=False, kw_only=True)
+    # Number of the first message this upload becomes; above 1 when it
+    # continues a copy that was interrupted.
+    first_part: int = field(default=1, kw_only=True)
+    # Whether another store is still taking the same bytes. ``None`` when
+    # the upload never had one beside it.
+    has_other_copy: Optional[Callable[[], bool]] = field(default=None, kw_only=True)
+    # Bytes of the same file that were sent in earlier parts.
+    sent_before: int = field(default=0, kw_only=True)
 
     def _get_size(self) -> int:
         return 0
@@ -370,14 +375,3 @@ class FileMessageFromStream(UploadableFileMessage):
         del self.buffer[:take]
         self._read_size += take
         return res
-
-
-@dataclass
-class FileMessageImported(FileMessage):
-    message_id: int
-
-    @classmethod
-    def new(
-        cls, message_id: int, size: int, name: str = "unnamed"
-    ) -> "FileMessageImported":
-        return cls(name=name, size=size, message_id=message_id)

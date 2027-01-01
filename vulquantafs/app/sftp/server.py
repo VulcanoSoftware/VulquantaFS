@@ -263,7 +263,7 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
         return self._file_entry_attrs(await client.file_api.stats.get(fr))
 
     def _file_entry_attrs(self, stat: Optional[FileStat]) -> SFTPAttrs:
-        if stat is None:
+        if stat is None or not stat.known:
             # An absent size is not a zero-byte file. Preserve the file type
             # and access bits so a client can still operate on the entry.
             return file_attrs(None, None, None, self._readonly)
@@ -512,6 +512,7 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
             max_gap_bytes=sftp_cfg.max_ahead_gap_bytes,
             wait_disconnected=self._channel.wait_closed,
             create_empty_on_close=not exists,
+            truncate_on_close=exists and bool(pflags & FXF_TRUNC),
             journal_file_ref=True,
         )
         self._active_writes.add(resolved)
@@ -600,7 +601,7 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
         resolved = resolve(path)
         if resolved.is_root or resolved.is_client_root:
             raise asyncssh.SFTPPermissionDenied("Cannot remove a client root")
-        await self._ops(resolved).rm_file(resolved.relative, defer_metadata=True)
+        await self._ops(resolved).rm_file(resolved.relative)
 
     @translate_errors
     async def rename(self, oldpath: bytes, newpath: bytes) -> None:

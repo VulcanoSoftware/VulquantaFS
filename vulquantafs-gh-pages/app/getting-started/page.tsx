@@ -1,6 +1,6 @@
 "use client";
 
-import { Apps, ArrowBack, Settings } from "@mui/icons-material";
+import { ArrowBack, Settings } from "@mui/icons-material";
 import {
   Box,
   Button,
@@ -517,22 +517,6 @@ export default function GettingStarted() {
                     &nbsp;by Readdle
                   </li>
                 </ul>
-                <Typography
-                  className="text-slate-300"
-                  sx={{ marginBottom: 3 }}
-                >
-                  You can also access your files through the official Telegram
-                  Mini App:
-                </Typography>
-                <div style={{ marginBottom: "24px" }}>
-                  <Link
-                    href="https://t.me/vulquantafsprdbot/manager"
-                    className="dcfs-chip"
-                  >
-                    <Apps className="w-5 h-5 mr-2" />
-                    Try Mini App
-                  </Link>
-                </div>
               </StepContent>
             </Step>
           </Stepper>

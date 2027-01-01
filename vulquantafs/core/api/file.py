@@ -1,6 +1,7 @@
 import asyncio
 import datetime
 import logging
+from contextlib import AsyncExitStack
 from typing import (
     Awaitable,
     Callable,
@@ -28,18 +29,24 @@ from vulquantafs.errors import (
     FileOrDirectoryDoesNotExist,
     PendingCommitError,
     TechnicalError,
+    TemporaryError,
+    is_store_outage,
 )
 from vulquantafs.reqres import (
     FileContent,
     FileMessage,
     FileMessageEmpty,
+    aclose_content,
 )
 
-from .file_desc import FileDescApi
+from .file_desc import FileDescApi, UnusedVersion
 from .metadata import MetaDataApi
 from .stat import FileStatApi
 
 logger = logging.getLogger(__name__)
+
+# How often in a row a broken-off download looks for another copy.
+RESUME_ATTEMPTS = 2
 
 # {mirror store key -> message ids to delete there}
 MirrorMessageIds = Dict[str, List[int]]
@@ -52,6 +59,14 @@ def _merge_mirror_ids(target: MirrorMessageIds, source: Dict[str, int]) -> None:
 
 
 class FileApi:
+    @staticmethod
+    def _nobody(old_path: str, new_path: str) -> None:
+        pass
+
+    # Called with the old and the new path of what was moved: a file or a
+    # folder that waits for its copies has to be found again.
+    on_moved: Callable[[str, str], None] = _nobody
+
     def __init__(
         self,
         metadata_api: MetaDataApi,
@@ -103,6 +118,16 @@ class FileApi:
             ) and not self._mirror_group.missing_fd_stores(fr.store, fr.mirrors):
                 return
         await self._on_written(fr)
+
+    async def _descriptor_written(self, fr: TGFSFileRef) -> None:
+        """Queue a file of which only the descriptor changed, when a store
+        missed that."""
+        if (
+            self._on_written is not None
+            and self._mirror_group is not None
+            and self._mirror_group.missing_fd_stores(fr.store, fr.mirrors)
+        ):
+            await self._on_written(fr)
 
     async def collect_message_ids(self, fr: TGFSFileRef) -> List[int]:
         """Return every primary-store message id backing ``fr``.
@@ -162,7 +187,8 @@ class FileApi:
                 ids.append(fr.message_id)
             elif fr.store:
                 mirror_ids.setdefault(fr.store, []).append(fr.message_id)
-        _merge_mirror_ids(mirror_ids, fr.mirrors)
+        # A copy that is out of date has a negative id.
+        _merge_mirror_ids(mirror_ids, {k: abs(mid) for k, mid in fr.mirrors.items()})
 
     def _collect_version_ids(
         self, version: TGFSFileVersion, ids: List[int], mirror_ids: MirrorMessageIds
@@ -318,6 +344,9 @@ class FileApi:
                 part_sizes=list(version.part_sizes),
                 store=version.store or self._store_key,
             )
+            if version.is_empty:
+                new_version.is_empty = True
+                new_version._size = 0
             # Copies are mirrored version by version: a replica covers one
             # version's bytes, not the whole file's.
             if self._mirror_group and self._inline_mirroring and new_version.is_valid():
@@ -349,15 +378,19 @@ class FileApi:
         resp: Optional[FDRepositoryResp] = None
         try:
             resp = await self._file_desc_api.save_new_file_desc(copied_fd)
-            copied_fr = await where.create_file_ref_async(
+            staged = self._metadata_api.stage_upload(
+                where, name or fr.name, resp.message_id, resp.mirrors, resp.store
+            )
+            copied_fr = staged or await where.create_file_ref_async(
                 name or fr.name, resp.message_id
             )
         except Exception:
             await self._discard_orphans(copied_fd, resp)
             raise
-        copied_fr.mirrors = dict(resp.mirrors)
-        copied_fr.store = resp.store
-        await self._metadata_api.push()
+        if staged is None:
+            if copied_fr.complete_with(resp.message_id, resp.mirrors, resp.store):
+                where.note_ref_update(copied_fr, (resp.message_id, {}, None))
+            await self._metadata_api.push()
         await self._written(copied_fr, copied_fd)
         return copied_fr
 
@@ -383,6 +416,20 @@ class FileApi:
         except Exception as ex:
             logger.warning(f"Could not clean up after a failed copy: {ex}")
 
+    async def _discard_version(self, version: Optional[TGFSFileVersion]) -> None:
+        """Clean up content that was stored for a file that is gone."""
+        if version is None:
+            return
+        message_ids: List[int] = []
+        mirror_ids: MirrorMessageIds = {}
+        self._collect_version_ids(version, message_ids, mirror_ids)
+        try:
+            await self._message_api.delete_messages(message_ids, force=True)
+            await self.delete_mirrored(mirror_ids, force=True)
+            await self._file_desc_api.forget_versions([version.id])
+        except Exception as ex:
+            logger.warning(f"Could not clean up after an upload without a file: {ex}")
+
     async def move(
         self, fr: TGFSFileRef, where: TGFSDirectory, name: Optional[str] = None
     ) -> TGFSFileRef:
@@ -392,13 +439,89 @@ class FileApi:
         messages the copy points at, so the moved file has to be relocated in
         the metadata instead.
         """
+        if where is fr.location and (name or fr.name) == fr.name:
+            return fr
+        # To the end, also for a client that goes away: stopped half-way the
+        # file would have two names.
+        return await asyncio.shield(asyncio.create_task(self._move(fr, where, name)))
+
+    async def _move(
+        self, fr: TGFSFileRef, where: TGFSDirectory, name: Optional[str]
+    ) -> TGFSFileRef:
         from_dir = fr.location
-        await self._metadata_api.flush_uploads(ref=fr)
-        moved_fr = await from_dir.relocate_file_ref_async(fr, where, name)
-        await self._metadata_api.push()
+        old_path = f"{from_dir.absolute_path}/{fr.name}"
+        async with fr.hold() as now:
+            self._require_unmoved(fr, now)
+            # Where it goes is not where it left, also when it was there before.
+            places = fr.former_places
+            fr.former_places = places - {(where.absolute_path, name or fr.name)}
+            move = self._metadata_api.begin_move(fr, where, name or fr.name)
+            try:
+                staged = (
+                    self._relocate_locally(fr, where, name or fr.name)
+                    if move is not None
+                    else None
+                )
+                if staged is None:
+                    await self._metadata_api.flush_uploads(ref=fr)
+                moved_fr = staged or await from_dir.relocate_file_ref_async(
+                    fr, where, name
+                )
+            except Exception:
+                # Not when the server stops: the new name may be stored then.
+                fr.former_places = places
+                self._metadata_api.end_move(move)
+                raise
+            moved_fr.changes += fr.changes
+            fr.successor = moved_fr
+            moved_fr.former = {*fr.former}
+            moved_fr.former_places = {
+                *fr.former_places,
+                (from_dir.absolute_path, fr.name),
+            }
+            self.on_moved(old_path, f"{where.absolute_path}/{moved_fr.name}")
+            stored = staged is not None or where.file_refs_persist_on_create
+            if stored:
+                self._metadata_api.finish_move(move, fr, moved_fr)
+        if staged is not None:
+            self._metadata_api.request_push()
+        elif stored or move is None:
+            await self._metadata_api.push()
+        else:
+            # Both changes are in the document this writes. Until it has been
+            # written, the old name is the only one there is.
+            try:
+                await self._metadata_api.push(require_success=True)
+                self._metadata_api.end_move(move)
+            except TechnicalError as ex:
+                logger.warning(f"The new name of {fr.name} is stored later: {ex}")
         self.stats.changed(from_dir, pushed=True)
         self.stats.changed(where, pushed=True)
         return moved_fr
+
+    @staticmethod
+    def _require_unmoved(fr: TGFSFileRef, now: TGFSFileRef) -> None:
+        """For what is asked of a name rather than of a file."""
+        if now is not fr or not fr.attached:
+            # Moved or removed by somebody else while this waited.
+            raise FileOrDirectoryDoesNotExist(fr.name)
+
+    def _relocate_locally(
+        self, fr: TGFSFileRef, where: TGFSDirectory, name: str
+    ) -> Optional[TGFSFileRef]:
+        """Move ``fr`` with its new name in the upload journal, from where the
+        metadata stores get it; ``None`` without such a journal.
+
+        Waiting for the commit instead made a slow GitHub fail the rename and
+        leave the file with both names."""
+        moved = self._metadata_api.stage_upload(
+            where, name, fr.message_id, fr.mirrors, fr.store, replaces=fr
+        )
+        if moved is None:
+            return None
+        moved.stat, moved.stat_epoch = fr.stat, fr.stat_epoch
+        fr.location.unlink_file_ref(fr)
+        return moved
 
     async def _create_new_file(
         self,
@@ -431,8 +554,7 @@ class FileApi:
             fr, pending = await self._await_file_ref(
                 where, file_msg.name, resp.message_id
             )
-        fr.mirrors = dict(resp.mirrors)
-        fr.store = resp.store
+        fr.complete_with(resp.message_id, resp.mirrors, resp.store)
         if defer_file_ref or pending:
             # Legacy non-blocking create, or a reference whose commit is
             # still running: the name is in the tree and its content is
@@ -513,22 +635,42 @@ class FileApi:
                 self._store_key,
             ):
                 await self._metadata_api.flush_uploads(ref=fr)
-            fr.message_id = resp.message_id
-            fr.mirrors = dict(resp.mirrors)
-            fr.store = resp.store
+            # The stored reference leads to the previous content: always, or
+            # when it is read from a copy that missed the change.
+            # Two stores can use the same number for different messages.
+            outdated = (
+                fr.message_id != resp.message_id
+                or (fr.store or self._store_key) != (resp.store or self._store_key)
+                or any(
+                    mid < 0 < fr.mirrors.get(key, 0)
+                    for key, mid in resp.mirrors.items()
+                )
+            )
+            fr.repoint(resp.message_id, resp.mirrors, resp.store)
+            if outdated:
+                self._metadata_api.journal_update(fr)
             await self._metadata_api.push()
 
     async def _update_existing_file(
         self, fr: TGFSFileRef, file_msg: FileMessage, version_id: Optional[str]
     ) -> TGFSFileDesc:
         try:
-            if version_id:
-                resp = await self._file_desc_api.update_file_version(
-                    fr, file_msg, version_id
-                )
-            else:
-                resp = await self._file_desc_api.append_file_version(file_msg, fr)
-            await self._sync_file_ref(fr, resp)
+            async with AsyncExitStack() as held:
+                if version_id:
+                    resp = await self._file_desc_api.update_file_version(
+                        fr, file_msg, version_id, held
+                    )
+                else:
+                    resp = await self._file_desc_api.append_file_version(
+                        file_msg, fr, held
+                    )
+                while fr.successor is not None:
+                    fr = fr.successor
+                fr.changes += 1
+                await self._sync_file_ref(fr, resp)
+        except UnusedVersion as ex:
+            await self._discard_version(ex.version)
+            raise ex.reason
         except BaseException:
             # Also when the write failed halfway: the descriptor may have
             # changed already.
@@ -547,55 +689,65 @@ class FileApi:
         the metadata only when the descriptor moved.
         """
         try:
-            resp = await self._file_desc_api.set_last_modified(fr, when)
-            await self._sync_file_ref(fr, resp)
+            async with fr.hold() as fr:
+                fr.changes += 1
+                try:
+                    resp = await self._file_desc_api.set_last_modified(fr, when)
+                except ValueError:
+                    fr.changes -= 1  # refused, before anything was written
+                    raise
+                await self._sync_file_ref(fr, resp)
         except BaseException:
             self.stats.invalidate(fr)
             raise
         await self.stats.refresh(fr, resp.fd)
+        await self._descriptor_written(fr)
         return resp.fd
+
+    async def _rm_file(self, fr: TGFSFileRef) -> None:
+        version_ids: List[str] = []
+        clean_cache = self._cleanup_local_versions and (
+            self._has_cached_versions is None or self._has_cached_versions()
+        )
+        message_ids, mirror_ids = await self.collect_deletable_message_ids(
+            [fr], version_ids if clean_cache else None
+        )
+        # A tree store drops the reference in a batch some seconds later.
+        # Recorded locally first: a crash in between would bring the file
+        # back, without its content if that was deleted.
+        recorded = self._metadata_api.defer_removal(fr)
+        if not recorded:
+            await self._metadata_api.flush_uploads(ref=fr)
+            await fr.delete_async()
+            await self._metadata_api.push()
+        self.stats.changed(fr.location, pushed=True)
+        if not recorded or self._deletes_backend_messages():
+            await self._message_api.delete_messages(message_ids)
+            await self.delete_mirrored(mirror_ids)
+        if version_ids:
+            await self._file_desc_api.forget_versions(version_ids)
 
     async def rm(
         self,
         fr: TGFSFileRef,
         version_id: Optional[str] = None,
-        defer_metadata: bool = False,
     ) -> None:
         if not version_id:
-            version_ids: List[str] = []
-            clean_cache = self._cleanup_local_versions and (
-                self._has_cached_versions is None or self._has_cached_versions()
-            )
-            message_ids, mirror_ids = await self.collect_deletable_message_ids(
-                [fr], version_ids if clean_cache else None
-            )
-            await self._metadata_api.flush_uploads(ref=fr)
-            if (
-                defer_metadata
-                and not self._deletes_backend_messages()
-                and fr.owned_by(self._store_key)
-                and self._metadata_api.defer_removal(fr)
-            ):
-                self.stats.changed(fr.location, pushed=True)
-                if version_ids:
-                    await self._file_desc_api.forget_versions(version_ids)
-                return
-            await fr.delete_async()
-            await self._metadata_api.push()
-            self.stats.changed(fr.location, pushed=True)
-            await self._message_api.delete_messages(message_ids)
-            await self.delete_mirrored(mirror_ids)
-            if version_ids:
-                await self._file_desc_api.forget_versions(version_ids)
+            async with fr.hold() as now:
+                self._require_unmoved(fr, now)
+                await self._rm_file(fr)
         else:
             message_ids, mirror_ids = await self._collect_version_message_ids(
                 fr, version_id
             )
             try:
-                resp = await self._file_desc_api.delete_file_version(fr, version_id)
-                await self._sync_file_ref(fr, resp)
+                async with fr.hold() as fr:
+                    fr.changes += 1
+                    resp = await self._file_desc_api.delete_file_version(fr, version_id)
+                    await self._sync_file_ref(fr, resp)
             finally:
                 self.stats.invalidate(fr)
+            await self._descriptor_written(fr)
             await self._message_api.delete_messages(message_ids)
             await self.delete_mirrored(mirror_ids)
 
@@ -609,11 +761,13 @@ class FileApi:
     ) -> TGFSFileDesc:
         try:
             fr = under.find_file(file_msg.name)
-            return await self._update_existing_file(fr, file_msg, version_id)
         except FileOrDirectoryDoesNotExist:
             return await self._create_new_file(
                 under, file_msg, defer_file_ref, journal_file_ref
             )
+        # Not in there: a file that is removed meanwhile is an error too, but
+        # what was sent has been read by then, and an empty one would be made.
+        return await self._update_existing_file(fr, file_msg, version_id)
 
     async def desc(
         self, fr: TGFSFileRef, include_all_versions: bool = False
@@ -635,16 +789,22 @@ class FileApi:
         if isinstance(fd, FileMessageEmpty):
             return
         fv = fd.get_latest_version()
-        if not fv.message_ids and not fv.pending:
+        if not fv.message_ids and not fv.pending and not fv.is_empty:
             recorded = fr.stat.size if fr.stat is not None else 0
-            if not fd.complete or recorded > 0:
-                raise TechnicalError(
-                    f"{fr.name} has no readable version: "
+            if not fd.complete:
+                # Unless a store did not answer, asking again changes nothing.
+                raise (TemporaryError if fd.unanswered else TechnicalError)(
+                    f"{fr.name} cannot be read right now: "
                     + (
-                        "its file descriptor could not be read"
-                        if not fd.complete
-                        else f"none of its {recorded} bytes are still stored"
+                        "the store that holds its content does not answer"
+                        if fd.content_unreachable
+                        else "its file descriptor could not be read"
                     )
+                )
+            if recorded > 0:
+                raise TechnicalError(
+                    f"{fr.name} has no readable version: none of its "
+                    f"{recorded} bytes are still stored"
                 )
 
     async def retrieve(
@@ -662,19 +822,66 @@ class FileApi:
 
             return empty_file()
         self.ensure_readable(fr, fd)
-        fv = fd.get_latest_version()
 
         async def chunks():
-            try:
-                async for chunk in await self._file_desc_api.download_file_at_version(
-                    fv, begin, end, as_name or fr.name
-                ):
-                    yield chunk
-
-            except Exception as ex:
-                raise ex
+            fv = fd.get_latest_version()
+            served = failures = 0
+            while True:
+                inner = None
+                try:
+                    # In here too: opening an encrypted file may read from
+                    # the store.
+                    inner = await self._file_desc_api.download_file_at_version(
+                        fv, begin + served, end, as_name or fr.name
+                    )
+                    async for chunk in inner:
+                        served += len(chunk)
+                        failures = 0
+                        yield chunk
+                    return
+                except Exception as ex:
+                    failures += 1
+                    if (
+                        not served
+                        or failures > RESUME_ATTEMPTS
+                        or not is_store_outage(ex)
+                    ):
+                        raise
+                    # The copies to read from were chosen when the file was
+                    # opened. One that did not answer at that moment was left
+                    # out, and may be fine by now: look again and go on from
+                    # here, or a long download ends with its only store.
+                    logger.warning(
+                        f"Download of {fr.name} broke off after {served} bytes "
+                        f"({str(ex) or type(ex).__name__}); looking for another "
+                        "copy"
+                    )
+                    current = await self._same_version(fr, fv.id)
+                    if current is None:
+                        raise
+                    fv = current
+                finally:
+                    # Closing this stream (SFTP awaits it) closes the source too.
+                    if inner is not None:
+                        await aclose_content(inner)
 
         return chunks()
+
+    async def _same_version(
+        self, fr: TGFSFileRef, version_id: str
+    ) -> Optional[TGFSFileVersion]:
+        """``version_id`` as its stores hold it now; ``None`` when it cannot
+        be read, or when the file has a newer version."""
+        try:
+            fd = await self.desc(fr)
+            self.ensure_readable(fr, fd)
+        except Exception as ex:
+            logger.warning(f"Could not look {fr.name} up again: {ex}")
+            return None
+        if isinstance(fd, FileMessageEmpty):
+            return None
+        fv = fd.get_latest_version()
+        return fv if fv.id == version_id else None
 
     async def retrieve_version(
         self,

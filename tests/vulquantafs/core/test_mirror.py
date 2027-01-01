@@ -460,14 +460,19 @@ class TestMirrorGroup:
         assert res == {"tg:999": 21}
 
     @pytest.mark.asyncio
-    async def test_mirror_fd_keeps_stale_id_on_failure(self, mocker):
+    async def test_mirror_fd_marks_a_copy_that_missed_a_change(self, mocker):
         group, _, mirror_api = make_group(mocker)
         mirror_api.edit_message_text.side_effect = Exception("boom")
 
         res = await group.mirror_fd("{}", existing={"tg:999": 20})
 
-        # A stale FD copy is still recoverable, so the id is kept.
-        assert res == {"tg:999": 20}
+        # The copy is out of date: not to be read, but still to be updated.
+        assert res == {"tg:999": -20}
+        assert group.missing_fd_stores(None, res) == ["tg:999"]
+        mirror_api.edit_message_text.side_effect = None
+        mirror_api.edit_message_text.return_value = 20
+        assert await group.mirror_fd("{}", existing=res) == {"tg:999": 20}
+        mirror_api.edit_message_text.assert_awaited_with(message_id=20, message="{}")
 
     @pytest.mark.asyncio
     async def test_tee_does_not_wait_indefinitely_for_an_optional_descriptor(

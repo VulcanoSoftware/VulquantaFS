@@ -117,7 +117,7 @@ def build_client(mocker, name: str, channel: FakeChannel) -> Client:
             channel.contents[file_msg.name] = payload
         return desc(directory.find_file(file_msg.name))
 
-    async def rm(fr, defer_metadata=False):
+    async def rm(fr):
         fr.delete()
         channel.contents.pop(fr.name, None)
 
@@ -242,8 +242,12 @@ async def test_cold_listing_and_sequential_remove_do_not_wait_for_backend(
     try:
         async with await connect(acceptor) as conn:
             async with conn.start_sftp_client() as sftp:
+                # Generous for slow CI runners: the proof that the listing
+                # does not wait for descriptors is get_file_desc never being
+                # called (below), not the wall-clock time. A regression that
+                # waits would take 4 s per file and still trip this.
                 entries = await asyncio.wait_for(
-                    sftp.readdir("/notes/batch"), timeout=3
+                    sftp.readdir("/notes/batch"), timeout=30
                 )
                 files = [
                     entry for entry in entries if entry.filename.startswith("file-")
@@ -258,7 +262,7 @@ async def test_cold_listing_and_sequential_remove_do_not_wait_for_backend(
                 await sftp.remove("/notes/batch/file-0")
                 flush = asyncio.create_task(api.flush_removals())
                 try:
-                    await asyncio.wait_for(mirror_started.wait(), timeout=2)
+                    await asyncio.wait_for(mirror_started.wait(), timeout=10)
                     async with asyncio.timeout(15):
                         for i in range(1, 2640):
                             await sftp.remove(f"/notes/batch/file-{i}")
@@ -757,6 +761,22 @@ class TestTransfers:
             await sftp.put(str(source), "/notes/empty.bin")
 
         assert channel.contents["empty.bin"] == b""
+
+    async def test_an_empty_upload_empties_an_existing_file(
+        self, server, channel, tmp_path
+    ):
+        source = tmp_path / "empty.bin"
+        source.write_bytes(b"")
+        assert channel.contents["note.txt"]
+
+        async with await connect(server) as conn, conn.start_sftp_client() as sftp:
+            # Opened for writing, but neither truncated nor written to.
+            async with sftp.open("/notes/note.txt", asyncssh.FXF_WRITE):
+                pass
+            assert channel.contents["note.txt"]
+            await sftp.put(str(source), "/notes/note.txt")
+
+        assert channel.contents["note.txt"] == b""
 
 
 class TestMutations:

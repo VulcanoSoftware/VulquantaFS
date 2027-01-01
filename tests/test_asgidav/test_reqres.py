@@ -1,6 +1,12 @@
 import pytest
 from fastapi import Request
-from asgidav.reqres import PropfindRequest, propfind, _propstat, _propfind_response
+from asgidav.reqres import (
+    InfiniteDepth,
+    PropfindRequest,
+    propfind,
+    _propstat,
+    _propfind_response,
+)
 from .common import MockResource, MockFolder
 
 
@@ -80,9 +86,17 @@ class TestPropfindRequest:
         mock_request.headers = {"Depth": "0"}
         mock_request.body = mocker.AsyncMock(return_value=b"invalid xml")
 
-        result = await PropfindRequest.from_request(mock_request)
+        with pytest.raises(ValueError):
+            await PropfindRequest.from_request(mock_request)
 
-        assert result.depth == 0
+    async def test_the_depth_may_be_missing_but_not_infinite(self, mocker):
+        """Both were answered with a server error."""
+        mock_request = mocker.Mock(spec=Request, headers={})
+        mock_request.body = mocker.AsyncMock(return_value=b"")
+        assert (await PropfindRequest.from_request(mock_request)).depth == 1
+        mock_request.headers = {"Depth": "Infinity"}
+        with pytest.raises(InfiniteDepth):
+            await PropfindRequest.from_request(mock_request)
 
 
 class TestPropfindFunctions:

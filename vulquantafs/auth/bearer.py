@@ -1,5 +1,8 @@
+import functools
+import hashlib
+import hmac
 import time
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 import jwt
 
@@ -16,6 +19,20 @@ class JWTPayload(TypedDict):
     username: str
     exp: int
     readonly: bool
+    admin: NotRequired[bool]
+    # Ties an admin token to the account it was issued for (name and
+    # password), so a later account reusing the name does not inherit it.
+    acct: NotRequired[str]
+
+
+@functools.lru_cache(maxsize=256)
+def _account_tag(username: str, password: str) -> str:
+    # A slow key-derivation function, computed once per account and cached,
+    # so a token never carries a cheap hash of the password.
+    salt = f"{jwt_config.secret}\0{username}".encode()
+    return hashlib.scrypt(
+        password.encode(), salt=salt, n=2**14, r=8, p=1, dklen=16
+    ).hex()
 
 
 def login(username: str, password: str) -> str:
@@ -26,6 +43,7 @@ def login(username: str, password: str) -> str:
                     username="anonymous",
                     exp=int(time.time()) + jwt_config.life,
                     readonly=True,
+                    admin=False,
                 )
             ),
             key=jwt_config.secret,
@@ -40,6 +58,8 @@ def login(username: str, password: str) -> str:
                     username=username,
                     exp=int(time.time()) + jwt_config.life,
                     readonly=user.readonly,
+                    admin=user.admin is True,
+                    acct=_account_tag(username, user.password),
                 )
             ),
             key=jwt_config.secret,
@@ -54,4 +74,21 @@ def authenticate(token: str) -> User:
     )
 
     username = payload["username"]
-    return AdminUser(username) if not payload["readonly"] else ReadonlyUser(username)
+    cls = ReadonlyUser if payload["readonly"] else AdminUser
+    # The claim alone does not make an admin: the user must still be an
+    # administrator in the running config, so demoting or removing one (and
+    # restarting) revokes the role even for unexpired tokens, and a new
+    # account under the same name with another password does not inherit
+    # it. Tokens issued
+    # before admins existed carry no flag: never an admin.
+    current = (config.vulquantafs.users or {}).get(username)
+    admin = (
+        payload.get("admin") is True
+        and current is not None
+        and current.admin is True
+        and not current.readonly
+        and hmac.compare_digest(
+            str(payload.get("acct", "")), _account_tag(username, current.password)
+        )
+    )
+    return cls(username, admin=admin)

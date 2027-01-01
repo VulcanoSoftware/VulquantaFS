@@ -1,5 +1,6 @@
 import datetime
-from typing import List, Optional
+from contextlib import AsyncExitStack
+from typing import List, Optional, Tuple
 from uuid import uuid4 as uuid
 
 from vulquantafs.config import WriteAck
@@ -9,13 +10,23 @@ from vulquantafs.core.repository.interface import (
     IFDRepository,
     IFileContentRepository,
 )
+from vulquantafs.errors import FileOrDirectoryDoesNotExist, TechnicalError
 from vulquantafs.reqres import (
     FileContent,
     FileMessage,
-    FileMessageImported,
     SentFileMessage,
     UploadableFileMessage,
 )
+from vulquantafs.utils import activity
+
+
+class UnusedVersion(Exception):
+    """The content of an upload is stored, but nothing refers to it."""
+
+    def __init__(self, version: Optional[TGFSFileVersion], reason: Exception):
+        super().__init__(str(reason))
+        self.version = version
+        self.reason = reason
 
 
 class FileDescApi:
@@ -39,7 +50,7 @@ class FileDescApi:
 
         With ``write_ack: cache`` the bytes go into the cache only and the
         version comes back pending; when the cache cannot take them, or for
-        imports and empty files, the usual path runs. ``None`` for a
+        empty files, the usual path runs. ``None`` for a
         message that carries no bytes at all.
         """
         if isinstance(file_msg, UploadableFileMessage):
@@ -48,7 +59,7 @@ class FileDescApi:
                 staged = await self.__fc_repo.stage(file_msg, version_id)
                 if staged is not None:
                     return TGFSFileVersion.pending_version(version_id, staged)
-        if isinstance(file_msg, UploadableFileMessage | FileMessageImported):
+        if isinstance(file_msg, UploadableFileMessage):
             sent_file_msg = await self.get_sent_file_message(file_msg)
             # A write that failed over to an acting store names it here, so
             # the version is owned by the store that actually holds the
@@ -86,27 +97,64 @@ class FileDescApi:
     async def download_file_at_version(
         self, fv: TGFSFileVersion, begin: int, end: int, as_name: str
     ) -> FileContent:
-        return await self.__fc_repo.get(
+        content = await self.__fc_repo.get(
             fv=fv,
             begin=begin,
             end=end,
             name=as_name,
         )
+        # Counted while it streams, so a shutdown waits for it.
+        return activity.tracked_stream("download", content)
 
     async def get_sent_file_message(
-        self, file_msg: UploadableFileMessage | FileMessageImported
+        self, file_msg: UploadableFileMessage
     ) -> List[SentFileMessage]:
-        if isinstance(file_msg, FileMessageImported):
-            return [SentFileMessage(file_msg.message_id, file_msg.size)]
         return await self.__fc_repo.save(file_msg)
 
+    async def _latest(
+        self,
+        fr: TGFSFileRef,
+        before: TGFSFileDesc,
+        changes: int,
+        held: AsyncExitStack,
+    ) -> Tuple[TGFSFileRef, TGFSFileDesc]:
+        """The descriptor to add a stored version to, with ``fr`` locked until
+        ``held`` ends. The file may have changed, moved or been removed while
+        the bytes were transferred."""
+        now = await held.enter_async_context(fr.hold())
+        if not now.attached:
+            raise FileOrDirectoryDoesNotExist(now.name)
+        fd = await self.get_file_desc(now, validate=False)
+        if fd.complete:
+            return now, fd
+        if now.changes != changes:
+            raise TechnicalError(
+                f"{now.name} was changed during the upload and cannot be read "
+                f"right now; try again"
+            )
+        if before.complete or not fd.unreadable:
+            return now, before
+        raise self._unreadable(now)
+
+    @staticmethod
+    def _unreadable(fr: TGFSFileRef) -> TechnicalError:
+        """Saving a new list of versions would lose the ones it has."""
+        return TechnicalError(
+            f"The versions of {fr.name} cannot be read right now; try again"
+        )
+
     async def append_file_version(
-        self, file_msg: FileMessage, fr: Optional[TGFSFileRef] = None
+        self,
+        file_msg: FileMessage,
+        fr: Optional[TGFSFileRef] = None,
+        held: Optional[AsyncExitStack] = None,
     ) -> FDRepositoryResp:
         # Unvalidated: appending a version needs the descriptor's shape,
         # not a proof that the recorded parts still exist -- checking
         # them here would point every store RPC of a dead primary at a
         # write that is about to produce a working replacement version.
+        # Counted before the read: a change during it counts as well.
+        changes = fr.changes if fr else 0
         fd = (
             await self.get_file_desc(fr, validate=False)
             if fr
@@ -116,6 +164,11 @@ class FileDescApi:
         # The version id is chosen before the bytes move so the content
         # repository can stage them in the local cache under it.
         version = await self._new_version(file_msg, str(uuid()))
+        if fr and held:
+            try:
+                fr, fd = await self._latest(fr, fd, changes, held)
+            except Exception as ex:
+                raise UnusedVersion(version, ex) from ex
         if version is not None:
             fd.add_version(version)
         else:
@@ -124,10 +177,21 @@ class FileDescApi:
         return await self.__fd_repo.save(fd, fr)
 
     async def update_file_version(
-        self, fr: TGFSFileRef, file_msg: FileMessage, version_id: str
+        self,
+        fr: TGFSFileRef,
+        file_msg: FileMessage,
+        version_id: str,
+        held: Optional[AsyncExitStack] = None,
     ) -> FDRepositoryResp:
+        changes = fr.changes
         fd = await self.get_file_desc(fr, validate=False)
-        if (fv := await self._new_version(file_msg, version_id)) is not None:
+        fv = await self._new_version(file_msg, version_id)
+        if held:
+            try:
+                fr, fd = await self._latest(fr, fd, changes, held)
+            except Exception as ex:
+                raise UnusedVersion(fv, ex) from ex
+        if fv is not None:
             fd.update_version(version_id, fv)
         else:
             fv = fd.get_version(version_id)
@@ -140,7 +204,11 @@ class FileDescApi:
         self, fr: TGFSFileRef, when: datetime.datetime
     ) -> FDRepositoryResp:
         """Re-date the latest version and write the descriptor back."""
-        fd = await self.get_file_desc(fr)
+        # As recorded: a check during an outage may set versions aside, and
+        # that must not be saved.
+        fd = await self.get_file_desc(fr, validate=False)
+        if fd.unreadable:
+            raise self._unreadable(fr)
         fd.set_last_modified(when)
         return await self.__fd_repo.save(fd, fr)
 
@@ -148,6 +216,8 @@ class FileDescApi:
         self, fr: TGFSFileRef, version_id: str
     ) -> FDRepositoryResp:
         fd = await self.get_file_desc(fr, validate=False)
+        if fd.unreadable:
+            raise self._unreadable(fr)
         fd.delete_version(version_id)
         resp = await self.__fd_repo.save(fd, fr)
         await self.__fc_repo.forget([version_id])

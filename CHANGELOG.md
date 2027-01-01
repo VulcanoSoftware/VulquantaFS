@@ -16,7 +16,37 @@ the fact on the commits that shipped them.
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking:** The Telegram Mini App (`/telegram-mini-app` on the web
+  frontend, its login flow and the Manager API endpoints that served it) is
+  removed. Telegram as a storage backend is unaffected. No configuration change
+  is needed; clients that used the Mini App should use WebDAV, SFTP or the web
+  frontend instead.
+
 ### Added
+
+- Per-service outgoing proxies (`network.proxies`) for Telegram, Discord, GitHub
+  and GitLab: socks4, socks5, socks5h, http and https (the latter not for
+  Telegram and Discord), with authentication and a per-service kill switch
+  that refuses startup when the proxy is unreachable. Credentials are never
+  logged. See the Proxies guide.
+- A soft RAM budget (`vulquantafs.memory.max_mb`) that defers new uploads instead
+  of killing the process, `GET /api/memory`, and documentation of the
+  difference with Docker and systemd hard limits.
+- Graceful shutdown on a single Ctrl+C or SIGTERM, with a message per step, a
+  time bound (`vulquantafs.shutdown_timeout_s`) and a forced exit on a second
+  signal.
+- A startup report with the effective configuration, centrally redacted.
+- The `/outage` administrator page and API for simulated service outages (which
+  really delay or fail the server's own calls to that service, unless
+  `vulquantafs.outage_impact: false`) with
+  history (users need `admin: true`, which requires `readonly: false`), and a
+  public status viewer on the web frontend.
+- Pages previews for pull requests from `preview/*` branches, with an upserted
+  PR comment and cleanup on close.
+- The config generator writes and reads proxies, the memory budget and the
+  administrator flag.
 
 - A memory dump now lists the largest buffers with what holds each one (and,
   while tracing, where it was allocated), so retained upload buffers can be
@@ -70,6 +100,57 @@ the fact on the commits that shipped them.
 
 ### Fixed
 
+- FileZilla gave up after 20 seconds when the stores needed longer to confirm
+  the end of a large WebDAV upload. The server now sends interim responses
+  while it waits, to clients that can take them.
+- A WebDAV download failed at once, or stayed silent after its `200 OK`, when
+  the internet connection or the proxy was away for a moment. It now waits for
+  a store to come back, and answers `503` when none does.
+- While a mirror was away, every small file waited 10 seconds for it again.
+- A background copy counted as complete although the mirror had missed the
+  descriptor it changed. The file then could not be read while the store with
+  the only good descriptor was away.
+- An upload to Discord on a connection that had silently died waited minutes
+  for an answer. It is now sent again after 30 seconds, or later for large
+  parts.
+- A background copy that finished while its file was being overwritten put the
+  previous version back, although the client had been told that the new one was
+  stored.
+- A removed file could come back after a crash or a power cut (without its
+  content where that is deleted as well), and a renamed file could come back
+  under its old name. Both are now recorded on the local disk first, so a
+  rename does not wait for GitHub either.
+- Renaming or moving a folder failed for as long as a copy of the metadata on
+  GitLab could not be reached.
+- Files removed right before a crash came back when at-rest encryption was turned
+  on before the next start.
+- A file removed just before its folder was renamed could come back after a
+  crash.
+- A file could not be removed while its upload still waited for a metadata
+  store that was away, and an empty file sent over SFTP could be lost then.
+- Folders could not be created, renamed, moved or removed while the primary
+  metadata store was away. The tree is kept in the local data directory until
+  the store has it.
+- With GitLab as the primary metadata store, uploads failed while it was away.
+  They are journaled locally now, as they were with GitHub.
+- Moving or removing a folder with GitHub metadata no longer stops every other
+  transfer until GitHub has answered, is tried again when another commit came
+  in between, and no longer leaves half of a folder behind in a repository too
+  large to be listed at once.
+- A file whose descriptor only reached a mirror, a file renamed while it waited
+  for its copy, and a file written again during the copy are now completed in
+  the other stores.
+- `github_repo` metadata with `layout: document` was written once and never
+  updated after that.
+- An empty file can be downloaded over WebDAV, `Range: bytes=-500` returns the
+  last bytes instead of the first, and a range past the end is answered with
+  416. `Last-Modified` is a valid HTTP date.
+- A listing no longer shows a size of 0 for a file whose store does not answer:
+  it shows the recorded size, or none.
+- An idle WebDAV connection stays open for 75 seconds instead of 5, which ended
+  it between two requests of a client that paused.
+- WebDAV: `PROPFIND` without a depth or with an infinite one, copying over an
+  existing folder, and `COPY` with `Depth: 0`.
 - Security findings from CodeQL: WebDAV request bodies are parsed without
   expanding XML entities or reading DTDs (XXE); login and WebDAV error
   responses no longer include exception text (it goes to the log); the test

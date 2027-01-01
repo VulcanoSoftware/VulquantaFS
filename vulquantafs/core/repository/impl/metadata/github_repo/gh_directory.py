@@ -1,11 +1,24 @@
 import asyncio
 import base64
+import contextlib
 import datetime
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any, Callable, List, Optional, Sequence, Set, TypeVar
+from typing import (
+    Any,
+    AsyncIterator,
+    Callable,
+    Collection,
+    Coroutine,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    TypeVar,
+)
 
 import requests
 from github import Github, GithubException, InputGitTreeElement
@@ -45,12 +58,15 @@ REF_MIRROR_MARK = "m"
 
 
 def file_ref_segment(name: str, message_id: int, mirrors: dict[str, int]) -> str:
-    """The on-repo file name ``<name>.<id>[.m<payload>]``."""
+    """The on-repo file name ``<name>.<id>[.m<payload>]``.
+
+    A copy that is out of date (a negative id) is left out, as one that is
+    missing: older versions do not know such ids and would skip the file."""
     segment = f"{name}.{message_id}"
     payload = ",".join(
         f"{base64.urlsafe_b64encode(key.encode()).decode().rstrip('=')}={mid}"
         for key, mid in sorted(mirrors.items())
-        if mid
+        if mid > 0
     )
     if payload:
         segment = f"{segment}.{REF_MIRROR_MARK}{payload}"
@@ -295,6 +311,12 @@ def _is_branch_conflict(ex: Exception) -> bool:
     return getattr(ex, "status", None) == 409 and "but expected" in str(ex)
 
 
+# How long a change of a folder waits for the repository, when it can go on
+# without. Clients give up after 20 seconds without an answer.
+FOLDER_PATIENCE = 12.0
+UNREACHABLE = (requests.exceptions.RequestException, OSError, StoreUnreachable)
+
+
 def _is_transient(ex: Exception) -> bool:
     status = getattr(ex, "status", None)
     if status is not None:
@@ -302,9 +324,7 @@ def _is_transient(ex: Exception) -> bool:
     # A refusal of the fail-fast wrapper is the outage it shortcuts
     # happening; the deferred writes keep retrying until the probe finds
     # the service again.
-    return isinstance(
-        ex, (requests.exceptions.RequestException, OSError, StoreUnreachable)
-    )
+    return isinstance(ex, UNREACHABLE)
 
 
 def _is_sha_missing(ex: Exception) -> bool:
@@ -451,6 +471,77 @@ class GithubConfig:
         repr=False,
     )
 
+    # Whether a change of a folder goes on without the repository when that
+    # cannot be reached: the caller keeps the tree on the local disk then.
+    local_folders: bool = False
+    # How many changes of folders the repository did not get. The writes that
+    # know only a part of the tree wait for a full sync after one.
+    unsynced: int = field(default=0, compare=False, repr=False)
+
+    @asynccontextmanager
+    async def changing_folders(self) -> AsyncIterator[None]:
+        """One change at a time, in step with the other writes; but not
+        behind one that gets no answer."""
+        if self.unsynced:
+            yield
+            return
+        try:
+            async with asyncio.timeout(FOLDER_PATIENCE if self.local_folders else None):
+                await self.lock.acquire()
+        except TimeoutError:
+            self.unsynced += 1
+            yield
+            return
+        try:
+            yield
+        finally:
+            self.lock.release()
+
+    async def store_folder(self, change: Callable[..., None], *args: Any) -> None:
+        """Commit a change of a folder, or count it as missed."""
+        if self.unsynced:
+            self.unsynced += 1
+            return
+        writing = asyncio.ensure_future(self.write(change, *args))
+        if not self.local_folders:
+            await writing
+            return
+        try:
+            async with asyncio.timeout(FOLDER_PATIENCE):
+                await asyncio.shield(writing)
+        except Exception as ex:
+            # An answer that comes later changes nothing: a full sync follows.
+            writing.add_done_callback(lambda done: done.cancelled() or done.exception())
+            if not isinstance(ex, (TimeoutError, GithubException, *UNREACHABLE)):
+                raise
+            logger.warning(
+                f"{self.repo_name} did not take a change of a folder "
+                f"({ex or 'no answer'}); it is kept locally until it does"
+            )
+            self.unsynced += 1
+
+    def follow_move(
+        self,
+        old_prefix: str,
+        new_prefix: str,
+        drops_before: Collection[str] = (),
+        updates_before: int = 0,
+    ) -> None:
+        """What still has to leave the repository moved along; not what was
+        waiting before, when a move is undone."""
+
+        def moved(path: str) -> str:
+            inside = path.startswith(f"{old_prefix}/")
+            return new_prefix + path[len(old_prefix) :] if inside else path
+
+        drops = [
+            path if path in drops_before else moved(path) for path in self.pending_drops
+        ]
+        self.pending_drops.clear()
+        self.pending_drops.update(drops)
+        for update in self.pending_ref_updates[updates_before:]:
+            update.committed_path = moved(update.committed_path)
+
     async def write(self, fn: Callable[..., T], *args) -> T:
         """Run the blocking GitHub write ``fn`` off the event loop, after
         the writes queued before it."""
@@ -557,8 +648,11 @@ class GithubConfig:
             self.pending_refs.extend(retry)
             return bool(retry)
 
-    @staticmethod
-    def _confirm(entry: _PendingRef) -> None:
+    def _confirm(self, entry: _PendingRef) -> None:
+        # A file that was renamed away and back is wanted here again.
+        self.pending_drops.difference_update(
+            entry.directory._drop_candidate_paths(entry.file_ref)
+        )
         if entry.committed is not None and not entry.committed.done():
             entry.committed.set_result(None)
 
@@ -609,6 +703,10 @@ def _put_file_refs(
         InputGitTreeElement(path, "100644", "blob", content="") for path, _ in refs
     ]
     commit_tree_overlay(repo, branch, overlay, f"Create {len(refs)} file reference(s)")
+
+
+# Folder path -> its files: name and descriptor ids.
+_Folders = dict[str, list[tuple[str, Set[int]]]]
 
 
 class GithubDirectory(TGFSDirectory):
@@ -855,54 +953,157 @@ class GithubDirectory(TGFSDirectory):
         directory that may still fail, and a second mkdir of the same name
         is refused instead of writing twice.
         """
-        self._require_not_removing()
         # Refuse a bad name before anything is written: the placeholder would
         # otherwise stay in the repository and break the next load.
         validate_name(name)
-        pending = self.__dict__.setdefault("_pending_dirs", set())
+        pending = self.__dict__.setdefault("_pending_dirs", {})
         if name in pending or self.find_dirs([name]):
             raise FileOrDirectoryAlreadyExists(name)
-        key = self._ghc.name_key
-        child_segment = stored_path_name(key, name) if key is not None else name
-        dir_path = self.join_path(self._github_path, child_segment, ".gitkeep")
-        pending.add(name)
+        settled = asyncio.get_running_loop().create_future()
+        pending[name] = settled
         try:
-            try:
-                await self._ghc.write(self._put_gitkeep, dir_path, child_segment, name)
-            except Exception as ex:
-                logger.error(f"Failed to create directory {name} in GitHub: {ex}")
-                raise
-            child = TGFSDirectory.create_dir(self, name)
+            # Under the lock: a move or a removal of this folder, or a sync
+            # that does not know the new one yet, comes before or after.
+            async with self._ghc.changing_folders():
+                self._require_not_removing()
+                if not self.is_attached():
+                    raise FileOrDirectoryDoesNotExist(self.absolute_path)
+                key = self._ghc.name_key
+                child_segment = stored_path_name(key, name) if key is not None else name
+                dir_path = self.join_path(self._github_path, child_segment, ".gitkeep")
+                try:
+                    await self._ghc.store_folder(
+                        self._put_gitkeep, dir_path, child_segment, name
+                    )
+                except Exception as ex:
+                    logger.error(f"Failed to create directory {name} in GitHub: {ex}")
+                    raise
+                child = TGFSDirectory.create_dir(self, name)
+                return self._finish_create_dir(child)
         finally:
-            pending.discard(name)
-        return self._finish_create_dir(child)
+            del pending[name]
+            if not settled.done():
+                settled.set_result(None)
+
+    async def pending_dir_settled(self, name: str) -> bool:
+        """Wait for a creation of ``name`` that is under way; whether there
+        was one. How it ended shows in the tree."""
+        settled = self.__dict__.get("_pending_dirs", {}).get(name)
+        if settled is None:
+            return False
+        await asyncio.shield(settled)
+        return True
 
     def delete(self) -> None:
         self._require_no_removing_descendant()
         if self.parent:
             # Remove all files and subdirectories from GitHub
-            self._delete_github_directory()
+            with contextlib.suppress(Exception):  # logged there
+                self._delete_github_directory()
         super().delete()
 
     async def delete_empty_async(self) -> None:
-        # Finish the in-memory change even if the SFTP connection closes
-        # while the thread is committing the removal.
-        operation = asyncio.create_task(self._delete_empty_on_writer())
+        await self._to_the_end(self._delete_empty_on_writer())
+
+    async def delete_async(self) -> None:
+        await self._to_the_end(self._delete_on_writer())
+
+    async def move_to_async(
+        self,
+        new_parent: TGFSDirectory,
+        new_name: Optional[str] = None,
+        moved: Callable[[str, str], None] = lambda old, new: None,
+    ) -> None:
+        await self._to_the_end(self._move_on_writer(new_parent, new_name, moved))
+
+    @classmethod
+    async def _to_the_end(cls, change: Coroutine[Any, Any, None]) -> None:
+        """Finish the in-memory change even if the client's connection closes
+        while the writer thread is committing it."""
+        operation = asyncio.create_task(change)
         try:
             await asyncio.shield(operation)
         except asyncio.CancelledError:
-            operation.add_done_callback(self._log_cancelled_removal)
+            operation.add_done_callback(cls._log_cancelled_change)
             raise
 
     @staticmethod
-    def _log_cancelled_removal(operation: asyncio.Task[None]) -> None:
+    def _log_cancelled_change(operation: asyncio.Task[None]) -> None:
         if not operation.cancelled() and (error := operation.exception()) is not None:
             logger.warning(
-                "Directory removal failed after the client disconnected: %s", error
+                "Directory change failed after the client disconnected: %s", error
             )
 
+    async def _delete_on_writer(self) -> None:
+        async with self._ghc.changing_folders():
+            self._require_no_removing_descendant()
+            if not self.is_attached():
+                raise FileOrDirectoryDoesNotExist(self.absolute_path)
+            if self.parent is not None:
+                prefix = f"{self._github_path}/"
+                await self._ghc.store_folder(
+                    self._commit, self._delete_github_directory
+                )
+                self._ghc.pending_drops.difference_update(
+                    [p for p in self._ghc.pending_drops if p.startswith(prefix)]
+                )
+            super().delete()
+
+    async def _move_on_writer(
+        self,
+        new_parent: TGFSDirectory,
+        new_name: Optional[str],
+        notify: Callable[[str, str], None],
+    ) -> None:
+        async with self._ghc.changing_folders():
+            for folder in (self, new_parent):
+                if isinstance(folder, GithubDirectory) and not folder.is_attached():
+                    # Removed, with what is above it, while this waited.
+                    raise FileOrDirectoryDoesNotExist(folder.absolute_path)
+            old_path = self.absolute_path
+            folders = self._folders_below()
+            waiting = {*self._ghc.pending_drops}, len(self._ghc.pending_ref_updates)
+            before = self._begin_move(new_parent, new_name)
+            new_path = self.absolute_path
+            notify(old_path, new_path)
+            if before is None:
+                return
+            old_prefix, new_prefix = before[2], self._github_path
+            try:
+                await self._ghc.store_folder(
+                    self._commit,
+                    self._move_github_directory,
+                    old_prefix,
+                    new_prefix,
+                    folders,
+                )
+            except BaseException:
+                self._undo_move(*before[:2])
+                notify(new_path, old_path)
+                # What was noted meanwhile has the path that did not come.
+                self._ghc.follow_move(new_prefix, old_prefix, *waiting)
+                raise
+            self._ghc.follow_move(old_prefix, new_prefix)
+
+    @staticmethod
+    def _commit(change: Callable[..., None], *args: Any) -> None:
+        """Run a commit again when the branch moved under it or GitHub had a
+        hiccup: every attempt starts from the branch as it is then."""
+        for attempt in range(PUT_ATTEMPTS):
+            try:
+                change(*args)
+                return
+            except Exception as ex:
+                moved = getattr(ex, "status", None) == 422 and "fast forward" in str(ex)
+                if attempt == PUT_ATTEMPTS - 1 or not (moved or _is_transient(ex)):
+                    raise
+                time.sleep(PUT_RETRY_DELAY * (attempt + 1))
+
     async def _delete_empty_on_writer(self) -> None:
-        async with self._ghc.lock:
+        if self.__dict__.get("_pending_dirs"):
+            # Not worth waiting for: a child is on its way.
+            raise DirectoryIsNotEmpty(self.absolute_path)
+        async with self._ghc.changing_folders():
             if not self.is_attached():
                 raise FileOrDirectoryDoesNotExist(self.absolute_path)
             # A child still being created counts: its placeholder is already
@@ -925,7 +1126,7 @@ class GithubDirectory(TGFSDirectory):
             self._ghc.removing_directory = self
             try:
                 path = self._github_path
-                await self._ghc.write(
+                await self._ghc.store_folder(
                     self._commit_empty_directory_removal, path, keep_parent
                 )
                 prefix = path + "/"
@@ -989,29 +1190,89 @@ class GithubDirectory(TGFSDirectory):
     def move_to(
         self, new_parent: TGFSDirectory, new_name: Optional[str] = None
     ) -> None:
+        folders = self._folders_below()
+        before = self._begin_move(new_parent, new_name)
+        if before is None:
+            return
+        try:
+            self._move_github_directory(before[2], self._github_path, folders)
+        except Exception:
+            self._undo_move(*before[:2])
+            raise
+
+    def _begin_move(
+        self, new_parent: TGFSDirectory, new_name: Optional[str]
+    ) -> Optional[tuple[TGFSDirectory, str, str]]:
+        """Move in memory; the old parent, name and repo path, or ``None``
+        when the repository has nothing to move."""
         self._require_no_removing_descendant()
         if isinstance(new_parent, GithubDirectory):
             new_parent._require_not_removing()
         old_parent, old_name = self.parent, self.name
         old_prefix = self._github_path
         super().move_to(new_parent, new_name)
-        new_prefix = self._github_path
-        if not old_prefix or not new_prefix or old_prefix == new_prefix:
-            return
-        try:
-            self._move_github_directory(old_prefix, new_prefix)
-        except Exception:
-            # The repo *is* the metadata here, so an in-memory tree that the
-            # repo does not back would only survive until the next reload.
-            # Put the directory back where it was instead.
-            if old_parent is not None and self.parent is not None:
-                self.parent.children.remove(self)
-                self.name = old_name
-                self.parent = old_parent
-                old_parent.children.append(self)
-            raise
+        if old_parent is None or old_prefix == self._github_path:
+            return None
+        return old_parent, old_name, old_prefix
 
-    def _move_github_directory(self, old_prefix: str, new_prefix: str) -> None:
+    def _undo_move(self, old_parent: TGFSDirectory, old_name: str) -> None:
+        """The repo *is* the metadata here, so an in-memory tree that the
+        repo does not back would only survive until the next reload."""
+        if self.parent is not None:
+            self.parent.children.remove(self)
+            self.name = old_name
+            self.parent = old_parent
+            old_parent.children.append(self)
+
+    def _subtree_blobs(self, prefix: str) -> list[tuple[str, str, str]]:
+        """``(path, mode, sha)`` of every blob under ``prefix``."""
+        repo = self._ghc.repo
+        base_commit = repo.get_git_commit(
+            repo.get_git_ref(f"heads/{self._ghc.commit}").object.sha
+        )
+        root = base_commit.tree.sha
+        tree, above = repo.get_git_tree(root, recursive=True), ""
+        if tree.truncated is True:
+            # Too much for one answer, which says nothing about what is
+            # missing: ask for this folder alone.
+            for name in prefix.split("/"):
+                level = repo.get_git_tree(root)
+                entry = next((e for e in level.tree if e.path == name), None)
+                if entry is None and not level.truncated:
+                    return []
+                if entry is None or entry.type != "tree":
+                    raise TechnicalError(f"Cannot list {prefix} in the repository")
+                root = entry.sha
+            tree, above = repo.get_git_tree(root, recursive=True), f"{prefix}/"
+            if tree.truncated is True:
+                raise TechnicalError(f"{prefix} is too large to change in one go")
+        return [
+            (above + e.path, e.mode, e.sha)
+            for e in tree.tree
+            if e.type == "blob" and f"{above}{e.path}/".startswith(f"{prefix}/")
+        ]
+
+    def _folders_below(self) -> _Folders:
+        """The path of this folder and every one in it, with the name and the
+        descriptor ids of its files. A file may still be stored under a
+        descriptor it had before."""
+        found = {
+            self._github_path: [
+                (fr.name, {fr.message_id, *(id_ for id_, _ in fr.former)})
+                for fr in self.find_files()
+            ]
+        }
+        for child in self.find_dirs():
+            if isinstance(child, GithubDirectory):
+                found.update(child._folders_below())
+        return found
+
+    def _move_github_directory(
+        self,
+        old_prefix: str,
+        new_prefix: str,
+        folders: _Folders,
+    ) -> None:
         """Re-path this directory's subtree in a commit that names only the
         moved entries.
 
@@ -1023,36 +1284,69 @@ class GithubDirectory(TGFSDirectory):
         commit overlays the branch's current tree) -- the whole-tree rewrite
         a single request used to carry refused with "your input was too
         large" once the repository outgrew it.
-        """
-        try:
-            base_commit = self._ghc.repo.get_git_commit(
-                self._ghc.repo.get_git_ref(f"heads/{self._ghc.commit}").object.sha
-            )
-            tree = self._ghc.repo.get_git_tree(base_commit.tree.sha, recursive=True)
 
+        What is not in ``folders`` was removed, which the repository does not
+        know yet. It stays behind: under its new path the journaled removal
+        would not find it after a crash.
+        """
+        present = {
+            (folder, stored, id_)
+            for folder, files in folders.items()
+            for name, ids in files
+            # Names from before the encryption was enabled are still plain.
+            for stored in {name, self._message_name(name)}
+            for id_ in ids
+        }
+
+        def removed(path: str) -> bool:
+            folder, _, segment = path.rpartition("/")
+            if segment in (".gitkeep", STATS_FILE_NAME):
+                return folder not in folders
+            try:
+                name, id_, _ = parse_ref_segment(segment)
+            except ValueError:
+                return False
+            return (folder, name, id_) not in present
+
+        try:
             overlay: list[InputGitTreeElement] = []
             moved = 0
-            for entry in tree.tree:
-                if entry.type != "blob":
+            blobs = self._subtree_blobs(old_prefix)
+            staying = {path for path, _, _ in blobs if removed(path)}
+            kept = [path for path, _, _ in blobs if path not in staying]
+            # Every folder that keeps something below it.
+            filled = {
+                path[:end]
+                for path in kept
+                for end, char in enumerate(path)
+                if char == "/"
+            }
+            for folder in folders if staying else ():
+                if folder not in filled:
+                    # Git has no empty folders.
+                    marker = f"{new_prefix}{folder[len(old_prefix) :]}/.gitkeep"
+                    overlay.append(
+                        InputGitTreeElement(
+                            path=marker, mode="100644", type="blob", content=""
+                        )
+                    )
+            for path, mode, sha in blobs:
+                overlay.append(
+                    InputGitTreeElement(path=path, mode="100644", type="blob", sha=None)
+                )
+                if path in staying:
                     continue
-                path = entry.path
-                if path == old_prefix or path.startswith(old_prefix + "/"):
-                    overlay.append(
-                        InputGitTreeElement(
-                            path=path, mode="100644", type="blob", sha=None
-                        )
+                overlay.append(
+                    InputGitTreeElement(
+                        path=new_prefix + path[len(old_prefix) :],
+                        mode=mode,
+                        type="blob",
+                        sha=sha,
                     )
-                    overlay.append(
-                        InputGitTreeElement(
-                            path=new_prefix + path[len(old_prefix) :],
-                            mode=entry.mode,
-                            type="blob",
-                            sha=entry.sha,
-                        )
-                    )
-                    moved += 1
+                )
+                moved += 1
 
-            if moved == 0:
+            if not overlay:
                 return
 
             commit_tree_overlay(
@@ -1317,17 +1611,7 @@ class GithubDirectory(TGFSDirectory):
         if not prefix:
             return  # guard: never wipe the whole repo via the root
         try:
-            base_commit = self._ghc.repo.get_git_commit(
-                self._ghc.repo.get_git_ref(f"heads/{self._ghc.commit}").object.sha
-            )
-            tree = self._ghc.repo.get_git_tree(base_commit.tree.sha, recursive=True)
-
-            removed = [
-                entry.path
-                for entry in tree.tree
-                if entry.type == "blob"
-                and (entry.path == prefix or entry.path.startswith(prefix + "/"))
-            ]
+            removed = [path for path, _, _ in self._subtree_blobs(prefix)]
             if not removed:
                 return
 
@@ -1350,3 +1634,4 @@ class GithubDirectory(TGFSDirectory):
                 f"Failed to delete directory {prefix} "
                 f"from {self._ghc.repo_name}: {ex}"
             )
+            raise

@@ -1,11 +1,12 @@
 from abc import abstractmethod
-from typing import AsyncIterator
+from typing import AsyncIterator, NotRequired, Optional
 
 from asgidav.member import Member, Properties
 
 
 class ResourceProperties(Properties):
-    getcontentlength: str
+    # Left out while it is not known.
+    getcontentlength: NotRequired[str]
 
 
 class Resource(Member):
@@ -28,5 +29,8 @@ class Resource(Member):
         )
 
     @abstractmethod
-    async def overwrite(self, content: AsyncIterator[bytes], size: int) -> None:
+    async def overwrite(
+        self, content: Optional[AsyncIterator[bytes]], size: Optional[int]
+    ) -> None:
+        """Replace the content; ``None`` leaves an empty file."""
         raise NotImplementedError

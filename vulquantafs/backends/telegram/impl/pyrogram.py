@@ -9,9 +9,10 @@ from pyrogram import types as t
 from pyrogram.raw import functions as rf
 from pyrogram.raw import types as rt
 
+from vulquantafs import faults, netproxy
 from vulquantafs.backends.telegram.interface import ITDLibClient
 from vulquantafs.config import Config
-from vulquantafs.errors import TechnicalError, UnDownloadableMessage
+from vulquantafs.errors import RpcTimeoutError, TechnicalError, UnDownloadableMessage
 from vulquantafs.reqres import (
     DeleteMessagesReq,
     Document,
@@ -59,6 +60,9 @@ def assert_update[T](updates: rt.Updates, type_: type[T]) -> T:
 
 
 class PyrogramAPI(ITDLibClient):
+    async def close(self) -> None:
+        await self._client.stop()
+
     def __init__(self, client: Client):
         super().__init__()
         self._client = client
@@ -291,6 +295,10 @@ class PyrogramAPI(ITDLibClient):
         return SendMessageResp(message_id=update.id)
 
     async def forward_messages(self, req: ForwardMessagesReq) -> list[SendMessageResp]:
+        # Awaited directly, without a deadline: a forward that Telegram
+        # carries out after a timeout would leave copies nobody knows of.
+        # A simulated outage refuses it before anything is sent.
+        await faults.gate("telegram", "forward_messages", RpcTimeoutError)
         forwarded = await self._client.forward_messages(
             chat_id=req.to_chat,
             from_chat_id=req.from_chat,
@@ -377,9 +385,23 @@ class PyrogramAPI(ITDLibClient):
         for mid in req.message_ids:
             cache[mid] = None
             chunk_cache().invalidate(req.chat, mid)
-        await self._client.delete_messages(
-            chat_id=req.chat, message_ids=list(req.message_ids)
+
+        async def delete() -> None:
+            # No deadline: VulquantaFS does not retry a failed delete, so an
+            # abandoned one would leave that data in Telegram for good.
+            await self._client.delete_messages(
+                chat_id=req.chat, message_ids=list(req.message_ids)
+            )
+
+        # Simulated like every call; a refused deletion is kept and carried
+        # out once Telegram is operational again.
+        await faults.gate_deletion(
+            "telegram",
+            f"delete_messages of {len(req.message_ids)} message(s)",
+            delete,
+            RpcTimeoutError,
         )
+        await delete()
 
     async def resolve_channel_id(self, channel_id: str) -> int:
         try:
@@ -432,6 +454,12 @@ class Session:
             f.write(session_string)
 
 
+def _proxy() -> dict | None:
+    """The Telegram proxy in Pyrogram's format, or ``None`` for direct."""
+    spec = netproxy.proxy_for("telegram")
+    return netproxy.pyrogram_proxy(spec) if spec else None
+
+
 async def login_as_account(config: Config) -> Client:
     if not config.telegram.account:
         raise TechnicalError("Account configuration is missing")
@@ -442,12 +470,20 @@ async def login_as_account(config: Config) -> Client:
     session = Session(config.telegram.account.session_file)
     if sess := session.get():
         client = Client(
-            name="account", session_string=sess, api_id=api_id, api_hash=api_hash
+            proxy=_proxy(),
+            name="account",
+            session_string=sess,
+            api_id=api_id,
+            api_hash=api_hash,
         )
         await client.start()
     else:
         client = Client(
-            name="account", api_id=api_id, api_hash=api_hash, in_memory=True
+            proxy=_proxy(),
+            name="account",
+            api_id=api_id,
+            api_hash=api_hash,
+            in_memory=True,
         )
         await client.start()
         session.save(await client.export_session_string())
@@ -475,11 +511,16 @@ async def login_as_bots(config: Config) -> List[Client]:
 
         if sess := session.get():
             client = Client(
-                name=bot_id, session_string=sess, api_id=api_id, api_hash=api_hash
+                proxy=_proxy(),
+                name=bot_id,
+                session_string=sess,
+                api_id=api_id,
+                api_hash=api_hash,
             )
             await client.start()
         else:
             client = Client(
+                proxy=_proxy(),
                 name="vulquantafs",
                 bot_token=token,
                 api_id=api_id,

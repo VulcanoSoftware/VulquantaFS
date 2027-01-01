@@ -1,6 +1,7 @@
 import hashlib
 import json
 import logging
+from functools import partial
 from typing import Awaitable, Callable, Dict, List, Optional
 
 from vulquantafs.backends.base import IStore
@@ -22,6 +23,7 @@ from vulquantafs.core.api import (
     MetaDataApi,
 )
 from vulquantafs.core.api.removal_journal import RemovalJournal
+from vulquantafs.core.api.tree_copy import TreeCopy
 from vulquantafs.core.api.upload_journal import UploadJournal
 from vulquantafs.core.local_cache import LocalCache
 from vulquantafs.core.mirror import MirrorGroup, MirrorStore
@@ -256,6 +258,11 @@ class Client:
                 if metadata_repo.supports_upload_journal
                 else None
             ),
+            tree_copy=(
+                TreeCopy(expand_path(f"trees/{journal_id}.json"), metadata_blob_key)
+                if filesystem.metadata_push.mode == "coalesced"
+                else None
+            ),
         )
         logger = logging.getLogger(__name__)
         logger.info("Loading metadata for filesystem %s", filesystem.name)
@@ -295,6 +302,8 @@ class Client:
                 persist=config.vulquantafs.listing.stat_in_metadata,
             ),
         )
+        if on_written is not None:
+            file_api.on_moved = partial(queue.moved, filesystem.name)
         dir_api = DirectoryApi(metadata_api, file_api, store)
 
         return cls(

@@ -173,8 +173,9 @@ Defines top-level virtual directories exposed via WebDAV/SFTP:
 - `metadata` *(object)*: `type` is `pinned_message` (default) or `github_repo` (which then requires a `github_repo` block). A `github_repo` block takes `tree_fetch_concurrency` (int, default `8`), a `gitlab_repo` block `blob_fetch_concurrency` (int, default `8`): how many blobs a full-tree sync reads in parallel. A git-backed store (tree layout) also takes `squash_history_max_commits` (int, default `0`): once the branch's commit history grows past this many commits, the periodic heal rewrites it into a single commit that carries the branch's whole current state. Git backends keep every deleted blob alive for as long as a commit references it, so an unbounded history grows the repository's storage use forever; the squash drops those old references so the backend's garbage collection can reclaim them. `0` keeps every commit. Works for both a GitHub and a GitLab store, primary or mirror, and with a single primary store as only the metadata store.
 - `metadata.gitlab_repo.requests_per_second` *(number, default `1.5`)*: maximum rate at which this process starts GitLab metadata API requests for a host, including tree and document layouts, reads and writes. Multiple stores on the same host share the lowest configured rate. gitlab.com's free plan allows 100 requests a minute per user, so the default stays below that; lower it if your instance applies stricter limits. When a `429` reports a limit (`RateLimit-Limit`, per minute), the pacing slows down to stay under it. A `429` pauses requests for that host according to `Retry-After`, `RateLimit-Reset`, or exponential backoff.
 - **GitLab metadata mirrors:** Normal writes are grouped by the background metadata heal cycle (every 30 seconds after the previous cycle finishes). An upload does not wait for the GitLab mirror when another store has already persisted the metadata. A mirror remains eligible as an immediate fallback when no other store can save it, and journaled removals still have to reach every store before the local journal is cleared.
+- **While the primary metadata store is away**, folders can still be created, renamed, moved and removed, and so can files when that store is a repository in the `tree` layout, on GitHub or GitLab. With the other kinds a new file needs one of the stores. Files are journaled in the local data directory. A change of a folder keeps the whole tree there (`trees/`, encrypted when at-rest encryption is on), which the server goes on with after a restart. All of it is stored as soon as the store answers again, and the local copy is removed. The first change of a folder can take up to 12 seconds, because the server waits that long for an answer. Keep the data directory on a persistent volume, and use one server per file system: when another server wrote to the stores more than an hour after the last attempt of this one, the local copy is set aside as `trees/*.unused` instead of used. With `metadata_push.mode: inline` a change of a folder still fails without the store. A copy (`metadata_mirrors`) that is away holds up nothing.
 - `metadata_push` *(object)*: How a mutation reaches the metadata stores.
-  - `mode` *(coalesced, default | inline)*: `coalesced` groups overlapping metadata writes during `window_ms`; missed writes are retried by the heal worker. For SFTP file removal with Git-backed or explicitly replicated metadata, when no file backend physically deletes messages, VulquantaFS instead acknowledges each removal once it is journaled in the local data directory. It syncs those removals to the metadata stores in batches and replays unflushed removals after restart. Keep that data directory on a persistent volume. Deletions have not reached another server or volume until the stores sync. `inline` waits for a remote metadata push and disables new journaled acknowledgements. Physical deletion settings are unchanged.
+  - `mode` *(coalesced, default | inline)*: `coalesced` groups overlapping metadata writes during `window_ms`; missed writes are retried by the heal worker. With Git-backed or explicitly replicated metadata, VulquantaFS acknowledges the removal of a file (over SFTP and WebDAV) once it is journaled in the local data directory. It syncs those removals to the metadata stores in batches and replays unflushed removals after restart, so a removed file does not come back after a crash. The old name of a renamed file and the files of a removed folder are journaled the same way. Keep that data directory on a persistent volume. Deletions have not reached another server or volume until the stores sync. `inline` waits for a remote metadata push and disables new journaled acknowledgements. Physical deletion settings are unchanged.
   - `window_ms` *(int, default `300`)*: How long a coalesced push groups requests before it writes; `0` pushes right away, still merging operations that run at the same moment.
   - `parallel_stores` *(bool, default `true`)*: Write the primary and the mirrors at the same time; the write lasts as long as the slowest store instead of the sum of all of them.
 
@@ -185,8 +186,9 @@ Main application parameters:
 - **`users`** and **`server`** are required keys (like `jwt`); `users` may be an empty mapping.
 - **`users`**: User accounts for WebDAV and SFTP authentication.
   - `readonly: true`: Users can list and download, but upload/delete operations return permission denied.
+  - `admin: true`: The user may use the [`/outage` admin page](./outage.md). It requires `readonly: false`; a config that combines both is rejected at startup. Default `false`.
   - When `users` is empty, every login is served as a read-only `anonymous` user. SFTP needs no credentials then; HTTP/WebDAV still requires an `Authorization` header, but accepts any credentials in it.
-- **`jwt`** *(required)*: Bearer-token settings used by the Manager API, the Telegram Mini App and WebDAV clients that log in via `POST /login` (see [Management API](./management-api.md)). This section has no default; the config loader refuses to start without it.
+- **`jwt`** *(required)*: Bearer-token settings used by the Manager API and WebDAV clients that log in via `POST /login` (see [Management API](./management-api.md)). This section has no default; the config loader refuses to start without it.
   - `secret` *(string)*: Secret used to sign the tokens. Use a long random string.
   - `algorithm` *(string)*: JWT signing algorithm (e.g. `HS256`).
   - `life` *(int)*: Token lifetime in seconds (`604800` = 7 days in `demo-config.yaml`).
@@ -198,6 +200,11 @@ Main application parameters:
   - `upload_buffer_dir` *(optional)*: Spill directory for the upload buffer (the system temp directory when empty).
   - `max_ahead_gap_mb` *(int, default `1024`)*: How far ahead of the streamed position a single write may jump before the upload fails. Within that bound writes may arrive in any order; a gap no write ever fills is zero-filled when the client closes the file.
   - `fast_readdir_min_files` *(int, default `256`)*: In directories with at least this many files, SFTP lists names and types without fetching each file's missing size and timestamps from storage. Known values are still sent; `STAT`/`LSTAT` can fetch the exact values. Set to `0` for clients that require exact attributes in every listing.
+- **`memory`** *(optional)*: A soft RAM budget, see [Resource limits and shutdown](./resources-and-shutdown.md).
+  - `max_mb` *(int, at least `64`)*: When the process uses `max_mb` or more, new uploads wait until it falls below 90% of it. Without the key there is no budget.
+  - `defer_timeout_s` *(number, default `30`)*: How long an upload waits before it proceeds anyway. The process is never killed by this budget.
+- **`outage_impact`** *(bool, default `true`)*: Whether a status set on the [`/outage` page](./outage.md) really affects this server's calls to that service. `false`: announcements only.
+- **`shutdown_timeout_s`** *(number, default `8`)*: Total time the graceful shutdown may take, see [Resource limits and shutdown](./resources-and-shutdown.md).
 - **`encryption`**: Client-side AES-256-GCM settings (see [Security & At-Rest Encryption](./encryption.md)).
 - **`cache`** (off unless `enabled: true`): Local disk cache configuration (see [Local Cache & Performance Tuning](./cache-and-performance.md)).
 - **`listing`**: Folder listing behaviour (see [Local Cache & Performance Tuning](./cache-and-performance.md)).
@@ -211,6 +218,19 @@ Main application parameters:
   - `connection_pool_size` *(int, default `1`)*: MTProto connections each bot opens.
   - `chunk_cache_mb` *(int, default `0` = off)*, `chunk_cache_readahead` *(int, default `2`)*, `chunk_cache_block_kb` *(int, default `1024`)*: In-memory cache for downloaded bytes.
   - `tee_buffer_mb` *(int, default `64`)*: MiB buffered per store during `sync: tee` writes. Uploads whose size is not known in advance use at most 1 MiB per branch, so less of the transfer is still queued after the last client write.
+
+---
+
+### 5. `network` Section (optional)
+
+Per-service outgoing proxies. Without this block nothing changes. See [Proxies](./proxies.md).
+
+```yaml
+network:
+  proxies:
+    telegram: {protocol: socks5h, host: 127.0.0.1, port: 9050, kill_switch: true}
+    github:   {url: "https://user:pass@proxy.lan:8443"}
+```
 
 ---
 

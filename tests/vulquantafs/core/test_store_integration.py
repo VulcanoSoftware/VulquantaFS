@@ -6,6 +6,7 @@ Telegram case), the other puts the mirror on a different backend, so
 every copy has to be re-uploaded -- the shape of a Discord mirror.
 """
 
+import asyncio
 from typing import cast
 
 import pytest
@@ -19,7 +20,7 @@ from vulquantafs.core.repository.impl import (
     StoreFDRepository,
     StoreFileContentRepository,
 )
-from vulquantafs.reqres import FileMessageFromBuffer
+from vulquantafs.reqres import FileMessageEmpty, FileMessageFromBuffer
 from tests.fakes.store import FakeStore
 
 
@@ -93,6 +94,42 @@ async def stack(request) -> Stack:
         same_backend_stack if request.param == "same_backend" else cross_backend_stack
     )
     return await build().init()
+
+
+class TestEmptyVersion:
+    async def test_an_empty_version_is_served_not_the_one_before_it(self, stack: Stack):
+        """Without a mark it looked like a version that had lost its parts."""
+        await stack.put("a.bin", b"x" * 5000)
+        await asyncio.sleep(0.005)  # versions are dated to the millisecond
+        await stack.file_api.upload(stack.root, FileMessageEmpty.new(name="a.bin"))
+
+        assert await stack.read("a.bin") == b""
+        fr = stack.root.find_file("a.bin")
+        # Also after the copies were checked and the descriptor was rewritten.
+        await stack.fd_repo.save(
+            await stack.fd_repo.get(fr, include_all_versions=True), fr
+        )
+        assert await stack.read("a.bin") == b""
+        assert (
+            (await stack.fd_repo.get(fr, validate=False)).get_latest_version().is_empty
+        )
+
+        async def unanswered(ids):
+            raise AssertionError(f"looked up {ids}")
+
+        text = (await stack.primary.get_messages([fr.message_id]))[0]
+        real = stack.primary.get_messages
+
+        async def only_the_descriptor(ids):
+            return [text] if ids == [fr.message_id] else await unanswered(ids)
+
+        stack.primary.get_messages = only_the_descriptor  # type: ignore[method-assign]
+        assert await stack.read("a.bin") == b""
+        stack.primary.get_messages = real  # type: ignore[method-assign]
+
+        await asyncio.sleep(0.005)
+        await stack.put("a.bin", b"y" * 3000)
+        assert await stack.read("a.bin") == b"y" * 3000
 
 
 class TestUploadAndMirror:
@@ -244,3 +281,34 @@ class TestPromotion:
         old_ids = set(fd.get_version(old_version_id).message_ids)
         await promoted.file_api.rm(fr)
         assert not old_ids & set(stack.primary.messages)
+
+
+class TestListingWhileStoresAreSilent:
+    """Every such file was listed with a size of 0, which makes a client that
+    compares sizes send it again."""
+
+    async def test_a_file_whose_parts_cannot_be_checked_keeps_its_size(
+        self, stack: Stack
+    ):
+        await stack.put("a.bin", b"x" * 5000)
+        fr = stack.root.find_file("a.bin")
+        text = {fr.message_id, *fr.mirrors.values()}
+
+        for store in (stack.primary, stack.mirror):
+            real = store.get_messages
+
+            async def only_descriptors(ids, real=real):
+                if not text.issuperset(ids):
+                    raise ConnectionError("no answer")
+                return await real(ids)
+
+            store.get_messages = only_descriptors  # type: ignore[method-assign]
+        stat = await stack.file_api.stats.get(fr)
+        assert (stat.known, stat.size) == (True, 5000)
+
+    async def test_a_file_nobody_answers_for_has_no_size(self, stack: Stack):
+        await stack.put("a.bin", b"x" * 5000)
+        for store in (stack.primary, stack.mirror):
+            store.fail.add("get_messages")
+        fr = stack.root.find_file("a.bin")
+        assert not (await stack.file_api.stats.get(fr)).known

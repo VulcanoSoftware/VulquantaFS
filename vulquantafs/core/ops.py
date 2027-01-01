@@ -1,7 +1,8 @@
+import asyncio
 import datetime
 import os.path
 from contextlib import AbstractAsyncContextManager, nullcontext
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 
 from vulquantafs.errors import FileOrDirectoryDoesNotExist, InvalidPath
 from vulquantafs.reqres import (
@@ -9,11 +10,10 @@ from vulquantafs.reqres import (
     FileMessageFromBuffer,
     FileMessageFromPath,
     FileMessageFromStream,
-    FileMessageImported,
-    MessageRespWithDocument,
     UploadableFileMessage,
 )
 from vulquantafs.tasks import create_upload_task
+from vulquantafs.utils import activity, memlimit
 
 from .client import Client
 from .model import TGFSDirectory, TGFSFileDesc, TGFSFileRef
@@ -128,13 +128,25 @@ class Ops:
                     d = await self._client.dir_api.create(part, d)
         return await self._client.dir_api.create(basename, d)
 
+    async def ensure_dir(self, path: str) -> TGFSDirectory:
+        """:meth:`mkdir` that accepts a directory which is there already or
+        is just being created by somebody else."""
+        self._validate_path(path)
+        dirname, basename = os.path.dirname(path), os.path.basename(path)
+        return await self._client.dir_api.ensure(basename, self.cd(dirname))
+
     async def set_last_modified(
         self, path: str, when: datetime.datetime
     ) -> TGFSFileDesc:
         self._validate_path(path)
         return await self._client.file_api.set_last_modified(self.stat_file(path), when)
 
-    async def touch(self, path: str, defer_file_ref: bool = False) -> None:
+    async def touch(
+        self,
+        path: str,
+        defer_file_ref: bool = False,
+        journal_file_ref: bool = False,
+    ) -> None:
         self._validate_path(path)
         dirname, basename = os.path.dirname(path), os.path.basename(path)
 
@@ -147,7 +159,18 @@ class Ops:
                 d,
                 FileMessageEmpty.new(name=basename),
                 defer_file_ref=defer_file_ref,
+                journal_file_ref=journal_file_ref,
             )
+
+    async def truncate(self, path: str) -> None:
+        """Make ``path`` an empty file, as a new version of what is there."""
+        self._validate_path(path)
+        dirname, basename = os.path.dirname(path), os.path.basename(path)
+        await self._client.file_api.upload(
+            self.cd(dirname),
+            FileMessageEmpty.new(name=basename),
+            journal_file_ref=True,
+        )
 
     async def mv_dir(self, path_from: str, path_to: str) -> TGFSDirectory:
         self._validate_path(path_from)
@@ -193,17 +216,14 @@ class Ops:
 
         return dir_to_remove
 
-    async def rm_file(self, path: str, defer_metadata: bool = False) -> TGFSFileRef:
+    async def rm_file(self, path: str) -> TGFSFileRef:
         self._validate_path(path)
         dirname, basename = os.path.dirname(path), os.path.basename(path)
 
         d = self.cd(dirname)
         file_to_remove = d.find_file(basename)
 
-        if defer_metadata:
-            await self._client.file_api.rm(file_to_remove, defer_metadata=True)
-        else:
-            await self._client.file_api.rm(file_to_remove)
+        await self._client.file_api.rm(file_to_remove)
 
         return file_to_remove
 
@@ -213,6 +233,8 @@ class Ops:
         file_msg: UploadableFileMessage,
         journal_file_ref: bool = False,
     ) -> TGFSFileDesc:
+        # A new upload is the memory-hungry step a configured budget defers.
+        await memlimit.admit(f"upload of {dirname}/{file_msg.name}")
         size = file_msg.get_size()
         task_tracker = await create_upload_task(
             f"/{self._client.name}{dirname}/{file_msg.name}",
@@ -220,6 +242,23 @@ class Ops:
         )
 
         file_msg.task_tracker = task_tracker
+        try:
+            async with activity.track("upload"):
+                return await self._upload_tracked(
+                    dirname, file_msg, journal_file_ref, task_tracker
+                )
+        except asyncio.CancelledError:
+            # A cancelled upload is over: never leave it "in progress".
+            await task_tracker.mark_failed("cancelled")
+            raise
+
+    async def _upload_tracked(
+        self,
+        dirname: str,
+        file_msg: UploadableFileMessage,
+        journal_file_ref: bool,
+        task_tracker: Any,
+    ) -> TGFSFileDesc:
         try:
             if journal_file_ref:
                 res = await self._client.file_api.upload(
@@ -286,22 +325,6 @@ class Ops:
                 size=size,
             ),
             journal_file_ref=journal_file_ref,
-        )
-
-    async def import_from_existing_file_message(
-        self, message: MessageRespWithDocument, remote: str
-    ) -> TGFSFileDesc:
-        self._validate_path(remote)
-        dirname, basename = os.path.dirname(remote), os.path.basename(remote)
-        d = self.cd(dirname)
-
-        return await self._client.file_api.upload(
-            d,
-            FileMessageImported.new(
-                name=basename,
-                size=message.document.size,
-                message_id=message.message_id,
-            ),
         )
 
     async def download(

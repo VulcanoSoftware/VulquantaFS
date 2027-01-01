@@ -5,11 +5,12 @@ at-rest encryption of the document."""
 import base64
 import json
 from typing import Any
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, create_autospec, patch
 
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from github import Github, GithubException
+from github.Repository import Repository
 
 from vulquantafs.config import GithubRepoConfig
 from vulquantafs.core.model import TGFSDirectory, TGFSMetadata
@@ -126,9 +127,14 @@ class TestGet:
             await repo.get()
 
 
+def github_repository():
+    """A mock that takes only the arguments the real library takes."""
+    return create_autospec(Repository, instance=True)
+
+
 class TestPush:
     def pushed_repo(self, exists=None):
-        mock_repo = Mock()
+        mock_repo = github_repository()
         if exists is not None:
             mock_repo.get_contents.return_value = content_file(
                 document(sample_tree()), sha=exists
@@ -167,11 +173,13 @@ class TestPush:
 
         await repo.push()
 
-        kwargs = mock_repo.create_file.call_args.kwargs
+        # PyGithub's create_file takes no sha: it refused every update.
+        mock_repo.create_file.assert_not_called()
+        kwargs = mock_repo.update_file.call_args.kwargs
         assert kwargs["sha"] == "docsha"
 
     async def test_a_vanished_document_falls_back_to_create(self):
-        mock_repo = Mock()
+        mock_repo = github_repository()
         mock_repo.get_contents.side_effect = GithubException(
             404, {"message": "Not Found"}, None
         )
@@ -187,23 +195,20 @@ class TestPush:
     async def test_a_document_that_appeared_mid_push_is_overwritten(self):
         # The create answers "already exists" (PyGithub's missing-sha 422);
         # the store falls back to an update against the fresh document.
-        mock_repo = Mock()
+        mock_repo = github_repository()
         mock_repo.get_contents.return_value = content_file("{}", sha="othersha")
 
-        def create(**kwargs):
-            if "sha" not in kwargs:
-                raise GithubException(422, {"message": '"sha" wasn\'t supplied'}, None)
-            return Mock()
-
-        mock_repo.create_file.side_effect = create
+        mock_repo.create_file.side_effect = GithubException(
+            422, {"message": '"sha" wasn\'t supplied'}, None
+        )
         repo = repository(mock_repo)
         repo._exists = False
         repo.metadata = sample_tree()
 
         await repo.push()
 
-        assert mock_repo.create_file.call_count == 2
-        assert mock_repo.create_file.call_args.kwargs["sha"] == "othersha"
+        mock_repo.create_file.assert_called_once()
+        assert mock_repo.update_file.call_args.kwargs["sha"] == "othersha"
 
     async def test_the_pushed_document_is_encrypted(self):
         key = derive_metadata_blob_key(b"k" * 32)
@@ -214,7 +219,7 @@ class TestPush:
 
         await repo.push()
 
-        text = mock_repo.create_file.call_args.kwargs["content"]
+        text = mock_repo.update_file.call_args.kwargs["content"]
         assert decrypts_to(key, text) == document(tree)
 
 

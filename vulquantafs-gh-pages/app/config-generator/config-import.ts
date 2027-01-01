@@ -11,6 +11,7 @@
 // silently.
 
 import yaml from "js-yaml";
+import { PLAIN_SCALAR_SCHEMA, PlainScalar, serverText } from "./yaml-scalars";
 import {
   EncryptionConfig,
   PassphraseSource,
@@ -24,7 +25,14 @@ import {
   GITLAB_DEFAULTS,
   LISTING_DEFAULTS,
   METADATA_PUSH_DEFAULTS,
+  DOCKER_HOST_NAME,
   ListingConfig,
+  MemoryLimitConfig,
+  NetworkConfig,
+  PROXY_PROTOCOLS,
+  PROXY_SERVICES,
+  ProxyEntry,
+  newProxyEntry,
   MetadataEntry,
   MetadataLayout,
   MetadataPushConfig,
@@ -67,9 +75,34 @@ const asString = (value: unknown, fallback = ""): string =>
   typeof value === "string" ? value : fallback;
 
 const asNumber = (value: unknown, fallback: number): number => {
-  const text = asString(value).trim();
+  // YAML 1.1 allows "_" in integers (3_128), as the server's loader does.
+  const text = asString(value).trim().replace(/^([+-]?\d[\d_]*)$/, (m) => m.replace(/_/g, ""));
   const number = Number(text);
   return text !== "" && Number.isFinite(number) ? number : fallback;
+};
+
+// An unquoted YAML 1.1 integer as the server's PyYAML safe_load reads it
+// (0b binary, 0 octal, 0x hex, "_" separators, base-60 "1:04"); null when the
+// text is not an integer there.
+const yamlInt = (value: unknown): number | null => {
+  const raw = asString(value).trim();
+  if (!/^[-+]?(?:0b[01_]+|0x[0-9a-fA-F_]+|0[0-7_]+|0|[1-9][0-9_]*(?::[0-5]?[0-9])*)$/.test(raw)) {
+    return null;
+  }
+  let text = raw.replace(/_/g, "");
+  let sign = 1;
+  if (text[0] === "-" || text[0] === "+") {
+    if (text[0] === "-") sign = -1;
+    text = text.slice(1);
+  }
+  if (text === "0") return 0;
+  if (text.startsWith("0b")) return sign * parseInt(text.slice(2), 2);
+  if (text.startsWith("0x")) return sign * parseInt(text.slice(2), 16);
+  if (text.startsWith("0")) return sign * parseInt(text, 8);
+  if (text.includes(":")) {
+    return sign * text.split(":").reduce((acc, part) => acc * 60 + parseInt(part, 10), 0);
+  }
+  return sign * parseInt(text, 10);
 };
 
 const asBoolean = (value: unknown, fallback: boolean): boolean => {
@@ -430,16 +463,23 @@ const readLegacyStoresAndFilesystems = (
 const readUsers = (raw: unknown, notes: Notes): UserConfig[] => {
   const users = Object.entries(asMapping(raw)).map(([username, value]) => {
     const data = asMapping(value);
-    notes.unknownKeys(`vulquantafs.users.${username}`, data, ["password", "readonly"]);
+    notes.unknownKeys(`vulquantafs.users.${username}`, data, ["password", "readonly", "admin"]);
+    if (asBoolean(data.admin, false) && asBoolean(data.readonly, false)) {
+      notes.add(
+        `vulquantafs.users.${username}: admin together with readonly is refused by the server; admin was turned off`
+      );
+    }
     return {
       username,
       password: asString(data.password),
       readonly: asBoolean(data.readonly, false),
+      // The server refuses admin with readonly; never carry it hidden.
+      admin: asBoolean(data.admin, false) && !asBoolean(data.readonly, false),
     };
   });
   return users.length > 0
     ? users
-    : [{ username: "", password: "", readonly: false }];
+    : [{ username: "", password: "", readonly: false, admin: false }];
 };
 
 const readTransfer = (
@@ -457,6 +497,157 @@ const readTransfer = (
     transfer[key] = asNumber(raw[key], fallback[key]);
   });
   return transfer;
+};
+
+const readMemory = (raw: unknown, notes: Notes): MemoryLimitConfig => {
+  const data = asMapping(raw);
+  notes.unknownKeys("vulquantafs.memory", data, ["max_mb", "defer_timeout_s"]);
+  // YAML null (read as a string by the failsafe schema) means "no budget".
+  const raw_mb = data.max_mb;
+  if (
+    raw_mb === undefined ||
+    raw_mb === null ||
+    (typeof raw_mb === "string" && ["", "null", "~", "Null", "NULL"].includes(raw_mb.trim()))
+  ) {
+    return { enabled: false, max_mb: 1024 };
+  }
+  if (data.defer_timeout_s !== undefined) {
+    notes.add("vulquantafs.memory.defer_timeout_s is not part of this form and was left out");
+  }
+  const maxMb = yamlInt(data.max_mb) ?? NaN;
+  if (!Number.isInteger(maxMb) || maxMb < 64) {
+    notes.add(
+      `vulquantafs.memory.max_mb must be a whole number of at least 64; the budget was left out`
+    );
+    return { enabled: false, max_mb: 1024 };
+  }
+  return { enabled: true, max_mb: maxMb };
+};
+
+// Like Python's urllib.parse.unquote: decodes %XX (UTF-8, invalid bytes
+// replaced) and leaves a malformed escape such as "%zz" as written.
+const pyUnquote = (text: string): string =>
+  text.replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
+    const bytes = new Uint8Array(run.length / 3);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(run.slice(i * 3 + 1, i * 3 + 3), 16);
+    return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+  });
+
+const readNetwork = (raw: unknown, notes: Notes, typed: unknown): NetworkConfig => {
+  const network = asMapping(raw);
+  // The same block read with unquoted scalars marked (see yaml-scalars.ts).
+  const typedProxies = asMapping(asMapping(typed).proxies);
+  notes.unknownKeys("network", network, ["enabled", "proxies"]);
+  const result = Object.fromEntries(
+    PROXY_SERVICES.map((s) => [s, newProxyEntry()])
+  ) as NetworkConfig;
+  if (!asBoolean(network.enabled, true)) {
+    if (Object.keys(asMapping(network.proxies)).length > 0) {
+      notes.add("network.enabled is off in this file; the proxies were left out");
+    }
+    return result;
+  }
+  const proxies = asMapping(network.proxies);
+  notes.unknownKeys("network.proxies", proxies, [...PROXY_SERVICES]);
+  PROXY_SERVICES.forEach((service) => {
+    if (!isMapping(proxies[service])) return;
+    const data = asMapping(proxies[service]);
+    const path = `network.proxies.${service}`;
+    notes.unknownKeys(path, data, [
+      "url", "protocol", "host", "port", "username", "password", "kill_switch", "enabled",
+    ]);
+    const entry: ProxyEntry = { ...newProxyEntry() };
+    let protocol = asString(data.protocol).trim().toLowerCase();
+    let host = asString(data.host).trim();
+    const typedHost = asMapping(typedProxies[service]).host;
+    if (typedHost instanceof PlainScalar) {
+      // An unquoted 0x7f000001 is "2130706433" on the server.
+      host = (serverText(typedHost).text ?? "").trim();
+    }
+    // Same defaults as the server (vulquantafs/netproxy.py).
+    const DEFAULT_PORT: Record<string, number> = {
+      socks4: 1080, socks5: 1080, socks5h: 1080, http: 8080, https: 8080,
+    };
+    // Explicit ports follow the server's YAML integer rules (0100 is 64);
+    // the protocol default applies only when there is no port at all.
+    let port = DEFAULT_PORT[protocol] ?? 1080;
+    if (data.port !== undefined && data.port !== null && asString(data.port).trim() !== "") {
+      const explicit = yamlInt(data.port);
+      if (explicit === null) {
+        notes.add(`${path}.port '${asString(data.port)}' is not a whole number and was left out`);
+        return;
+      }
+      port = explicit;
+    }
+    // A credential is the text the server ends up with: an unquoted 0123 is
+    // "83" there, an unquoted null is no credential, a quoted '0123' stays.
+    const typedEntry = asMapping(typedProxies[service]);
+    let inexact = false;
+    const credential = (key: "username" | "password"): string => {
+      const typedValue = typedEntry[key];
+      if (typedValue instanceof PlainScalar) {
+        const resolved = serverText(typedValue);
+        if (!resolved.exact) inexact = true;
+        return resolved.text ?? "";
+      }
+      return asString(data[key]);
+    };
+    let username = credential("username");
+    let password = credential("password");
+    const url = asString(data.url).trim();
+    if (url !== "") {
+      try {
+        const parsed = new URL(url);
+        protocol = parsed.protocol.replace(":", "").toLowerCase();
+        // IPv6 hosts come back as "[::1]"; the field holds the bare address.
+        host = parsed.hostname.replace(/^\[(.*)\]$/, "$1");
+        // URL.port is "" for the scheme's own default (http :80, https :443),
+        // so read an explicit port from the text itself.
+        const explicit = url.match(/^[a-z0-9+.-]+:\/\/[^/?#]*?:(\d+)(?:[/?#]|$)/i);
+        // The server treats port 0 in a URL as "no port" (protocol default).
+        const urlPort = explicit
+          ? Number(explicit[1])
+          : parsed.port !== ""
+            ? Number(parsed.port)
+            : 0;
+        if (explicit && urlPort === 0) {
+          // The server refuses an explicit :0, as in the structured form.
+          notes.add(`${path}.url has port 0, which the server refuses; the proxy was left out`);
+          return;
+        }
+        port = urlPort !== 0 ? urlPort : DEFAULT_PORT[protocol] ?? port;
+        username = pyUnquote(parsed.username);
+        password = pyUnquote(parsed.password);
+      } catch {
+        notes.add(`${path}.url could not be read and the proxy was left out`);
+        return;
+      }
+    }
+    const allowed = PROXY_PROTOCOLS[service] as readonly string[];
+    if (!allowed.includes(protocol)) {
+      notes.add(`${path}: protocol '${protocol}' is not usable here and the proxy was left out`);
+      return;
+    }
+    if (inexact && url === "") {
+      notes.add(
+        `${path}: the username or password is an unquoted date or time, which the ` +
+          "server reads differently; it was kept as written. Quote it to be sure."
+      );
+    }
+    entry.protocol = protocol as ProxyEntry["protocol"];
+    entry.host = host.replace(/^\[(.*)\]$/, "$1");
+    if (entry.host.toLowerCase() === DOCKER_HOST_NAME) {
+      entry.location = "docker_host";
+      entry.host = "";
+    }
+    entry.port = port;
+    entry.username = username;
+    entry.password = password;
+    entry.kill_switch = asBoolean(data.kill_switch, false);
+    entry.enabled = asBoolean(data.enabled, true);
+    result[service] = entry;
+  });
+  return result;
 };
 
 const readListing = (raw: unknown, notes: Notes): ListingConfig => {
@@ -593,6 +784,7 @@ export const importConfig = (text: string): ImportedConfig => {
     "tgdcfs",
     "tgfs",
     "telegram",
+    "network",
   ]);
 
   // Backend credentials: ``backends.telegram``, or top-level ``telegram``
@@ -674,6 +866,7 @@ export const importConfig = (text: string): ImportedConfig => {
     "encryption",
     "cache",
     "listing",
+    "memory",
     ...(legacyLayout ? ["metadata"] : []),
   ]);
   config.vulquantafs.users = readUsers(app.users, notes);
@@ -724,6 +917,12 @@ export const importConfig = (text: string): ImportedConfig => {
   );
   config.vulquantafs.cache = readCache(app.cache, notes);
   config.vulquantafs.listing = readListing(app.listing, notes);
+  config.vulquantafs.memory = readMemory(app.memory, notes);
+  config.network = readNetwork(
+    doc.network,
+    notes,
+    asMapping(yaml.load(text, { schema: PLAIN_SCALAR_SCHEMA })).network
+  );
   config.vulquantafs.encryption = readEncryption(
     app.encryption,
     config.vulquantafs.encryption,

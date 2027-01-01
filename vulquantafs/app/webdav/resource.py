@@ -1,7 +1,7 @@
 import asyncio
 import datetime
 import os.path
-from typing import Optional
+from typing import AsyncIterator, Optional
 
 from asgidav.resource import Resource as _Resource
 from asgidav.resource import ResourceProperties
@@ -11,6 +11,33 @@ from vulquantafs.core import Client, Ops
 from vulquantafs.core.model import TGFSFileDesc, TGFSFileRef
 from vulquantafs.errors import TechnicalError
 from vulquantafs.reqres import FileContent
+from vulquantafs.utils.trickle import trickled
+
+
+async def store_upload(
+    ops: Ops, path: str, content: AsyncIterator[bytes], size: Optional[int]
+) -> None:
+    """Store a PUT body the way an SFTP upload is stored.
+
+    The stores get it as a stream of unknown length even when ``size`` is
+    known. For a known length they buffer up to a hundred megabytes, which
+    is fine for a background copy; a client would wait in silence for all
+    of it to be sent on after its last byte, and give up.
+    """
+
+    async with trickled(content) as chunks:
+
+        async def checked() -> AsyncIterator[bytes]:
+            received = 0
+            async for chunk in chunks:
+                received += len(chunk)
+                yield chunk
+            if size is not None and received != size:
+                raise TechnicalError(
+                    f"The upload of {path} ended after {received} of {size} bytes"
+                )
+
+        await ops.upload_from_stream(checked(), -1, path, journal_file_ref=True)
 
 
 class Resource(_Resource):
@@ -61,6 +88,12 @@ class Resource(_Resource):
         # the metadata (``listing`` in the config); GET and HEAD keep
         # reading the descriptor itself.
         stat = await self.__client.file_api.stats.get(self.__fr)
+        if not stat.known:
+            return ResourceProperties(
+                displayname=self.__fr.name,
+                resourcetype=self.resource_type.value,
+                getcontenttype=await self.content_type(),
+            )
         return ResourceProperties(
             getlastmodified=self.unixdate2rfc1123(stat.modified_at),
             creationdate=self.unixdate2iso8601(stat.created_at),
@@ -78,9 +111,14 @@ class Resource(_Resource):
             os.path.basename(self.__relative_path),
         )
 
-    async def overwrite(self, content: FileContent, size: int) -> None:
+    async def overwrite(
+        self, content: Optional[FileContent], size: Optional[int]
+    ) -> None:
         self.__fs_cache.reset(self.__relative_path)
-        await self.__ops.upload_from_stream(content, size, self.__relative_path)
+        if content is None:
+            await self.__ops.truncate(self.__relative_path)
+        else:
+            await store_upload(self.__ops, self.__relative_path, content, size)
 
     async def set_last_modified(self, timestamp: int) -> None:
         # Naive local time, as every other version timestamp in the model.

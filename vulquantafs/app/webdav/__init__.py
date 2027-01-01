@@ -5,6 +5,7 @@ from asgidav.member import Member
 from vulquantafs.app.fs_cache import FSCache, gfc
 from vulquantafs.app.utils import split_global_path
 from vulquantafs.core import Clients
+from vulquantafs.errors import TemporaryError, is_unreachable
 
 from .folder import Folder, RootFolder
 
@@ -39,6 +40,7 @@ def create_webdav_app(clients: Clients, base_path: str = ""):
     return create_app(
         get_member=lambda path: _get_member(path, clients),
         base_path=base_path,
+        passing=lambda ex: isinstance(ex, TemporaryError) or is_unreachable(ex),
     )
 
 

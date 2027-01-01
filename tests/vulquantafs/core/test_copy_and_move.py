@@ -121,6 +121,10 @@ class FakeFileContentRepository(IFileContentRepository):
     async def save(self, file_msg) -> List[SentFileMessage]:
         self.uploads += 1
         size = file_msg.get_size()
+        if size < 0:
+            size = 0
+            while data := await file_msg.read(65536):
+                size += len(data)
         return [SentFileMessage(self.channel.send_document(size), size)]
 
     async def get(self, fv, begin, end, name, *, admit: bool = True):
