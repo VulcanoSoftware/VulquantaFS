@@ -138,6 +138,20 @@ class TestConfig:
             UserConfig.from_dict({"password": stored})
         assert stored not in str(ex.value)
 
+    @pytest.mark.parametrize("field", [-2, -1])
+    @pytest.mark.parametrize("change", ["padding", "spare bits"])
+    def test_refuses_base64_that_argon2_cannot_read(self, field, change):
+        parts = passwords.hash_password(SECRET, QUICK).split("$")
+        if change == "padding":
+            parts[field] += "="
+        else:  # the last character holds bits that have to be zero
+            parts[field] = parts[field][:-1] + chr(ord(parts[field][-1]) + 1)
+        stored = "$".join(parts)
+
+        assert not passwords.verify(stored, SECRET)
+        with pytest.raises(ValueError, match="not a complete"):
+            UserConfig.from_dict({"password": stored})
+
     def test_plain_text_that_only_looks_like_one_keeps_working(self):
         stored = UserConfig.from_dict({"password": "$argon2-example"}).password
         assert passwords.verify(stored, "$argon2-example")

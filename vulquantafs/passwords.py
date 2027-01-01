@@ -64,7 +64,11 @@ def check_hash(stored: str) -> None:
 
 
 def _decode(text: str) -> bytes:
-    return base64.b64decode(text + "=" * (-len(text) % 4), validate=True)
+    """Base64 as Argon2 reads it: without padding, and in one spelling only."""
+    data = base64.b64decode(text + "=" * (-len(text) % 4), validate=True)
+    if base64.b64encode(data).decode().rstrip("=") != text:
+        raise ValueError("not the base64 of Argon2")
+    return data
 
 
 def hash_password(password: str, hasher: PasswordHasher = _hasher) -> str:
