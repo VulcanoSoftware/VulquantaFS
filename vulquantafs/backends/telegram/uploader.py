@@ -2,7 +2,7 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass
-from typing import Awaitable, List, Optional
+from typing import Awaitable, List, Optional, Sequence, Tuple
 
 from telethon.helpers import generate_random_long
 
@@ -42,6 +42,10 @@ RECONNECT_MAX_DELAY = 5.0
 # which at least this much has arrived.
 SOLE_COPY_PATIENCE_S = 90.0
 SOLE_COPY_MIN_BYTES = 32 * 1024 * 1024
+
+
+# When a part waited for the upload limit: from, until.
+Held = Sequence[Tuple[float, float]]
 
 
 @dataclass
@@ -119,7 +123,7 @@ class FileUploader:
     async def _read(self, length: int) -> bytes:
         return await self._file_msg.read(length)
 
-    def _store_alive(self) -> bool:
+    def _store_alive(self, held: Held = ()) -> bool:
         """Whether the store answered a part, and recently enough to matter.
 
         A part bound that expires is evidence of a dead store only when no
@@ -132,7 +136,7 @@ class FileUploader:
         play, and a store that answered nothing at all -- or nothing for a
         whole bound -- still ends the upload immediately.
         """
-        return self._silence_remaining() > 0
+        return self._silence_remaining(held) > 0
 
     def _silence_bound(self) -> float:
         """How long Telegram may stay silent before the upload is given up.
@@ -156,14 +160,18 @@ class FileUploader:
             return max(bound, SOLE_COPY_PATIENCE_S)
         return bound
 
-    def _silence_remaining(self) -> float:
+    def _silence_remaining(self, held: Held = ()) -> float:
         bound = self._silence_bound()
-        if bound <= 0 or self._last_part_answered is None:
+        answered = self._last_part_answered
+        if bound <= 0 or answered is None:
             return 0.0
-        return self._last_part_answered + bound - time.monotonic()
+        # What the part itself spent waiting for the upload limit since then
+        # is no silence of Telegram: other uploads share that limit.
+        bound += sum(max(0.0, end - max(begin, answered)) for begin, end in held)
+        return answered + bound - time.monotonic()
 
     async def _retry_while_answering(
-        self, what: str, call: Awaitable[SaveFilePartResp]
+        self, what: str, call: Awaitable[SaveFilePartResp], held: Held = ()
     ) -> SaveFilePartResp:
         """A timed-out part may retry only while other parts make progress.
 
@@ -173,7 +181,7 @@ class FileUploader:
         """
         rpc = asyncio.ensure_future(call)
         try:
-            while (remaining := self._silence_remaining()) > 0:
+            while (remaining := self._silence_remaining(held)) > 0:
                 done, _ = await asyncio.wait({rpc}, timeout=remaining)
                 if done:
                     return rpc.result()
@@ -194,10 +202,13 @@ class FileUploader:
         dropped_since: Optional[float] = None
         drops = 0
         attempt = 0
+        held: List[Tuple[float, float]] = []
         while True:
             attempt += 1
             # Before the bound on the part starts to run.
+            asked = time.monotonic()
             await bandwidth.UPLOAD.take(len(chunk.content))
+            held.append((asked, time.monotonic()))
             if self._is_big:
                 call = bounded_part(
                     what,
@@ -227,7 +238,7 @@ class FileUploader:
                 )
             try:
                 rsp = (
-                    await self._retry_while_answering(what, call)
+                    await self._retry_while_answering(what, call, held)
                     if retrying_timeout
                     else await call
                 )
@@ -263,7 +274,7 @@ class FileUploader:
                 else:
                     dropped_since = None
                 retrying_timeout |= isinstance(e, RpcTimeoutError)
-                if retrying_timeout and not self._store_alive():
+                if retrying_timeout and not self._store_alive(held):
                     # The store stayed silent for the whole part bound and
                     # nothing came back to say otherwise: it is
                     # unresponsive, not flaky. Retrying against the same
@@ -295,7 +306,7 @@ class FileUploader:
                 while delay > 0:
                     pause = delay
                     if retrying_timeout:
-                        pause = min(delay, self._silence_remaining())
+                        pause = min(delay, self._silence_remaining(held))
                         if pause <= 0:
                             raise
                     await asyncio.sleep(pause)

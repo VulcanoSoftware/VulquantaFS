@@ -9,6 +9,7 @@ import aiohttp
 import discord
 import pytest
 
+from vulquantafs import bandwidth
 from vulquantafs.backends.discord import store as store_module
 from vulquantafs.backends.discord.client import DiscordBotAPI, SentMessage
 from vulquantafs.backends.discord.store import (
@@ -682,6 +683,31 @@ class TestReplaceAndCopy:
         cached = channel_cache(CHANNEL).id.get(mid)
         assert cached is not None and cached.document is not None
         assert cached.document.size == 4
+
+    async def test_metadata_is_not_held_back_by_an_upload_limit(
+        self, store, bot, monkeypatch
+    ):
+        metered = []
+        for method in ("send_file", "edit_file"):
+
+            def spied(real):
+                async def call(*args, **kwargs):
+                    metered.append(bandwidth.metered())
+                    return await real(*args, **kwargs)
+
+                return call
+
+            monkeypatch.setattr(bot, method, spied(getattr(bot, method)))
+        bandwidth.UPLOAD.set_mbps(1)
+        try:
+            mid = await store.send_text("x" * (MAX_TEXT_CHARS + 1))
+            await store.edit_message_text(mid, "y" * (MAX_TEXT_CHARS + 1))
+            await store.replace_document(mid, b"{}", "metadata.json")
+            assert metered and not any(metered)
+            await store.upload(FileMessageFromBuffer.new(buffer=b"abc", name="f"))
+            assert metered[-1]
+        finally:
+            bandwidth.UPLOAD.set_mbps(None)
 
     async def test_replace_document_too_large(self, store):
         with pytest.raises(TechnicalError, match="does not fit"):

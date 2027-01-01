@@ -20,10 +20,12 @@ from vulquantafs.config import TransferConfig
 from vulquantafs.core import tee
 from vulquantafs.reqres import (
     DownloadFileReq,
+    FileMessageFromBuffer,
     FileMessageFromStream,
     SaveFilePartResp,
 )
 from vulquantafs.utils import priority
+from vulquantafs.utils.prefetching_chain import prefetching_chain
 
 MB = 1_000_000
 
@@ -165,6 +167,40 @@ class TestLimiter:
         gone.cancel()
         await asyncio.wait_for(stays, 1)
 
+    async def test_an_upload_counts_when_it_may_leave(self):
+        limiter = Limiter()
+        limiter.set_mbps(1)
+        await limiter.take(MB)
+        gone = asyncio.create_task(limiter.take(MB))
+        await asyncio.sleep(0.01)
+        assert limiter.total == MB
+        gone.cancel()
+        await asyncio.gather(gone, return_exceptions=True)
+        assert limiter.total == MB
+
+    async def test_a_download_counts_when_it_is_here(self):
+        limiter = Limiter(received=True)
+        limiter.set_mbps(1)
+        await limiter.take(MB)
+        gone = asyncio.create_task(limiter.take(MB))
+        await asyncio.sleep(0.01)
+        assert limiter.total == 2 * MB
+        gone.cancel()
+
+    async def test_metadata_does_not_wait_but_counts(self):
+        limiter = Limiter()
+        limiter.set_mbps(1)
+        await limiter.take(10 * MB)
+
+        @bandwidth.unmetered
+        async def metadata():
+            await asyncio.gather(*(limiter.take(5) for _ in range(3)))
+
+        await asyncio.wait_for(metadata(), 0.5)
+        assert limiter.total == 10 * MB + 15
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(limiter.take(5), 0.05)
+
 
 class TestDeadline:
     async def test_waiting_for_the_limit_does_not_use_up_the_time(self):
@@ -191,6 +227,48 @@ class TestDeadline:
             async with bandwidth.timeout(0.1):
                 await bandwidth.UPLOAD.take(1)
                 await asyncio.sleep(5)
+        assert time.monotonic() - started < 1
+
+    @staticmethod
+    async def _read(chunks, deadline):
+        """Like a part of a file: a new deadline for every chunk."""
+        got = 0
+        while True:
+            async with bandwidth.timeout(deadline):
+                chunk = await anext(chunks, None)
+            if chunk is None:
+                return got
+            got += len(chunk)
+
+    async def test_reading_ahead_stops_the_clock_of_every_next_chunk(self):
+        """The tasks that read ahead outlive the deadline they started under."""
+        size = 512 * 1024
+        bandwidth.DOWNLOAD.set_mbps(80)
+
+        async def piece():
+            for _ in range(4):
+                await bandwidth.DOWNLOAD.take(size)
+                yield b"x" * size
+
+        # Nested as in the server: the parts of a file, and the pieces of one.
+        inner = [prefetching_chain([piece(), piece()]) for _ in range(2)]
+        chunks = prefetching_chain(inner)
+        assert await self._read(chunks, 0.12) == 16 * size
+
+    async def test_a_silent_source_read_ahead_still_ends_it(self):
+        bandwidth.DOWNLOAD.set_mbps(80)
+        await bandwidth.DOWNLOAD.take(MB)
+
+        async def piece():
+            await bandwidth.DOWNLOAD.take(1)
+            yield b"x"
+            await asyncio.sleep(5)
+            yield b"y"
+
+        chunks = prefetching_chain([piece()])
+        started = time.monotonic()
+        with pytest.raises(TimeoutError):
+            await self._read(chunks, 0.1)
         assert time.monotonic() - started < 1
 
     async def test_no_deadline(self):
@@ -259,6 +337,27 @@ class TestStores:
         assert time.monotonic() - started >= 1.0
         assert sum(sent) == 6 * self.PART
 
+    @pytest.mark.parametrize("held", [True, False])
+    async def test_waiting_for_others_is_no_silence_of_telegram(self, mocker, held):
+        """A lost part is sent again, however long other uploads took first."""
+        config = mocker.Mock()
+        config.vulquantafs.transfer = TransferConfig.from_dict({})
+        mocker.patch(
+            "vulquantafs.backends.telegram.uploader.get_config", return_value=config
+        )
+        uploader = FileUploader(
+            mocker.AsyncMock(spec=ITDLibClient),
+            FileMessageFromBuffer.new(buffer=b"x", name="a"),
+        )
+        mocker.patch.object(uploader, "_silence_bound", return_value=10.0)
+        now = time.monotonic()
+        uploader._last_part_answered = now - 30
+        # Waited from before the last answer until 4 seconds ago.
+        waits = [(now - 40, now - 4)] if held else []
+        assert uploader._store_alive(waits) is held
+        if held:
+            assert uploader._silence_remaining(waits) == pytest.approx(6, abs=0.5)
+
     async def test_telegram_downloads_count(self, mocker):
         api = TelethonAPI(mocker.AsyncMock(spec=TelegramClient))
         document = mocker.Mock(id=1, access_hash=2, file_reference=b"")
@@ -315,8 +414,10 @@ class TestStores:
         bandwidth.UPLOAD.set_mbps(limit)
         await bot.http.request(route, files=["f"])
         await bot.http.request(route)
+        # Metadata is not limited, so an unanswered write of it ends as usual.
+        await bandwidth.unmetered(bot.http.request)(route, files=["f"])
         assert ("timeout" in seen[0]) is longer
-        assert "timeout" not in seen[1]
+        assert "timeout" not in seen[1] and "timeout" not in seen[2]
 
     async def test_a_store_is_not_called_slow_for_waiting_its_turn(self, monkeypatch):
         monkeypatch.setattr(tee, "STALL_LIMIT_S", 0.1)

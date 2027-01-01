@@ -2,6 +2,8 @@ import asyncio
 from dataclasses import dataclass
 from typing import AsyncGenerator, AsyncIterable, Dict, Iterable, List, Optional
 
+from vulquantafs import bandwidth
+
 # How many sources are read at once, and how many chunks may wait in front of
 # each of them. Peak memory of one stream is roughly
 # ``concurrency * queue_depth * chunk_size``, so both stay small by default.
@@ -20,6 +22,7 @@ class _End:
 class _Segment:
     queue: "asyncio.Queue"
     task: "asyncio.Task"
+    producer: bandwidth.Producer
 
 
 async def _pump(source: AsyncIterable[bytes], queue: "asyncio.Queue") -> None:
@@ -92,16 +95,18 @@ async def prefetching_chain(
         limit = min(len(ordered), current + concurrency)
         while started < limit:
             queue: asyncio.Queue = asyncio.Queue(maxsize=queue_depth)
-            segments[started] = _Segment(
-                queue=queue,
-                task=asyncio.create_task(_pump(ordered[started], queue)),
-            )
+            producer = bandwidth.Producer()
+            # The task takes over the context it is created in.
+            with producer.producing():
+                task = asyncio.create_task(_pump(ordered[started], queue))
+            segments[started] = _Segment(queue, task, producer)
             started += 1
 
     try:
         while current < len(ordered):
             start_window()
-            item = await segments[current].queue.get()
+            with segments[current].producer.awaited():
+                item = await segments[current].queue.get()
 
             if isinstance(item, _End):
                 del segments[current]

@@ -597,15 +597,16 @@ const readMemory = (raw: unknown, notes: Notes): MemoryLimitConfig => {
 };
 
 // The same spellings as Limit.parse in vulquantafs/bandwidth.py: 20,
-// "20 Mbps" or "80%"; nothing or 0 is no limit.
+// "20 Mbps" or "80%"; nothing or 0 is no limit. An unquoted number arrives as
+// a PlainScalar and counts as YAML 1.1 reads it: 0100 is 64, "0100" is 100.
 const readLimit = (
   raw: unknown,
   key: string,
   standard: BandwidthLimit,
   notes: Notes
 ): BandwidthLimit => {
-  const text = asString(raw).trim();
-  if (["", "null", "~", "Null", "NULL"].includes(text)) return standard;
+  const text = (raw instanceof PlainScalar ? serverText(raw).text ?? "" : asString(raw)).trim();
+  if (text === "") return standard;
   const match = /^(\d+(?:\.\d+)?)\s*(%|mbps|mbit\/s)?$/i.exec(text);
   const value = Number(match?.[1]);
   if (match && match[2] !== "%" && value === 0) return standard;
@@ -620,21 +621,25 @@ const readLimit = (
   return limit;
 };
 
-const readBandwidth = (raw: unknown, notes: Notes): BandwidthConfig => {
+const readBandwidth = (raw: unknown, notes: Notes, typed: unknown): BandwidthConfig => {
   const where = "vulquantafs.bandwidth";
   const data = asMapping(raw);
+  const limits = asMapping(typed);
   const test = asMapping(data.speedtest);
   notes.unknownKeys(where, data, ["upload_limit", "download_limit", "speedtest"]);
   notes.unknownKeys(`${where}.speedtest`, test, ["enabled", "interval_hours"]);
   const standard = newBandwidth();
-  let hours = asNumber(test.interval_hours, standard.interval_hours);
+  const given = asString(test.interval_hours).trim();
+  let hours = ["", "null", "~", "Null", "NULL"].includes(given)
+    ? standard.interval_hours
+    : yamlNumber(given) ?? NaN;
   if (intervalError(hours)) {
     notes.add(`${where}.speedtest.interval_hours must be 0 or a number from 0.25 to 8760; the default is used`);
     hours = standard.interval_hours;
   }
   const bandwidth: BandwidthConfig = {
-    upload_limit: readLimit(data.upload_limit, `${where}.upload_limit`, standard.upload_limit, notes),
-    download_limit: readLimit(data.download_limit, `${where}.download_limit`, standard.download_limit, notes),
+    upload_limit: readLimit(limits.upload_limit, `${where}.upload_limit`, standard.upload_limit, notes),
+    download_limit: readLimit(limits.download_limit, `${where}.download_limit`, standard.download_limit, notes),
     speedtest: asBoolean(test.enabled, true),
     interval_hours: hours,
   };
@@ -879,13 +884,17 @@ export const importConfig = (text: string): ImportedConfig => {
   // The application block: ``vulquantafs``, or the block name the file
   // was written under before a rename (``tgdcfs``, then ``tgfs``).
   let app: Mapping;
+  let appKey = "vulquantafs";
   if (isMapping(doc.vulquantafs)) {
     app = doc.vulquantafs;
+    appKey = "vulquantafs";
   } else if (isMapping(doc.tgdcfs)) {
     app = doc.tgdcfs;
+    appKey = "tgdcfs";
     notes.add("The top-level block 'tgdcfs' was read as 'vulquantafs'");
   } else if (isMapping(doc.tgfs)) {
     app = doc.tgfs;
+    appKey = "tgfs";
     notes.add("The top-level block 'tgfs' was read as 'vulquantafs'");
   } else {
     throw new Error(
@@ -1048,11 +1057,17 @@ export const importConfig = (text: string): ImportedConfig => {
   config.vulquantafs.cache = readCache(app.cache, notes);
   config.vulquantafs.listing = readListing(app.listing, notes);
   config.vulquantafs.memory = readMemory(app.memory, notes);
-  config.vulquantafs.bandwidth = readBandwidth(app.bandwidth, notes);
+  // The same document with its unquoted scalars marked (see yaml-scalars.ts).
+  const typed = asMapping(yaml.load(text, { schema: PLAIN_SCALAR_SCHEMA }));
+  config.vulquantafs.bandwidth = readBandwidth(
+    app.bandwidth,
+    notes,
+    asMapping(typed[appKey]).bandwidth
+  );
   config.network = readNetwork(
     doc.network,
     notes,
-    asMapping(yaml.load(text, { schema: PLAIN_SCALAR_SCHEMA })).network
+    typed.network
   );
   config.vulquantafs.encryption = readEncryption(
     app.encryption,

@@ -22,6 +22,7 @@ from typing import (
 from pyrate_limiter import Duration, InMemoryBucket, Limiter, Rate
 from telethon.errors import MessageNotModifiedError, RPCError
 
+from vulquantafs import bandwidth
 from vulquantafs.backends.base import IStore, StoreCapabilities, make_store_key
 from vulquantafs.config import TransferConfig, get_config
 from vulquantafs.errors import (
@@ -231,6 +232,7 @@ class TelegramStore(MessageBroker, IStore):
                 return message_id
             raise e
 
+    @bandwidth.unmetered
     async def _send_overflow(self, message: str) -> int:
         """Upload a text too long for a message as a document; its id."""
         sent = await self.upload(
@@ -242,6 +244,7 @@ class TelegramStore(MessageBroker, IStore):
         self._overflow_text[doc_id] = message
         return doc_id
 
+    @bandwidth.unmetered
     async def _overflow_text_of(self, doc_id: int) -> Optional[str]:
         if (text := self._overflow_text.get(doc_id)) is not None:
             return text
@@ -642,6 +645,7 @@ class TelegramStore(MessageBroker, IStore):
             await asyncio.gather(*sends, return_exceptions=True)
             raise
 
+    @bandwidth.unmetered
     async def replace_document(self, message_id: int, buffer: bytes, name: str) -> int:
         file_msg: FileMessageFromBuffer = FileMessageFromBuffer.new(
             buffer=buffer, name=name

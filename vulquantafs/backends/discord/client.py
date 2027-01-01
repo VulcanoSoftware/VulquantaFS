@@ -559,10 +559,10 @@ def _gate_requests(bot: discord.Client) -> None:
             await faults.gate(
                 "discord", f"{method} {path}".strip(), SIMULATED_OUTAGE_ERROR
             )
-        if bandwidth.UPLOAD.mbps is not None and kwargs.get("files"):
+        if bandwidth.metered() and kwargs.get("files"):
             # aiohttp ends a request after five minutes in total. At a low
-            # limit an attachment may take longer; the store that sends it
-            # has a deadline of its own.
+            # limit a part of a file may take longer; the store has a
+            # deadline of its own for those.
             kwargs.setdefault("timeout", ATTACHMENT_TIMEOUT)
         return await send(route, **kwargs)
 

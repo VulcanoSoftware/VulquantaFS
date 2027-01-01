@@ -29,7 +29,21 @@ from collections import deque
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Deque, Iterator, Mapping, Optional, Tuple
+from functools import wraps
+from typing import (
+    Any,
+    AsyncIterator,
+    Callable,
+    Coroutine,
+    Deque,
+    Iterator,
+    Mapping,
+    Optional,
+    ParamSpec,
+    Protocol,
+    Tuple,
+    TypeVar,
+)
 
 from aiohttp import payload
 from aiohttp.abc import AbstractStreamWriter
@@ -175,6 +189,12 @@ def _check_mapping(data: Any, where: str, known: set[str]) -> None:
 # --- deadlines that do not count the waiting --------------------------------
 
 
+class _Pausable(Protocol):
+    def pause(self) -> None: ...
+
+    def resume(self) -> None: ...
+
+
 class _Deadline:
     def __init__(self, window: asyncio.Timeout) -> None:
         self._window = window
@@ -203,7 +223,7 @@ class _Deadline:
             self.over = True  # it expired in this very turn
 
 
-_DEADLINES: ContextVar[Tuple[_Deadline, ...]] = ContextVar(
+_DEADLINES: ContextVar[Tuple[_Pausable, ...]] = ContextVar(
     "vulquantafs_deadlines", default=()
 )
 
@@ -236,6 +256,83 @@ def _deadlines_paused() -> Iterator[None]:
             deadline.resume()
 
 
+class Producer:
+    """Ties a task that reads ahead to whoever waits for its bytes.
+
+    Such a task outlives the deadline it was started under, and the later
+    ones are set in the task that consumes. So the waits inside
+    :meth:`producing` stop the clock of whoever is :meth:`awaited` right now.
+    """
+
+    def __init__(self) -> None:
+        self._waits = 0
+        self._deadlines: Tuple[_Pausable, ...] = ()
+
+    def pause(self) -> None:
+        self._waits += 1
+        if self._waits == 1:
+            for deadline in self._deadlines:
+                deadline.pause()
+
+    def resume(self) -> None:
+        self._waits -= 1
+        if not self._waits:
+            for deadline in self._deadlines:
+                deadline.resume()
+
+    @contextmanager
+    def producing(self) -> Iterator[None]:
+        token = _DEADLINES.set((self,))
+        try:
+            yield
+        finally:
+            _DEADLINES.reset(token)
+
+    @contextmanager
+    def awaited(self) -> Iterator[None]:
+        self._deadlines = deadlines = _DEADLINES.get()
+        if self._waits:
+            for deadline in deadlines:
+                deadline.pause()
+        try:
+            yield
+        finally:
+            self._deadlines = ()
+            if self._waits:
+                for deadline in deadlines:
+                    deadline.resume()
+
+
+# --- what is not limited ----------------------------------------------------
+
+_UNMETERED: ContextVar[bool] = ContextVar("vulquantafs_unmetered", default=False)
+
+P = ParamSpec("P")
+T = TypeVar("T")
+
+
+def unmetered(
+    function: Callable[P, Coroutine[Any, Any, T]],
+) -> Callable[P, Coroutine[Any, Any, T]]:
+    """For what carries metadata: it is small, others wait for it, and it must
+    not queue behind the contents of files."""
+
+    @wraps(function)
+    async def run(*args: P.args, **kwargs: P.kwargs) -> T:
+        token = _UNMETERED.set(True)
+        try:
+            return await function(*args, **kwargs)
+        finally:
+            _UNMETERED.reset(token)
+
+    return run
+
+
+def metered() -> bool:
+    """Whether an upload limit applies to what is being sent here."""
+    return UPLOAD.mbps is not None and not _UNMETERED.get()
+
+
 # --- the limiter ------------------------------------------------------------
 
 
@@ -247,7 +344,10 @@ class Limiter:
     before background copies.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, received: bool = False) -> None:
+        # Whether the bytes are here already when they ask for their turn
+        # (a download), or only leave once they get it.
+        self._received = received
         self._rate: Optional[float] = None  # bytes per second
         self._credit = 0.0
         self._counted_at = 0.0
@@ -256,7 +356,7 @@ class Limiter:
         self._turns = 0
         self._timer: Optional[asyncio.TimerHandle] = None
         self._last_wait = float("-inf")
-        # Every byte that passed, limited or not.
+        # Every byte that crossed the line, limited or not.
         self.total = 0
 
     @property
@@ -284,12 +384,13 @@ class Limiter:
 
     async def take(self, size: int) -> None:
         """Wait until ``size`` more bytes fit under the limit."""
-        self.total += size
-        if self._rate is None or size <= 0:
+        if self._received or self._rate is None or _UNMETERED.get():
+            self.total += size
+        if self._rate is None or size <= 0 or _UNMETERED.get():
             return
         self._refill()
         if not self._clients and not self._background and self._credit > 0:
-            self._credit -= size
+            self._granted(size)
             return
         waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         queue = self._background if priority.in_background() else self._clients
@@ -300,6 +401,12 @@ class Limiter:
                 await waiter
             finally:
                 self._last_wait = time.monotonic()
+
+    def _granted(self, size: int) -> None:
+        if self._rate is not None:
+            self._credit -= size
+        if not self._received:
+            self.total += size
 
     def _refill(self) -> None:
         now = time.monotonic()
@@ -326,8 +433,7 @@ class Limiter:
             if (turn := self._next()) is None:
                 return
             waiter, size = turn
-            if self._rate is not None:
-                self._credit -= size
+            self._granted(size)
             waiter.set_result(None)
         if self._timer is None and (self._clients or self._background):
             # A little past the moment it is paid off, never a busy loop.
@@ -346,7 +452,7 @@ class Limiter:
 
 # Process-wide: every store shares the one connection.
 UPLOAD = Limiter()
-DOWNLOAD = Limiter()
+DOWNLOAD = Limiter(received=True)
 
 
 # --- request bodies ---------------------------------------------------------

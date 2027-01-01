@@ -36,7 +36,7 @@ Telegram and Discord then only get encrypted files, so the connection to them ma
 
 Turning encryption on changes nothing about files that are already there; they stay readable for Telegram or Discord, and so do their names. To protect those too, upload them again with encryption on, check that they open, **and** remove their old messages from the channel and from the channel of every [mirror](./redundancy-and-mirroring.md): overwriting a file leaves the old version there.
 
-Folders you made before also keep their readable name in a GitHub or GitLab metadata store. Make new folders, upload the files there and remove the old folders. The history of that repository still has the old names.
+Folders you made before also keep their readable name in a GitHub or GitLab metadata store with `layout: tree`, the default. Make new folders, upload the files there and remove the old folders. Removing a folder also removes the earlier versions of the files in it, and a new upload starts without them: first download every older version you still need, and upload it again too. With `layout: document` this is not needed, because the next change encrypts the whole tree, names included. In both cases the history of that repository still has the old names.
 
 :::
 

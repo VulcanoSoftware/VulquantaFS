@@ -252,6 +252,7 @@ class DiscordStore(IStore):
 
     # -- text messages -----------------------------------------------------
 
+    @bandwidth.unmetered
     async def send_text(self, message: str) -> int:
         cache = channel_cache(self.channel_id).id
         if len(message) <= MAX_TEXT_CHARS:
@@ -273,6 +274,7 @@ class DiscordStore(IStore):
         )
         return sent.message_id
 
+    @bandwidth.unmetered
     async def edit_message_text(self, message_id: int, message: str) -> int:
         cache = channel_cache(self.channel_id).id
         if len(message) <= MAX_TEXT_CHARS:
@@ -296,6 +298,7 @@ class DiscordStore(IStore):
         cache[mid] = MessageResp(message_id=mid, text=message, document=None)
         return mid
 
+    @bandwidth.unmetered
     async def _resolve_overflow(self, message: MessageResp) -> MessageResp:
         """Replace the overflow marker with the descriptor text it stands for."""
         if message.text not in _OVERFLOW_CAPTIONS or message.document is None:
@@ -495,6 +498,7 @@ class DiscordStore(IStore):
 
         return DownloadFileResp(chunks=guarded(), size=size)
 
+    @bandwidth.unmetered
     async def replace_document(self, message_id: int, buffer: bytes, name: str) -> int:
         if len(buffer) > self._max_part_bytes:
             raise TechnicalError(

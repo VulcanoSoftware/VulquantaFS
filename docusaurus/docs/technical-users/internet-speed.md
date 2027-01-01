@@ -42,7 +42,7 @@ The limits count the contents of files between VulquantaFS and Telegram or Disco
 These do not count:
 
 - Traffic between VulquantaFS and your own devices over WebDAV, SFTP or the web page. At home it does not use the internet connection. If you connect from outside, it does: a download then also uses your *upload*. Without the local cache it can never be faster than `download_limit`, because the file has to come from the store first.
-- Metadata: file names, folders, GitHub and GitLab. These are small.
+- Metadata: file names, folders, descriptors and pinned metadata, GitHub and GitLab. These are small, and other work waits for them.
 - Copies that Telegram makes by itself (`forward`), which do not pass your connection.
 
 The limits are an average. Data goes out in pieces of up to 1 MB, so a graph of your router shows short peaks above it.
