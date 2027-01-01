@@ -52,6 +52,11 @@ poetry run python --version
 ```
 *(Should output `Python 3.13.x`)*
 
+4. Optional: install liboqs for the `sntrup761x25519-sha512` key exchange of the SFTP server. Its tests are skipped without it. It needs a C compiler, `cmake` and `ninja`:
+```bash
+sudo ./scripts/build_liboqs.sh
+```
+
 ---
 
 ## Step 3: Install Git Pre-Commit Hooks
@@ -149,7 +154,7 @@ docker run --rm \
 #### What the Smoke Test Verifies:
 1. **Runtime Imports**: Imports the application inside the image — the image installs its packages with `--no-root`, so this is what catches dependencies missing from the runtime layer.
 2. **SFTP Server Initialization**: Starts AsyncSSH with a throwaway in-memory configuration (no Telegram login involved) and verifies the ed25519 host key is generated in `VULQUANTAFS_DATA_DIR`.
-3. **Authentication Verification**: Connects via AsyncSSH with valid credentials and lists the empty virtual root, then asserts a wrong password is rejected.
+3. **Authentication Verification**: Connects via AsyncSSH with valid credentials and lists the empty virtual root, connects once with each post-quantum key exchange algorithm, then asserts a wrong password is rejected.
 
 The custom-UID check (`docker run --user 12345`) is not part of the script itself; the `docker-preview.yml` workflow runs it separately after the smoke check.
 

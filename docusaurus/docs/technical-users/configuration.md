@@ -67,10 +67,11 @@ filesystems:
 vulquantafs:
   users:
     admin:
-      password: "SuperSecretPassword123"
+      # An Argon2id hash, made with: python -m vulquantafs.passwords
+      password: '$argon2id$v=19$m=65536,t=3,p=4$<salt>$<hash>'
       readonly: false
     guest:
-      password: "GuestPassword123"
+      password: "GuestPassword123"  # plain text works too, with a warning
       readonly: true
 
   jwt:
@@ -92,6 +93,10 @@ vulquantafs:
     # upload_buffer_dir: ""
     # max_ahead_gap_mb: 1024
     # fast_readdir_min_files: 256
+    # classical_kex_fallback: true  # false: post-quantum clients only
+    # rate_limit:
+    #   max_attempts_per_ip: 20
+    #   max_attempts_per_user: 10
 
   encryption:
     enabled: true
@@ -189,6 +194,7 @@ Defines top-level virtual directories exposed via WebDAV/SFTP:
 Main application parameters:
 - **`users`** and **`server`** are required keys (like `jwt`); `users` may be an empty mapping.
 - **`users`**: User accounts for WebDAV and SFTP authentication.
+  - `password`: An Argon2id hash, or the password as plain text. See [Logins and SFTP security](./sftp-security.md#password-hashes).
   - `readonly: true`: Users can list and download, but upload/delete operations return permission denied.
   - `admin: true`: The user may use the [`/outage` admin page](./outage.md). It requires `readonly: false`; a config that combines both is rejected at startup. Default `false`.
   - When `users` is empty, every login is served as a read-only `anonymous` user. SFTP needs no credentials then; HTTP/WebDAV still requires an `Authorization` header, but accepts any credentials in it.
@@ -199,11 +205,14 @@ Main application parameters:
 - **`server`**: Host and port of the HTTP server that serves WebDAV (`/webdav`), the Manager API (`/api`) and `POST /login`.
 - **`sftp`**: Optional SFTP interface configuration.
   - `enabled` *(bool, default `false`)*, `host` *(default `0.0.0.0`)*, `port` *(default `2222`)*, `host_key_file` *(default `sftp_host_key`; ed25519, mode `0600`, created on first start)*.
-  - `authorized_keys_dir` *(optional)*: Directory with one `<username>` file per user, in the usual `authorized_keys` format, enabling public key login. The user must still exist under `users`, so the `readonly` flag keeps applying.
+  - `authorized_keys_dir` *(optional)*: Directory with one `<username>` file per user, in the usual `authorized_keys` format, enabling [public key login](./sftp-security.md#ssh-keys). The user must still exist under `users`, so the `readonly` flag keeps applying.
   - `upload_buffer_size_mb` *(int, default `64`)*: How much of an incoming upload may sit ahead of the streamed position in memory before it spills over to `upload_buffer_dir`. Uploads stream straight into the cloud channel; the buffer only absorbs writes that run ahead.
   - `upload_buffer_dir` *(optional)*: Spill directory for the upload buffer (the system temp directory when empty).
   - `max_ahead_gap_mb` *(int, default `1024`)*: How far ahead of the streamed position a single write may jump before the upload fails. Within that bound writes may arrive in any order; a gap no write ever fills is zero-filled when the client closes the file.
   - `fast_readdir_min_files` *(int, default `256`)*: In directories with at least this many files, SFTP lists names and types without fetching each file's missing size and timestamps from storage. Known values are still sent; `STAT`/`LSTAT` can fetch the exact values. Set to `0` for clients that require exact attributes in every listing.
+  - `classical_kex_fallback` *(bool, default `true`)*: Also accept clients without [post-quantum key exchange](./sftp-security.md#post-quantum-key-exchange).
+  - `kex_algorithms` *(list, optional)*: The key exchange algorithms to offer, in order. Without it the post-quantum ones come first, then the usual classical ones.
+  - `rate_limit` *(mapping, or `false`; on by default)*: Slows down and blocks password guessing. See [Wrong passwords](./sftp-security.md#wrong-passwords) for its settings.
 - **`memory`** *(optional)*: A soft RAM budget, see [Resource limits and shutdown](./resources-and-shutdown.md).
   - `max_mb` *(int, at least `64`)*: When the process uses `max_mb` or more, new uploads wait until it falls below 90% of it. Without the key there is no budget.
   - `defer_timeout_s` *(number, default `30`)*: How long an upload waits before it proceeds anyway. The process is never killed by this budget.

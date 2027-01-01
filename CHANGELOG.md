@@ -65,6 +65,19 @@ the fact on the commits that shipped them.
 - The commands and compose files of the config generator and the guides limit
   what Docker or Podman keeps of the output, 3 files of 10 MB for Docker. It was
   unlimited before: **add the `logging` lines to an existing compose file**.
+- The password of a user in the config can be an Argon2id hash.
+  `python -m vulquantafs.passwords` and the config generator make them. Plain
+  text keeps working, with a warning at startup that names the users. See the
+  Logins and SFTP security guide.
+- SFTP slows down and blocks password guessing, per client address and per
+  username. **On by default.** Behind Docker Desktop or a proxy, where all
+  clients share one address, set `sftp.rate_limit.max_attempts_per_ip: 0`.
+- SFTP prefers the post-quantum key exchange algorithms `mlkem768x25519-sha256`
+  and `sntrup761x25519-sha512`, and logs which one each connection uses. Other
+  clients keep working unless `sftp.classical_kex_fallback` is `false`. The
+  Docker image contains liboqs for this.
+- One damaged line in an `authorized_keys` file no longer disables the user's
+  other keys.
 
 - A memory dump now lists the largest buffers with what holds each one (and,
   while tracing, where it was allocated), so retained upload buffers can be
