@@ -24,6 +24,10 @@ from vulquantafs.backends.telegram import factory as telegram
 from vulquantafs.config import Config, MetadataType, StoreConfig, get_config
 from vulquantafs.core import Client, Clients
 from vulquantafs.core.client import StoreFactory
+from vulquantafs.core.gitlab_token_rotation import (
+    GitlabTokenRotator,
+    GitlabTokenWorker,
+)
 from vulquantafs.core.local_cache import CacheSweeper, LocalCache
 from vulquantafs.core.metadata_healing import MetadataHealWorker
 from vulquantafs.core.replication import (
@@ -330,6 +334,8 @@ async def main():
 
     replication = ReplicationQueue(config.replication_queue_file)
     cache = create_cache(config)
+    token_worker = GitlabTokenWorker(GitlabTokenRotator.from_config(config))
+    await token_worker.first_look()
     clients = await create_clients(config, replication, cache)
     workers = await start_replication_workers(clients, config, replication)
     heal_worker = start_metadata_heal_worker(clients)
@@ -358,7 +364,11 @@ async def main():
         # it is left behind and reported.
         stops = [
             asyncio.ensure_future(stop())
-            for stop in (*(w.stop for w in workers), heal_worker.stop)
+            for stop in (
+                *(w.stop for w in workers),
+                heal_worker.stop,
+                token_worker.stop,
+            )
         ]
         _, late = await asyncio.wait(stops, timeout=shutdown.step_remaining() / 3)
         if late:
@@ -486,6 +496,8 @@ async def main():
     # From here Ctrl+C / SIGTERM mean "shut down in order"; before this point
     # (still logging in) they keep interrupting the start as they always did.
     shutdown.install()
+    # Only now: a renewal must not be cut off by a signal half-way.
+    token_worker.start()
 
     try:
         await _serve_until_shutdown(app, config, shutdown)

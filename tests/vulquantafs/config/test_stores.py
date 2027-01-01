@@ -692,6 +692,50 @@ class TestMetadataMirrors:
             )
 
 
+class TestTokenRotationConfig:
+    @staticmethod
+    def rotation(**settings):
+        data = {"repo": "a/b", "branch": "main", "access_token": "t", **settings}
+        return GitlabRepoConfig.from_dict(data).token_rotation
+
+    def test_on_by_default_for_a_config_that_does_not_mention_it(self):
+        rotation = self.rotation()
+        assert rotation.enabled is True
+        assert rotation.renew_days_before == 30
+        assert rotation.lifetime_days == 365
+        assert self.rotation(token_rotation=None) == rotation
+        assert self.rotation(token_rotation={}) == rotation
+
+    @pytest.mark.parametrize("off", [False, {"enabled": False}])
+    def test_off(self, off):
+        assert self.rotation(token_rotation=off).enabled is False
+
+    def test_the_numbers(self):
+        rules = {"renew_days_before": 7, "lifetime_days": 60}
+        rotation = self.rotation(token_rotation=rules)
+        assert rotation.enabled is True
+        assert rotation.renew_days_before == 7
+        assert rotation.lifetime_days == 60
+
+    @pytest.mark.parametrize(
+        "bad, message",
+        [
+            ("no", "must be a mapping"),
+            ({"enable": False}, "unknown option.* enable;"),
+            ({"enabled": "no"}, "enabled must be true or false"),
+            ({"renew_days_before": 0}, "between 1 and"),
+            ({"renew_days_before": "30"}, "whole number"),
+            ({"renew_days_before": True}, "whole number"),
+            ({"lifetime_days": 1.5}, "whole number"),
+            ({"lifetime_days": 10**9}, "between 1 and"),
+            ({"lifetime_days": 30}, "must be more than"),
+        ],
+    )
+    def test_mistakes_are_refused(self, bad, message):
+        with pytest.raises(ValueError, match=message):
+            self.rotation(token_rotation=bad)
+
+
 class TestGitlabRepoConfig:
     def test_from_dict(self):
         config = GitlabRepoConfig.from_dict(

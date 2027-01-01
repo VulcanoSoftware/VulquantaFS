@@ -47,6 +47,16 @@ the fact on the commits that shipped them.
   PR comment and cleanup on close.
 - The config generator writes and reads proxies, the memory budget and the
   administrator flag.
+- GitLab access tokens of `gitlab_repo` metadata stores (mirrors too) are renewed
+  automatically before they expire, without a restart. **On by default, also for
+  existing configs**: 30 days in advance, for 365 days or the maximum of the
+  GitLab server. GitLab revokes the old token at once; the new one is kept,
+  encrypted, in `gitlab-tokens.json` in the data directory, so that directory has
+  to be on a volume. A token without an expiry date is left alone, and a new
+  token in the config takes priority over a stored one. Set
+  `token_rotation: {enabled: false}` for a token that is also used elsewhere, or
+  by several servers. The config generator has a switch for it. See the GitLab
+  access tokens guide.
 
 - A memory dump now lists the largest buffers with what holds each one (and,
   while tracing, where it was allocated), so retained upload buffers can be

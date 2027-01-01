@@ -378,6 +378,65 @@ class MetadataConfig:
 
 
 @dataclass
+class TokenRotationConfig:
+    """Automatic renewal of a GitLab access token before it expires.
+
+    On by default, also for a config that does not mention it.
+    ``renew_days_before`` is how many days before the expiry date the token
+    is renewed, ``lifetime_days`` how long the new one is valid (a GitLab
+    server that allows less gets its own maximum).
+    """
+
+    enabled: bool = True
+    renew_days_before: int = 30
+    lifetime_days: int = 365
+
+    # Far beyond what any GitLab accepts; keeps the date arithmetic valid.
+    MAX_DAYS = 36500
+
+    @classmethod
+    def from_dict(cls, data: object) -> Self:
+        field_name = "metadata.gitlab_repo.token_rotation"
+        if data is None:
+            return cls()
+        if isinstance(data, bool):  # the short form: token_rotation: false
+            return cls(enabled=data)
+        if not isinstance(data, dict):
+            raise ValueError(f"{field_name} must be a mapping, true or false")
+        # A misspelled "enabled: false" must not leave the renewal on.
+        known = ("enabled", "renew_days_before", "lifetime_days")
+        if unknown := [str(key) for key in data if key not in known]:
+            raise ValueError(
+                f"{field_name} has unknown option(s) {', '.join(unknown)}; "
+                f"available: {', '.join(known)}"
+            )
+        enabled = data.get("enabled", cls.enabled)
+        if not isinstance(enabled, bool):
+            raise ValueError(f"{field_name}.enabled must be true or false")
+
+        def days(key: str, default: int) -> int:
+            value = data.get(key, default)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{field_name}.{key} must be a whole number of days")
+            if not 1 <= value <= cls.MAX_DAYS:
+                raise ValueError(
+                    f"{field_name}.{key} must be between 1 and {cls.MAX_DAYS}, "
+                    f"got {value}"
+                )
+            return value
+
+        before = days("renew_days_before", cls.renew_days_before)
+        lifetime = days("lifetime_days", cls.lifetime_days)
+        if enabled and lifetime <= before:
+            # Every new token would be due for renewal at once.
+            raise ValueError(
+                f"{field_name}.lifetime_days ({lifetime}) must be more than "
+                f"renew_days_before ({before})"
+            )
+        return cls(enabled=enabled, renew_days_before=before, lifetime_days=lifetime)
+
+
+@dataclass
 class GitlabRepoConfig:
     """A GitLab repository holding the metadata.
 
@@ -390,7 +449,7 @@ class GitlabRepoConfig:
 
     ``repo`` is ``group/project`` (URL-quoted for the API) or a numeric
     project id. ``base_url`` points at a self-hosted GitLab; it defaults
-    to gitlab.com. ``access_token`` needs ``api`` or ``write_repository``
+    to gitlab.com. ``access_token`` needs the ``api``
     scope.
     """
 
@@ -428,6 +487,9 @@ class GitlabRepoConfig:
     # squash replays the branch's whole current state as one commit
     # forced onto its oldest ancestor instead.
     squash_history_max_commits: int = 0
+    # ``access_token`` is where the chain of renewed tokens starts; what is
+    # sent to GitLab is ``gitlab_token.tokens().current(access_token)``.
+    token_rotation: TokenRotationConfig = field(default_factory=TokenRotationConfig)
 
     @classmethod
     def from_dict(cls, data: dict) -> Self:
@@ -479,6 +541,7 @@ class GitlabRepoConfig:
             layout=_parse_metadata_layout(
                 "metadata.gitlab_repo.layout", data.get("layout")
             ),
+            token_rotation=TokenRotationConfig.from_dict(data.get("token_rotation")),
         )
 
 

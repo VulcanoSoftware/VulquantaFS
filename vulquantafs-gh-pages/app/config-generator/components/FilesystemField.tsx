@@ -11,6 +11,7 @@ import {
   MenuItem,
   OutlinedInput,
   Select,
+  Switch,
   Typography,
 } from "@mui/material";
 import {
@@ -22,8 +23,10 @@ import {
   MirrorMode,
   StoreConfig,
   SyncMode,
+  TokenRotationConfig,
   WriteAck,
   needsReupload,
+  tokenRotationError,
 } from "../types";
 import { ConfigTextField } from "./ConfigTextField";
 
@@ -90,6 +93,14 @@ function MetadataStoreEditor({
     field: keyof MetadataEntry["gitlab_repo"],
     value: string | number
   ) => update({ gitlab_repo: { ...entry.gitlab_repo, [field]: value } });
+  const rotation = entry.gitlab_repo.token_rotation;
+  const updateRotation = (patch: Partial<TokenRotationConfig>) =>
+    update({
+      gitlab_repo: {
+        ...entry.gitlab_repo,
+        token_rotation: { ...rotation, ...patch },
+      },
+    });
 
   return (
     <Box sx={{ mb: 1 }}>
@@ -251,7 +262,11 @@ function MetadataStoreEditor({
               label="Access Token"
               value={entry.gitlab_repo.access_token}
               onChange={(e) => updateGitlab("access_token", e.target.value)}
-              helperText="Needs the api or write_repository scope"
+              helperText={
+                rotation.enabled
+                  ? "Needs the api scope, which also lets the server renew it"
+                  : "Needs the api scope"
+              }
               type="password"
               required
               style={{ flex: 1 }}
@@ -267,6 +282,52 @@ function MetadataStoreEditor({
             >
               Get Token
             </Button>
+          </Box>
+          <Box sx={{ mb: 1 }}>
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={rotation.enabled}
+                  onChange={(e) => updateRotation({ enabled: e.target.checked })}
+                />
+              }
+              label="Renew the access token automatically before it expires"
+            />
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+              {rotation.enabled
+                ? "The token needs the api or the self_rotate scope for this. GitLab revokes the old token at once; the new one is kept in the server's data directory, so that has to be on a volume. Give every server its own token. A new token you put in the config later takes priority. Tokens without an expiry date are left alone."
+                : "The server stops reaching GitLab when the token expires, until you put a new one in the config."}
+            </Typography>
+            {rotation.enabled && (
+              <Box
+                sx={{ display: "flex", flexWrap: "wrap", alignItems: "flex-start", gap: 1 }}
+              >
+                <ConfigTextField
+                  label="Renew Days Before Expiry"
+                  value={String(rotation.renew_days_before)}
+                  onChange={(e) =>
+                    updateRotation({
+                      renew_days_before: Math.max(0, parseInt(e.target.value, 10) || 0),
+                    })
+                  }
+                  error={tokenRotationError(rotation) !== null}
+                  helperText="Default: 30"
+                  width={220}
+                />
+                <ConfigTextField
+                  label="New Token Valid For (Days)"
+                  value={String(rotation.lifetime_days)}
+                  onChange={(e) =>
+                    updateRotation({
+                      lifetime_days: Math.max(0, parseInt(e.target.value, 10) || 0),
+                    })
+                  }
+                  error={tokenRotationError(rotation) !== null}
+                  helperText="Default: 365; a lower maximum of the GitLab server is respected"
+                  width={260}
+                />
+              </Box>
+            )}
           </Box>
           <Box
             sx={{ display: "flex", flexWrap: "wrap", alignItems: "flex-start", gap: 1, mb: 1 }}

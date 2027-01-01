@@ -81,8 +81,44 @@ export interface MetadataEntry {
     // Tree layout only: compact the commit history once it grows past
     // this many commits; 0 keeps it forever.
     squash_history_max_commits: number;
+    token_rotation: TokenRotationConfig;
   };
 }
+
+// Automatic renewal of the GitLab access token before it expires.
+export interface TokenRotationConfig {
+  enabled: boolean;
+  renew_days_before: number;
+  lifetime_days: number;
+}
+
+// The loader's defaults; only what differs reaches the YAML.
+export const TOKEN_ROTATION_DEFAULTS: TokenRotationConfig = {
+  enabled: true,
+  renew_days_before: 30,
+  lifetime_days: 365,
+};
+
+// What the loader accepts at most, for either number of days.
+const TOKEN_ROTATION_MAX_DAYS = 36500;
+
+// Why the loader would refuse these settings; null when it would not.
+export const tokenRotationError = (
+  rotation: TokenRotationConfig
+): string | null => {
+  if (!rotation.enabled) return null;
+  const valid = [rotation.renew_days_before, rotation.lifetime_days].every(
+    (days) =>
+      Number.isInteger(days) && days >= 1 && days <= TOKEN_ROTATION_MAX_DAYS
+  );
+  if (!valid) {
+    return `token renewal needs whole numbers of days from 1 to ${TOKEN_ROTATION_MAX_DAYS}`;
+  }
+  if (rotation.lifetime_days <= rotation.renew_days_before) {
+    return "a renewed token must be valid for longer than the number of days it is renewed in advance";
+  }
+  return null;
+};
 
 // The loader's defaults; base_url and file_path are left out of the YAML
 // when they equal them.
@@ -112,6 +148,7 @@ export const newMetadataEntry = (): MetadataEntry => ({
     layout: "tree",
     blob_fetch_concurrency: GITLAB_DEFAULTS.blob_fetch_concurrency,
     squash_history_max_commits: 0,
+    token_rotation: { ...TOKEN_ROTATION_DEFAULTS },
   },
 });
 

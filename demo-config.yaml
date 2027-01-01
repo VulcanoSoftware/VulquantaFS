@@ -124,6 +124,12 @@ filesystems:
     #       # layout: 'tree'
     #       # base_url: 'https://gitlab.example.com'  # self-hosted
     #       # file_path: 'metadata.json'
+    #       # The access token is renewed automatically before it expires
+    #       # (on by default; needs the api or self_rotate scope).
+    #       # token_rotation:
+    #       #   enabled: true
+    #       #   renew_days_before: 30
+    #       #   lifetime_days: 365
     #       # Shared per GitLab host, independent of blob-fetch concurrency.
     #       # requests_per_second: 4
 

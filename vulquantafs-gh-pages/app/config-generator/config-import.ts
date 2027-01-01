@@ -23,6 +23,8 @@ import {
   DiscordConfig,
   FilesystemConfig,
   GITLAB_DEFAULTS,
+  TOKEN_ROTATION_DEFAULTS,
+  TokenRotationConfig,
   LISTING_DEFAULTS,
   METADATA_PUSH_DEFAULTS,
   DOCKER_HOST_NAME,
@@ -191,6 +193,24 @@ const readMetadataPush = (
   return push;
 };
 
+// Token renewal: a block, or just true or false.
+const readTokenRotation = (
+  path: string,
+  raw: unknown,
+  notes: Notes
+): TokenRotationConfig => {
+  const defaults = TOKEN_ROTATION_DEFAULTS;
+  if (!isMapping(raw)) {
+    return { ...defaults, enabled: asBoolean(raw, defaults.enabled) };
+  }
+  notes.unknownKeys(path, raw, ["enabled", "renew_days_before", "lifetime_days"]);
+  return {
+    enabled: asBoolean(raw.enabled, defaults.enabled),
+    renew_days_before: asNumber(raw.renew_days_before, defaults.renew_days_before),
+    lifetime_days: asNumber(raw.lifetime_days, defaults.lifetime_days),
+  };
+};
+
 // One metadata store, as the primary ``metadata`` block or as an entry
 // of ``metadata_mirrors``.
 const readMetadataEntry = (
@@ -246,6 +266,7 @@ const readMetadataEntry = (
     "layout",
     "blob_fetch_concurrency",
     "squash_history_max_commits",
+    "token_rotation",
   ]);
   entry.gitlab_repo = {
     repo: asString(gitlab.repo),
@@ -264,6 +285,11 @@ const readMetadataEntry = (
       GITLAB_DEFAULTS.blob_fetch_concurrency
     ),
     squash_history_max_commits: asNumber(gitlab.squash_history_max_commits, 0),
+    token_rotation: readTokenRotation(
+      `${path}.gitlab_repo.token_rotation`,
+      gitlab.token_rotation,
+      notes
+    ),
   };
   return entry;
 };

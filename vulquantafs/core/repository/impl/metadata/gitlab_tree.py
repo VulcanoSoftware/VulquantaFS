@@ -78,6 +78,7 @@ from vulquantafs.core.repository.impl.metadata.gitlab_throttle import (
     GitlabRateLimited,
     gate_for,
 )
+from vulquantafs.core.repository.impl.metadata.gitlab_token import tokens
 from vulquantafs.crypto.metadata_blob import decrypt_metadata_blob
 from vulquantafs.errors import NoStoredMetadata, TechnicalError
 
@@ -338,7 +339,7 @@ class GitlabRepository:
         self._base_url = config.base_url.rstrip("/")
         self._project = quote(config.repo, safe="")
         self._branch = config.branch
-        self._token = config.access_token
+        self._configured_token = config.access_token
         self._blob_fetch_concurrency = config.blob_fetch_concurrency
         self._wait_on_rate_limit = wait_on_rate_limit
         self._local = threading.local()
@@ -448,15 +449,18 @@ class GitlabRepository:
         """A python-gitlab client per thread: the hand-rolled sessions
         were thread-local (see ``_fetch_blobs``) so every concurrent page
         and blob fetch kept its own connection pool, and a per-thread
-        client preserves that."""
+        client preserves that. A renewed token gets a new client."""
         api = getattr(self._local, "api", None)
-        if api is None:
+        token = tokens().current(self._configured_token)
+        if api is None or self._local.token != token:
+            if api is not None:
+                api.session.close()
             api = _GitlabApi(
                 self._base_url,
-                private_token=self._token or None,
+                private_token=token,
                 timeout=REQUEST_TIMEOUT_SECONDS,
             )
-            self._local.api = api
+            self._local.api, self._local.token = api, token
         return api
 
     def _request(
@@ -470,10 +474,13 @@ class GitlabRepository:
     ) -> requests.Response:
         wait_on_limit = retry_rate_limit and self._wait_on_rate_limit
         attempts = RATE_LIMIT_RETRIES if wait_on_limit else 1
-        for attempt in range(attempts):
+        attempt = 0
+        token_renewed = False
+        while True:
             ticket = self.gate.acquire(wait_on_cooldown=wait_on_limit)
             try:
-                response = self._api.http_request(
+                api = self._api
+                response = api.http_request(
                     method,
                     f"/projects/{self._project}{path}",
                     query_data=params,
@@ -482,15 +489,23 @@ class GitlabRepository:
                     retry_transient_errors=False,
                 )
             except (GitlabHttpError, GitlabAuthenticationError) as exc:
-                response = _failed_response(exc, self._api.take_response_headers())
+                response = _failed_response(exc, api.take_response_headers())
             except BaseException:
                 self.gate.finish(ticket, None, {})
                 raise
             limited = self.gate.finish(ticket, response.status_code, response.headers)
-            if limited is None:
-                break
-            if attempt + 1 == attempts:
-                raise limited
+            if limited is not None:
+                attempt += 1
+                if attempt == attempts:
+                    raise limited
+                continue
+            if response.status_code == 401 and not token_renewed:
+                # Renewed a moment ago? GitLab did nothing, so ask once more.
+                used = self._local.token
+                if tokens().recover(self._configured_token, used) is not None:
+                    token_renewed = True
+                    continue
+            break
         if response.status_code >= 400:
             data = _error_data(response)
             if _is_gitaly_deadline(data):

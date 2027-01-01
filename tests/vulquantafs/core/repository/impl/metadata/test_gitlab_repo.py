@@ -43,7 +43,7 @@ class FakeGitlabSession:
         self.requests = []
         self.closed = False
 
-    def request(self, method: str, url: str, json=None):
+    def request(self, method: str, url: str, json=None, headers=None):
         self.requests.append((method, url, json))
         status, body = self.handler(method, url, json)
         return FakeResponse(status, body)

@@ -41,6 +41,7 @@ server.
 * Manager API for background tasks, cache and replication status
 * Optional per-service proxies (Telegram, Discord, GitHub, GitLab) with a kill
   switch, a soft RAM budget, graceful shutdown and a startup report
+* Automatic renewal of GitLab access tokens before they expire
 * An administrator page for simulating service outages with real effect on the
   server's own calls (`/outage`), to test how transfers and failover react
 

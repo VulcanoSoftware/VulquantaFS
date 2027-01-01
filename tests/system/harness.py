@@ -90,6 +90,7 @@ class ServerProcess:
         self,
         vulquantafs: Optional[dict] = None,
         metadata: str = "github",
+        gitlab_repo: Optional[dict] = None,
         **filesystem,
     ) -> dict:
         def github(repo: str, **more) -> dict:
@@ -103,6 +104,7 @@ class ServerProcess:
                 "access_token": "x",
                 "base_url": self.world.url,
                 "requests_per_second": 100,
+                **(gitlab_repo or {}),
                 **more,
             }
             return {"type": "gitlab_repo", "gitlab_repo": settings}

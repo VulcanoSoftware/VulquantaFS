@@ -68,6 +68,9 @@ import {
   newFilesystem,
   newMetadataEntry,
   GITLAB_DEFAULTS,
+  TOKEN_ROTATION_DEFAULTS,
+  TokenRotationConfig,
+  tokenRotationError,
   METADATA_PUSH_DEFAULTS,
   MetadataEntry,
   MetadataPushConfig,
@@ -121,6 +124,7 @@ type MetadataEntryYaml = {
     layout?: string;
     blob_fetch_concurrency?: number;
     squash_history_max_commits?: number;
+    token_rotation?: Partial<TokenRotationConfig>;
   };
 };
 
@@ -140,6 +144,19 @@ const metadataPushYaml = (push: MetadataPushConfig): MetadataPushYaml | undefine
   if (push.parallel_stores !== METADATA_PUSH_DEFAULTS.parallel_stores)
     yaml.parallel_stores = push.parallel_stores;
   return Object.keys(yaml).length > 0 ? yaml : undefined;
+};
+
+// Turned off is always spelled out: the server renews tokens by default.
+const tokenRotationYaml = (
+  rotation: TokenRotationConfig
+): { token_rotation?: Partial<TokenRotationConfig> } => {
+  if (!rotation.enabled) return { token_rotation: { enabled: false } };
+  const yaml: Partial<TokenRotationConfig> = {};
+  if (rotation.renew_days_before !== TOKEN_ROTATION_DEFAULTS.renew_days_before)
+    yaml.renew_days_before = rotation.renew_days_before;
+  if (rotation.lifetime_days !== TOKEN_ROTATION_DEFAULTS.lifetime_days)
+    yaml.lifetime_days = rotation.lifetime_days;
+  return Object.keys(yaml).length > 0 ? { token_rotation: yaml } : {};
 };
 
 const metadataEntryYaml = (entry: MetadataEntry): MetadataEntryYaml => {
@@ -198,6 +215,7 @@ const metadataEntryYaml = (entry: MetadataEntry): MetadataEntryYaml => {
               entry.gitlab_repo.squash_history_max_commits,
           }
         : {}),
+      ...tokenRotationYaml(entry.gitlab_repo.token_rotation),
     };
   }
   return yaml;
@@ -668,6 +686,10 @@ export default function ConfigGenerator() {
         errors.push(
           `${label}: the GitLab repository needs a repository and an access token`
         );
+      }
+      if (entry.type === "gitlab_repo") {
+        const rotationError = tokenRotationError(entry.gitlab_repo.token_rotation);
+        if (rotationError !== null) errors.push(`${label}: ${rotationError}`);
       }
       const key = metadataStoreKey(entry, primaryName);
       if (seenKeys.has(key)) {

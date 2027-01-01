@@ -15,6 +15,7 @@ self-hosted instances (``base_url``).
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -27,6 +28,7 @@ from vulquantafs import faults, netproxy
 from vulquantafs.config import GitlabRepoConfig
 from vulquantafs.core.model import TGFSMetadata
 from vulquantafs.core.repository.impl.metadata.gitlab_throttle import gate_for
+from vulquantafs.core.repository.impl.metadata.gitlab_token import tokens
 from vulquantafs.core.repository.interface import IMetaDataRepository
 from vulquantafs.crypto.metadata_blob import (
     decrypt_metadata_blob,
@@ -46,6 +48,10 @@ REQUEST_TIMEOUT_SECONDS = 60.0
 # path the github_repo store uses, so both stores carry an identical
 # interchangeable copy.
 REPLICATION_BACKUP_PATH = "replication-queue-backup.b64"
+
+
+class _TokenRefused(TechnicalError):
+    """GitLab answered 401."""
 
 
 class GitlabRepoMetadataRepository(IMetaDataRepository):
@@ -90,14 +96,10 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
             f"/repository/files/{quote(REPLICATION_BACKUP_PATH, safe='')}"
         )
 
-    def _headers(self) -> dict:
-        return {"PRIVATE-TOKEN": self._config.access_token}
-
     async def _ensure_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS),
-                headers=self._headers(),
                 **netproxy.aiohttp_session_kwargs("gitlab"),
             )
         return self._session
@@ -122,6 +124,21 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
     ) -> Optional[dict]:
         """One API call; ``None`` when the file (or project) does not exist,
         the parsed body otherwise."""
+        token = tokens().current(self._config.access_token)
+        try:
+            return await self._send(method, url, json_body, token)
+        except _TokenRefused:
+            # Renewed a moment ago? GitLab did nothing, so ask once more.
+            newer = await asyncio.to_thread(
+                tokens().recover, self._config.access_token, token
+            )
+            if newer is None:
+                raise
+            return await self._send(method, url, json_body, newer)
+
+    async def _send(
+        self, method: str, url: str, json_body: Optional[dict], token: str
+    ) -> Optional[dict]:
         session = await self._ensure_session()
         ticket = await self._gate.acquire_async()
         answered = False
@@ -135,6 +152,7 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
                 method,
                 url,
                 json=json_body,
+                headers={"PRIVATE-TOKEN": token},
                 **self._proxy_kwargs(),
             ) as resp:
                 limited = self._gate.finish(ticket, resp.status, resp.headers)
@@ -152,7 +170,8 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
                     # What GitLab says to an update of a file it lacks.
                     return None
                 if resp.status >= 400:
-                    raise TechnicalError(
+                    refused = resp.status == 401
+                    raise (_TokenRefused if refused else TechnicalError)(
                         f"GitLab API {method} {url.split('/api/v4/')[-1]} "
                         f"returned {resp.status}: {body[:500]}"
                     )
