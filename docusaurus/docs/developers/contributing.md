@@ -80,11 +80,11 @@ for the full fork-setup guide.
 ## Contribution Workflow Step-by-Step
 
 ### Step 1: Create a Feature Branch
-Create a new branch off `master` with a descriptive name:
+Create a new branch off `master`. Start its name with `preview/`, so that the pull request gets a preview of the website and documentation, and describe the change in the rest of it:
 ```bash
 git checkout master
 git pull upstream master
-git checkout -b feature/your-feature-name
+git checkout -b preview/short-description
 ```
 
 ### Step 2: Implement Your Changes
@@ -120,7 +120,7 @@ Commit your changes with concise, standard commit messages (50 chars max for sub
 ```bash
 git add .
 git commit -m "feat(sftp): add support for custom upload buffer path"
-git push origin feature/your-feature-name
+git push origin preview/short-description
 ```
 
 ### Step 6: Open a Pull Request
