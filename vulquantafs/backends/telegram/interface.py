@@ -21,6 +21,7 @@ from vulquantafs.reqres import (
     GetMessagesRespNoNone,
     GetPinnedMessageReq,
     Message,
+    MessageResp,
     PinMessageReq,
     SaveBigFilePartReq,
     SaveFilePartReq,
@@ -123,6 +124,19 @@ class ITDLibClient(metaclass=ABCMeta):
     @abstractmethod
     async def search_messages(self, req: SearchMessageReq) -> GetMessagesRespNoNone:
         pass
+
+    @abstractmethod
+    async def get_latest_pinned_message(
+        self, req: GetPinnedMessageReq
+    ) -> Optional[MessageResp]:
+        """The message pinned last; ``None`` when nothing is pinned.
+
+        Unlike :meth:`get_pinned_messages`, which searches and is therefore
+        for user accounts only, a bot can call this. Whoever gets ``None``
+        may start an empty metadata document, so implementations answer it
+        only when two different questions to Telegram agree, and raise when
+        a pinned message exists but cannot be read.
+        """
 
     @abstractmethod
     async def get_pinned_messages(

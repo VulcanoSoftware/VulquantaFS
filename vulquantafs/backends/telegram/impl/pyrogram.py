@@ -6,6 +6,7 @@ from typing import List, Optional, Sequence, TypeVar
 from pyrogram import Client, file_id
 from pyrogram import enums as e
 from pyrogram import types as t
+from pyrogram.errors import MessageIdsEmpty
 from pyrogram.raw import functions as rf
 from pyrogram.raw import types as rt
 
@@ -189,6 +190,45 @@ class PyrogramAPI(ITDLibClient):
                     res.append(message)
                 cache[req.search] = tuple(exclude_none(self._transform_messages(res)))
         return GetMessagesRespNoNone(cache[req.search])
+
+    async def get_latest_pinned_message(
+        self, req: GetPinnedMessageReq
+    ) -> Optional[MessageResp]:
+        channel = await self._bounded(
+            "resolve_peer", self._client.resolve_peer(req.chat)
+        )
+        try:
+            answer = await self._bounded(
+                "get_messages",
+                self._client.invoke(
+                    rf.channels.GetMessages(
+                        channel=channel, id=[rt.InputMessagePinned()]
+                    )
+                ),
+            )
+            message_id = next(
+                (m.id for m in answer.messages if not isinstance(m, rt.MessageEmpty)),
+                None,
+            )
+        except MessageIdsEmpty:
+            message_id = None
+
+        if message_id is None:
+            full = await self._bounded(
+                "get_full_channel",
+                self._client.invoke(rf.channels.GetFullChannel(channel=channel)),
+            )
+            if not (message_id := full.full_chat.pinned_msg_id):
+                return None
+
+        # Not through ``get_messages``, whose cache may be out of date.
+        message = await self._bounded(
+            "get_messages",
+            self._client.get_messages(chat_id=req.chat, message_ids=message_id),
+        )
+        if not message or message.empty:
+            raise TechnicalError(f"Pinned message {message_id} could not be read")
+        return self._transform_messages([message])[0]
 
     async def get_pinned_messages(
         self, req: GetPinnedMessageReq

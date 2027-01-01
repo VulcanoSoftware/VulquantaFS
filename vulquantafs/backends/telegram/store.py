@@ -27,7 +27,6 @@ from vulquantafs.config import TransferConfig, get_config
 from vulquantafs.errors import (
     MessageNotFound,
     NoPinnedMessage,
-    PinnedMessageNotSupported,
     RpcTimeoutError,
     TechnicalError,
 )
@@ -290,16 +289,19 @@ class TelegramStore(MessageBroker, IStore):
     async def get_pinned_message(self) -> MessageRespWithDocument:
         self.__try_acquire("TelegramStore.get_pinned_message")
 
-        if not self.tdlib.account:
-            raise PinnedMessageNotSupported()
-        messages = await self.tdlib.account.get_pinned_messages(
-            GetPinnedMessageReq(chat=self.private_file_channel)
-        )
+        req = GetPinnedMessageReq(chat=self.private_file_channel)
+        message: Optional[MessageResp]
+        if self.tdlib.account:
+            messages = await self.tdlib.account.get_pinned_messages(req)
+            message = messages[0] if messages else None
+        else:
+            # Without a user account nobody has to log in at the first start.
+            message = await self.tdlib.next_bot.get_latest_pinned_message(req)
 
-        if len(messages) == 0:
+        if message is None:
             raise NoPinnedMessage()
 
-        if (message := messages[0]).document is None:
+        if message.document is None:
             raise TechnicalError("Pinned message does not contain a document")
 
         return MessageRespWithDocument(

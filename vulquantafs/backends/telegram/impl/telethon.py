@@ -24,6 +24,7 @@ from telethon.client.downloads import MAX_CHUNK_SIZE
 from telethon.errors import FileReferenceExpiredError, SessionPasswordNeededError
 from telethon.helpers import TotalList
 from telethon.sessions import StringSession
+from telethon.tl.functions.channels import GetFullChannelRequest
 from telethon.tl.types import InputDocumentFileLocation, PeerChannel
 
 from vulquantafs import faults, netproxy
@@ -385,6 +386,32 @@ class TelethonAPI(ITDLibClient):
             )
             cache[req.search] = tuple(exclude_none(self._transform_messages(messages)))
         return GetMessagesRespNoNone(cache[req.search])
+
+    async def get_latest_pinned_message(
+        self, req: GetPinnedMessageReq
+    ) -> Optional[MessageResp]:
+        channel = PeerChannel(channel_id=req.chat)
+
+        async def fetch(what: Any) -> Optional[MessageResp]:
+            # Not through ``get_messages``, whose cache may be out of date.
+            found = self._transform_messages(
+                await self.__get_messages(entity=channel, ids=[what])
+            )
+            return found[0] if found else None
+
+        if message := await fetch(tlt.InputMessagePinned()):
+            return message
+
+        full = await self._connected_rpc(
+            "get_full_channel",
+            self._client,
+            lambda: self._client(GetFullChannelRequest(channel)),  # type: ignore
+        )
+        if not (message_id := full.full_chat.pinned_msg_id):
+            return None
+        if message := await fetch(message_id):
+            return message
+        raise TechnicalError(f"Pinned message {message_id} could not be read")
 
     async def get_pinned_messages(
         self, req: GetPinnedMessageReq

@@ -107,8 +107,8 @@ const KNOWN = {
       "Do you have a lot of files, or copies in several channels? Then GitHub or GitLab is the better choice: the list then survives even when every channel is lost.",
     ],
     options: [
-      ["Pinned Message", "The list is a pinned message in the channel itself. You need no GitHub or GitLab account, but it is best for small collections. Never delete or replace that pinned message. In a Telegram channel, the server also has to log in with your own Telegram account: the first time you start it, it asks for your phone number and a code."],
-      ["GitHub Repository", "The list is kept in a private project on github.com. Free, and nothing to log in to when the server starts."],
+      ["Pinned Message", "The list is a pinned message in the channel itself. You need no GitHub or GitLab account, but it is best for small collections. Never delete that message, and do not pin anything else in that channel."],
+      ["GitHub Repository", "The list is kept in a private project on github.com. Free, and it survives when you lose the channel."],
       ["GitLab Repository", "The same on gitlab.com, or on a GitLab server of your own. Its access tokens expire, but the server can renew them by itself."],
     ],
     standard: "Pinned Message",
@@ -1206,7 +1206,7 @@ const KNOWN = {
     short: "The folder on your computer for the server. Put the downloaded config.yaml in it.",
     more: [
       "The example contains the name `user`. Replace it with your own name on that computer, or choose another folder.",
-      "The server also keeps its own files here: the login to Telegram, renewed tokens, and the salt file when you use encryption. **Make a copy of this folder now and then, and never delete it.**",
+      "The server also keeps its own files here: its logins, renewed tokens, and the salt file when you use encryption. **Make a copy of this folder now and then, and never delete it.**",
     ],
     example: "`/home/alice/.vulquantafs` or `C:\\Users\\alice\\.vulquantafs`",
   },

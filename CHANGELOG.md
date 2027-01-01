@@ -83,6 +83,10 @@ the fact on the commits that shipped them.
   can stay as it is. It warns about the example password, about a config
   without users, and when the first start needs a login to Telegram. The JWT
   secret it makes now comes from the browser's secure random generator.
+- A pinned metadata message in a Telegram channel no longer needs a user account:
+  the bots find it themselves. A new setup therefore starts with
+  `docker compose up -d` at once, without a phone number and a code. A config
+  with a `telegram.account` block works as before.
 - One damaged line in an `authorized_keys` file no longer disables the user's
   other keys.
 

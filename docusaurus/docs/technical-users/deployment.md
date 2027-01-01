@@ -104,7 +104,7 @@ allocated (this slows the server down, so use it only while diagnosing). The
 
 :::note The first start with a Telegram account
 
-A config with a `telegram.account` block, which a `pinned_message` metadata store in a Telegram channel needs, asks for your phone number and a code the first time. `docker compose up -d` has no terminal to type them in, so log in once with the command below and press Ctrl+C when the server has started. After that `docker compose up -d` is enough.
+A config with a `backends.telegram.account` block asks for your phone number and a code the first time. `docker compose up -d` has no terminal to type them in, so log in once with the command below and press Ctrl+C when the server has started. After that `docker compose up -d` is enough. Bots alone never need this. A `pinned_message` metadata store no longer needs the block either, so leave it out unless you upload or download with your own account.
 
 ```bash
 docker compose run --rm vulquantafs

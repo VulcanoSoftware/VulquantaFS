@@ -76,15 +76,6 @@ class MetadataBlobTooLarge(BusinessError):
         )
 
 
-class PinnedMessageNotSupported(BusinessError):
-    def __init__(self):
-        super().__init__(
-            message="Pinned message is not supported because account api is not configured. Use metadata by Github repo instead.",
-            code=ErrorCode.PINNED_MESSAGE_NOT_SUPPORTED,
-            cause=None,
-        )
-
-
 class TaskCancelled(BusinessError):
     def __init__(self, file_name: str):
         super().__init__(

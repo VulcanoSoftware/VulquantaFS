@@ -493,8 +493,8 @@ export function DockerRunPanel({
               enough.
             </>
           )}{" "}
-          To avoid this, keep the list of files in a GitHub or GitLab repository
-          and leave both Telegram account settings off.
+          To avoid this, leave both settings for your own Telegram account
+          off.
         </Alert>
       )}
       {envVars.length > 0 && (

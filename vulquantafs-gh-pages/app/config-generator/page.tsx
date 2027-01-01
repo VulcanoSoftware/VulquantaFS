@@ -796,20 +796,6 @@ export default function ConfigGenerator() {
         };
       });
 
-    // The user account is needed for pinning, so also when a metadata
-    // mirror pins the tree in a Telegram store.
-    const pinnedOnTelegram = config.filesystems.some((fs) =>
-      [fs.metadata, ...fs.metadata_mirrors].some((entry) => {
-        if (entry.type !== "pinned_message") return false;
-        const storeName =
-          entry.store.trim() !== "" ? entry.store.trim() : fs.primary;
-        return (
-          config.stores.find((s) => s.name === storeName)?.backend ===
-          "telegram"
-        );
-      })
-    );
-
     const proxies = (Object.keys(config.network) as ProxyService[]).reduce(
       (acc, service) => {
         const entry = config.network[service];
@@ -837,9 +823,7 @@ export default function ConfigGenerator() {
                 api_id: config.telegram.api_id,
                 api_hash: config.telegram.api_hash,
                 lib: config.telegram.lib,
-                ...(withUserAccountUpload ||
-                withUserAccountDownload ||
-                pinnedOnTelegram
+                ...(withUserAccountUpload || withUserAccountDownload
                   ? {
                       account: {
                         session_file: "account.session",
