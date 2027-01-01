@@ -1,7 +1,7 @@
 name: Pages preview
 
 # Preview deployments of the web frontend and the documentation for pull
-# requests from branches named preview/* or claude/*.
+# requests from branches named preview/*.
 #
 # Each such PR gets its own URL under the production Pages site:
 #   https://<owner>.github.io/<repo>/pr-preview/<PR number>/
@@ -44,8 +44,7 @@ env:
 jobs:
   build:
     if: >-
-      (startsWith(github.event.pull_request.head.ref, 'preview/') ||
-       startsWith(github.event.pull_request.head.ref, 'claude/')) &&
+      startsWith(github.event.pull_request.head.ref, 'preview/') &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.action != 'closed'
     runs-on: ubuntu-latest
@@ -338,8 +337,7 @@ jobs:
 
   cleanup:
     if: >-
-      (startsWith(github.event.pull_request.head.ref, 'preview/') ||
-       startsWith(github.event.pull_request.head.ref, 'claude/')) &&
+      startsWith(github.event.pull_request.head.ref, 'preview/') &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.action == 'closed'
     runs-on: ubuntu-latest

@@ -102,7 +102,7 @@ jobs:
           cp -r vulquantafs-gh-pages/out/. site/
           cp -r docusaurus/build/. site/docs/
 
-      # Previews of pull requests (see pages-preview.yml) live in a
+      # Previews of preview/* pull requests (see pages-preview.yml) live in a
       # data branch and are served next to the production site. A missing
       # branch simply means there are none.
       - name: Add the pull request previews

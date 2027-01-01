@@ -154,7 +154,7 @@ VulquantaFS uses 6 GitHub Actions workflows in `.github/workflows/`: the five de
   4. **Conditional Registry Push**: If `DOCKERHUB_TOKEN` secret is present, publishes preview tags to Docker Hub.
 
 ### 2b. Pages Previews (`.github/workflows/pages-preview.yml`)
-- **Triggers**: Pull requests whose head branch is named `preview/*` or `claude/*` and comes from the same repository (forks are skipped, their token cannot write). Runs on open, update, reopen and close.
+- **Triggers**: Pull requests whose head branch is named `preview/*` and comes from the same repository (forks are skipped, their token cannot write). Runs on open, update, reopen and close.
 - **What it does**: Builds the web frontend and the documentation with a per-PR base path and stores them in the data branch `pr-previews` under `pr-preview/<PR number>/`. It then dispatches `gh-pages.yml`, which adds that folder to the production site, so the preview is at `https://<owner>.github.io/<repo>/pr-preview/<n>/` (documentation under `docs/`).
 - **Permissions**: The pull request's code is built in a job with a read-only token; a separate job, which runs no PR code, publishes the built files.
 - **PR comment**: One comment, found by a hidden marker and updated on every run, with the PR number, branch, commit, status and both URLs; a failed build is reported in the same comment.

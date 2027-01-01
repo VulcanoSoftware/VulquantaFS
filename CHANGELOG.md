@@ -43,7 +43,7 @@ the fact on the commits that shipped them.
   `vulquantafs.outage_impact: false`) with
   history (users need `admin: true`, which requires `readonly: false`), and a
   public status viewer on the web frontend.
-- Pages previews for pull requests from `preview/*` and `claude/*` branches, with an upserted
+- Pages previews for pull requests from `preview/*` branches, with an upserted
   PR comment and cleanup on close.
 - The config generator writes and reads proxies, the memory budget and the
   administrator flag.
