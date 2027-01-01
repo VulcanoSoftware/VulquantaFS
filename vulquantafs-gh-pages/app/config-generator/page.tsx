@@ -34,13 +34,16 @@ import {
   EncryptionConfig,
   EncryptionField,
 } from "./components/EncryptionField";
+import { Explained, ShowAllHelp } from "./components/Explained";
 import { FieldRow } from "./components/FieldRow";
 import { FilesystemField } from "./components/FilesystemField";
 import { FormSection } from "./components/FormSection";
 import { LoadConfigButton } from "./components/LoadConfigButton";
 import { NetworkField } from "./components/NetworkField";
 import { PYYAML_DUMP_SCHEMA } from "./yaml-scalars";
+import { SectionIntro } from "./components/SectionIntro";
 import { SftpSecurityField } from "./components/SftpSecurityField";
+import { StartHere } from "./components/StartHere";
 import { StoreField } from "./components/StoreField";
 import { UserField } from "./components/UserField";
 import { importConfig } from "./config-import";
@@ -231,14 +234,15 @@ const metadataEntryYaml = (entry: MetadataEntry): MetadataEntryYaml => {
   return yaml;
 };
 
+// Signs the logins, so it has to be impossible to guess. 64 characters to
+// choose from, so six random bits pick one evenly.
 const generateRandomSecret = (): string => {
   const chars =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()_+-=[]{}|;:,.<>?";
-  let result = "";
-  for (let i = 0; i < 64; i++) {
-    result += chars.charAt(Math.floor(Math.random() * chars.length));
-  }
-  return result;
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  return Array.from(
+    crypto.getRandomValues(new Uint8Array(64)),
+    (byte) => chars[byte & 63]
+  ).join("");
 };
 
 export default function ConfigGenerator() {
@@ -251,6 +255,7 @@ export default function ConfigGenerator() {
   const [withUserAccountDownload, setWithUserAccountDownload] = useState(false);
 
   const [config, setConfig] = useState<ConfigData>(defaultConfig);
+  const [showAllHelp, setShowAllHelp] = useState(false);
   const passwords = usePasswordHashes(config.vulquantafs.users);
   // Outcome of the last "Load Existing config.yaml", shown above the form.
   const [importResult, setImportResult] = useState<{
@@ -997,6 +1002,10 @@ export default function ConfigGenerator() {
     return configForYaml;
   };
 
+  // The server then asks for a phone number and a code the first time.
+  const needsAccountLogin =
+    "account" in (buildConfigForYaml().backends.telegram ?? {});
+
   const generateYaml = () => yaml.dump(buildConfigForYaml(), { indent: 2, schema: PYYAML_DUMP_SCHEMA });
 
   // An enabled proxy without a host (or with a bad port) is never dropped
@@ -1113,14 +1122,16 @@ export default function ConfigGenerator() {
         align="center"
         sx={{ mb: 4 }}
       >
-        Generate your VulquantaFS configuration file with this interactive form
+        Answer the questions below and get the settings file for your own server
       </Typography>
 
       <Alert severity="warning" sx={{ mb: 3 }}>
         <AlertTitle>Important</AlertTitle>
-        Keep your API credentials and bot tokens secure. Never share them
-        publicly.
+        The codes, tokens and passwords you fill in give access to your files.
+        Never share them, and never put the config.yaml you download online.
       </Alert>
+
+      <StartHere showAll={showAllHelp} onShowAllChange={setShowAllHelp} />
 
       {importResult && (
         <Alert
@@ -1139,6 +1150,7 @@ export default function ConfigGenerator() {
         </Alert>
       )}
 
+      <ShowAllHelp.Provider value={showAllHelp}>
       <Box
         ref={columnsRef}
         sx={{
@@ -1151,12 +1163,11 @@ export default function ConfigGenerator() {
         <Box sx={{ flex: 1, minWidth: 0 }}>
           <Paper className="dcfs-glass dcfs-fade-in" sx={{ p: { xs: 2, md: 4 } }}>
             <FormSection title="Stores" showDivider={false}>
-              <Typography variant="body2" color="text.secondary">
-                A store is one channel of one backend: a private Telegram
-                channel or a Discord channel. Give each a short name; file
-                systems below refer to stores by that name, and the name never
-                reaches the stored metadata, so it can be changed later.
-              </Typography>
+              <SectionIntro>
+                A store is one channel in Telegram or Discord where your files are
+                kept. You need at least one. Add a second one if you want copies
+                of your files in another place.
+              </SectionIntro>
               {config.stores.map((store, index) => (
                 <StoreField
                   key={index}
@@ -1185,15 +1196,11 @@ export default function ConfigGenerator() {
             </FormSection>
 
             <FormSection title="File Systems">
-              <Typography variant="body2" color="text.secondary">
-                Each file system is a top-level directory over WebDAV and SFTP.
-                It has one primary store and any number of mirror stores;
-                primary and mirror can be swapped later with a config change.
-                Files that existed before a mirror was added are copied by the
-                backfill task (Manager API:{" "}
-                <code>POST /api/redundancy/backfill/&lt;file system&gt;</code>
-                ).
-              </Typography>
+              <SectionIntro>
+                A file system is a main folder you see when you connect. You need at
+                least one. Here you choose in which store its files go, where the
+                list of files is kept and whether there are extra copies.
+              </SectionIntro>
               {config.filesystems.map((filesystem, index) => (
                 <FilesystemField
                   key={index}
@@ -1237,17 +1244,23 @@ export default function ConfigGenerator() {
             </FormSection>
 
             <FormSection title="Telegram (Optional)">
-              <FormControlLabel
-                label="Enable the Telegram backend"
-                control={
-                  <Checkbox
-                    checked={config.telegram.enabled}
-                    onChange={(e) =>
-                      updateConfig("telegram.enabled", e.target.checked)
-                    }
-                  />
-                }
-              />
+              <SectionIntro>
+                The codes your server needs to get into your Telegram channel. Skip
+                this if you only use Discord.
+              </SectionIntro>
+              <Explained id="telegramEnabled">
+                <FormControlLabel
+                  label="Enable the Telegram backend"
+                  control={
+                    <Checkbox
+                      checked={config.telegram.enabled}
+                      onChange={(e) =>
+                        updateConfig("telegram.enabled", e.target.checked)
+                      }
+                    />
+                  }
+                />
+              </Explained>
               {!config.telegram.enabled && (
                 <Alert severity="info">
                   Telegram is off: no Telegram store can be used and the
@@ -1286,64 +1299,74 @@ export default function ConfigGenerator() {
                     </Button>
                   </Box>
                   <FieldRow justifyContent="space-between">
-                    <ConfigTextField
-                      label="API ID"
-                      value={config.telegram.api_id}
-                      onChange={(e) =>
-                        updateConfig("telegram.api_id", e.target.value)
-                      }
-                      style={{ flex: 1 }}
-                      required={telegramUsed}
-                    />
-                    <ConfigTextField
-                      label="API Hash"
-                      value={config.telegram.api_hash}
-                      onChange={(e) =>
-                        updateConfig("telegram.api_hash", e.target.value)
-                      }
-                      style={{ flex: 1 }}
-                      required={telegramUsed}
-                    />
-                    <FormControl size="small" sx={{ minWidth: 200 }}>
-                      <InputLabel>Telegram Library</InputLabel>
-                      <Select
-                        value={config.telegram.lib}
-                        label="Telegram Library"
+                    <Explained id="apiId">
+                      <ConfigTextField
+                        label="API ID"
+                        value={config.telegram.api_id}
                         onChange={(e) =>
-                          updateConfig(
-                            "telegram.lib",
-                            e.target.value as "pyrogram" | "telethon"
-                          )
+                          updateConfig("telegram.api_id", e.target.value)
                         }
-                      >
-                        <MenuItem value="pyrogram">Pyrogram</MenuItem>
-                        <MenuItem value="telethon">Telethon</MenuItem>
-                      </Select>
-                    </FormControl>
+                        style={{ flex: 1 }}
+                        required={telegramUsed}
+                      />
+                    </Explained>
+                    <Explained id="apiHash">
+                      <ConfigTextField
+                        label="API Hash"
+                        value={config.telegram.api_hash}
+                        onChange={(e) =>
+                          updateConfig("telegram.api_hash", e.target.value)
+                        }
+                        style={{ flex: 1 }}
+                        required={telegramUsed}
+                      />
+                    </Explained>
+                    <Explained id="telegramLib">
+                      <FormControl size="small" sx={{ minWidth: 200 }}>
+                        <InputLabel>Telegram Library</InputLabel>
+                        <Select
+                          value={config.telegram.lib}
+                          label="Telegram Library"
+                          onChange={(e) =>
+                            updateConfig(
+                              "telegram.lib",
+                              e.target.value as "pyrogram" | "telethon"
+                            )
+                          }
+                        >
+                          <MenuItem value="pyrogram">Pyrogram</MenuItem>
+                          <MenuItem value="telethon">Telethon</MenuItem>
+                        </Select>
+                      </FormControl>
+                    </Explained>
                   </FieldRow>
 
-                  <FormControlLabel
-                    label="Use user account to upload files (No benefit unless you are a premium user)"
-                    control={
-                      <Checkbox
-                        checked={withUserAccountUpload}
-                        onChange={(e) => {
-                          setWithUserAccountUpload(e.target.checked);
-                        }}
-                      />
-                    }
-                  />
-                  <FormControlLabel
-                    label="Use user account to download files (No known benefit)"
-                    control={
-                      <Checkbox
-                        checked={withUserAccountDownload}
-                        onChange={(e) => {
-                          setWithUserAccountDownload(e.target.checked);
-                        }}
-                      />
-                    }
-                  />
+                  <Explained id="accountUpload">
+                    <FormControlLabel
+                      label="Upload files over 2 GB with my own Telegram Premium account"
+                      control={
+                        <Checkbox
+                          checked={withUserAccountUpload}
+                          onChange={(e) => {
+                            setWithUserAccountUpload(e.target.checked);
+                          }}
+                        />
+                      }
+                    />
+                  </Explained>
+                  <Explained id="accountDownload">
+                    <FormControlLabel
+                      label="Download with my own Telegram account"
+                      control={
+                        <Checkbox
+                          checked={withUserAccountDownload}
+                          onChange={(e) => {
+                            setWithUserAccountDownload(e.target.checked);
+                          }}
+                        />
+                      }
+                    />
+                  </Explained>
 
                   <Box>
                     <Box
@@ -1369,12 +1392,7 @@ export default function ConfigGenerator() {
                         @BotFather
                       </Button>
                     </Box>
-                    <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-                      Every bot must be admin in every Telegram store, mirrors
-                      included. A primary channel with &quot;Restrict saving
-                      content&quot; enabled cannot be forwarded from; the auto copy
-                      mode then re-uploads.
-                    </Typography>
+                    <Explained id="telegramBots" />
                     {config.telegram.bot.tokens.map((token, index) => (
                       <BotTokenField
                         key={index}
@@ -1401,31 +1419,24 @@ export default function ConfigGenerator() {
             </FormSection>
 
             <FormSection title="Discord (Optional)">
-              <Typography variant="body2" color="text.secondary">
-                Discord channels can be stores too, as primaries or as mirrors.
-                Create an application at{" "}
-                <a
-                  href="https://discord.com/developers/applications"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <u>discord.com/developers</u>
-                </a>
-                , add a bot, enable the Message Content intent and invite it
-                with View Channel, Send Messages, Manage Messages, Read Message
-                History, Attach Files and Pin Messages.
-              </Typography>
-              <FormControlLabel
-                label="Enable the Discord backend"
-                control={
-                  <Checkbox
-                    checked={config.discord.enabled}
-                    onChange={(e) => updateDiscord("enabled", e.target.checked)}
-                  />
-                }
-              />
+              <SectionIntro>
+                The codes your server needs to get into your Discord channel. Skip
+                this if you only use Telegram.
+              </SectionIntro>
+              <Explained id="discordEnabled">
+                <FormControlLabel
+                  label="Enable the Discord backend"
+                  control={
+                    <Checkbox
+                      checked={config.discord.enabled}
+                      onChange={(e) => updateDiscord("enabled", e.target.checked)}
+                    />
+                  }
+                />
+              </Explained>
               {config.discord.enabled && (
                 <>
+                  <Explained id="discordBots" />
                   {config.discord.bot_tokens.map((token, index) => (
                     <BotTokenField
                       key={index}
@@ -1460,59 +1471,68 @@ export default function ConfigGenerator() {
                     Add Another Bot Token
                   </Button>
                   <FieldRow>
-                    <FormControl size="small" sx={{ minWidth: 260 }}>
-                      <InputLabel>Attachment Limit</InputLabel>
-                      <Select
-                        value={config.discord.max_file_size_bytes}
-                        label="Attachment Limit"
-                        onChange={(e) =>
-                          updateDiscord(
-                            "max_file_size_bytes",
-                            Number(e.target.value)
-                          )
-                        }
-                      >
-                        <MenuItem value={10000000}>
-                          10 MB (safe everywhere)
-                        </MenuItem>
-                        <MenuItem value={20000000}>
-                          20 MB (unboosted server, since Aug 2026)
-                        </MenuItem>
-                        <MenuItem value={50000000}>50 MB (boost level 2)</MenuItem>
-                        <MenuItem value={100000000}>
-                          100 MB (boost level 3)
-                        </MenuItem>
-                      </Select>
-                    </FormControl>
+                    <Explained id="discordLimit">
+                      <FormControl size="small" sx={{ minWidth: 260 }}>
+                        <InputLabel>Attachment Limit</InputLabel>
+                        <Select
+                          value={config.discord.max_file_size_bytes}
+                          label="Attachment Limit"
+                          onChange={(e) =>
+                            updateDiscord(
+                              "max_file_size_bytes",
+                              Number(e.target.value)
+                            )
+                          }
+                        >
+                          <MenuItem value={10000000}>
+                            10 MB (safe everywhere)
+                          </MenuItem>
+                          <MenuItem value={20000000}>
+                            20 MB (unboosted server, since Aug 2026)
+                          </MenuItem>
+                          <MenuItem value={50000000}>50 MB (boost level 2)</MenuItem>
+                          <MenuItem value={100000000}>
+                            100 MB (boost level 3)
+                          </MenuItem>
+                        </Select>
+                      </FormControl>
+                    </Explained>
                   </FieldRow>
-                  <Typography variant="body2" color="text.secondary">
-                    Files are cut into attachments of this size. A value above
-                    what the server allows makes every upload fail, so pick the
-                    tier of the server the channels are in.
-                  </Typography>
-                  <FormControlLabel
-                    label="Delete Discord messages when a file is removed"
-                    control={
-                      <Checkbox
-                        checked={config.discord.delete_messages_on_remove}
-                        onChange={(e) =>
-                          updateDiscord(
-                            "delete_messages_on_remove",
-                            e.target.checked
-                          )
-                        }
-                      />
-                    }
-                  />
+                  <Explained id="discordDelete">
+                    <FormControlLabel
+                      label="Delete Discord messages when a file is removed"
+                      control={
+                        <Checkbox
+                          checked={config.discord.delete_messages_on_remove}
+                          onChange={(e) =>
+                            updateDiscord(
+                              "delete_messages_on_remove",
+                              e.target.checked
+                            )
+                          }
+                        />
+                      }
+                    />
+                  </Explained>
                 </>
               )}
             </FormSection>
 
             <FormSection title="VulquantaFS">
+              <SectionIntro>
+                Who may log in, and how the server can be reached.
+              </SectionIntro>
               <Box>
                 <Typography variant="h6" sx={{ mb: 2 }}>
                   Users
                 </Typography>
+                <Explained id="users" />
+                {config.vulquantafs.users.every((user) => user.username.trim() === "") && (
+                  <Alert severity="error" sx={{ mb: 2 }}>
+                    There is no username. Everybody who can reach the server
+                    can now read all your files.
+                  </Alert>
+                )}
                 {config.vulquantafs.users.map((user, index) => (
                   <UserField
                     key={index}
@@ -1545,180 +1565,171 @@ export default function ConfigGenerator() {
                 >
                   Add Another User
                 </Button>
-                <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                  The config gets an Argon2id hash instead of the password,
-                  made in this browser. It cannot be turned back, so note the
-                  password down.
-                </Typography>
               </Box>
               <Typography variant="h6" sx={{ mt: 2, mb: 1 }}>
-                JWT
+                Secret of the Server (JWT)
               </Typography>
-              <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, mb: 2 }}>
-                <ConfigTextField
-                  label="JWT Secret"
-                  value={config.vulquantafs.jwt.secret}
-                  onChange={(e) =>
-                    updateConfig("vulquantafs.jwt.secret", e.target.value)
-                  }
-                  sx={{ flex: 1 }}
-                />
-                <Button
-                  variant="outlined"
-                  size="small"
-                  startIcon={<Refresh />}
-                  onClick={regenerateJwtSecret}
-                  sx={{ minWidth: "120px" }}
-                >
-                  Regenerate
-                </Button>
-              </Box>
+              <Explained id="jwtSecret">
+                <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, mb: 2 }}>
+                  <ConfigTextField
+                    label="JWT Secret"
+                    value={config.vulquantafs.jwt.secret}
+                    onChange={(e) =>
+                      updateConfig("vulquantafs.jwt.secret", e.target.value)
+                    }
+                    sx={{ flex: 1 }}
+                  />
+                  <Button
+                    variant="outlined"
+                    size="small"
+                    startIcon={<Refresh />}
+                    onClick={regenerateJwtSecret}
+                    sx={{ minWidth: "120px" }}
+                  >
+                    Regenerate
+                  </Button>
+                </Box>
+              </Explained>
               <Typography variant="h6" sx={{ mt: 2, mb: 1 }}>
-                Server
+                Address of the Server
               </Typography>
               <FieldRow>
-                <ConfigTextField
-                  label="Host"
-                  value={config.vulquantafs.server.host}
-                  onChange={(e) =>
-                    updateConfig("vulquantafs.server.host", e.target.value)
-                  }
-                  width={200}
-                />
-                <ConfigTextField
-                  label="Port"
-                  type="number"
-                  value={config.vulquantafs.server.port}
-                  onChange={(e) =>
-                    updateConfig("vulquantafs.server.port", parseInt(e.target.value))
-                  }
-                  width={120}
-                />
+                <Explained id="serverHost">
+                  <ConfigTextField
+                    label="Host"
+                    value={config.vulquantafs.server.host}
+                    onChange={(e) =>
+                      updateConfig("vulquantafs.server.host", e.target.value)
+                    }
+                    width={200}
+                  />
+                </Explained>
+                <Explained id="serverPort">
+                  <ConfigTextField
+                    label="Port"
+                    type="number"
+                    value={config.vulquantafs.server.port}
+                    onChange={(e) =>
+                      updateConfig("vulquantafs.server.port", parseInt(e.target.value))
+                    }
+                    width={120}
+                  />
+                </Explained>
               </FieldRow>
               <Typography variant="body2" color="text.secondary">
-                WebDAV server will be at{" "}
+                On the computer that runs the server, connect to{" "}
                 <code>
-                  http://{config.vulquantafs.server.host}:{config.vulquantafs.server.port}
-                  /webdav
+                  http://localhost:{config.vulquantafs.server.port}/webdav
                 </code>
-              </Typography>
-              <Typography variant="body2" color="text.secondary">
-                VulquantaFS server will be at{" "}
-                <code>
-                  http://{config.vulquantafs.server.host}:{config.vulquantafs.server.port}
-                </code>
-                {"."}
+                . On another device, replace <code>localhost</code> by the
+                address of that computer in your network, such as{" "}
+                <code>192.168.1.10</code>.
               </Typography>
             </FormSection>
 
             <FormSection title="SFTP (Optional)">
-              <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-                Serves the same file tree over SFTP, next to WebDAV, using the
-                same users and the same readonly flags. SSH cannot share the
-                HTTP port, so it needs a port of its own.
-              </Typography>
-              <FormControlLabel
-                label="Enable the SFTP interface"
-                control={
-                  <Checkbox
-                    checked={config.vulquantafs.sftp.enabled}
-                    onChange={(e) =>
-                      updateConfig("vulquantafs.sftp", {
-                        ...config.vulquantafs.sftp,
-                        enabled: e.target.checked,
-                      })
-                    }
-                  />
-                }
-              />
+              <SectionIntro>
+                A second way to open the same files, next to WebDAV. Skip this if
+                WebDAV is enough for you.
+              </SectionIntro>
+              <Explained id="sftpEnabled">
+                <FormControlLabel
+                  label="Enable the SFTP interface"
+                  control={
+                    <Checkbox
+                      checked={config.vulquantafs.sftp.enabled}
+                      onChange={(e) =>
+                        updateConfig("vulquantafs.sftp", {
+                          ...config.vulquantafs.sftp,
+                          enabled: e.target.checked,
+                        })
+                      }
+                    />
+                  }
+                />
+              </Explained>
               {config.vulquantafs.sftp.enabled && (
                 <>
                   <FieldRow>
-                    <ConfigTextField
-                      label="Host"
-                      value={config.vulquantafs.sftp.host}
-                      onChange={(e) =>
-                        updateConfig("vulquantafs.sftp", {
-                          ...config.vulquantafs.sftp,
-                          host: e.target.value,
-                        })
-                      }
-                      width={200}
-                    />
-                    <ConfigTextField
-                      label="Port"
-                      type="number"
-                      value={config.vulquantafs.sftp.port}
-                      onChange={(e) =>
-                        updateConfig("vulquantafs.sftp", {
-                          ...config.vulquantafs.sftp,
-                          port: parseInt(e.target.value),
-                        })
-                      }
-                      width={120}
-                    />
+                    <Explained id="sftpHost">
+                      <ConfigTextField
+                        label="Host"
+                        value={config.vulquantafs.sftp.host}
+                        onChange={(e) =>
+                          updateConfig("vulquantafs.sftp", {
+                            ...config.vulquantafs.sftp,
+                            host: e.target.value,
+                          })
+                        }
+                        width={200}
+                      />
+                    </Explained>
+                    <Explained id="sftpPort">
+                      <ConfigTextField
+                        label="Port"
+                        type="number"
+                        value={config.vulquantafs.sftp.port}
+                        onChange={(e) =>
+                          updateConfig("vulquantafs.sftp", {
+                            ...config.vulquantafs.sftp,
+                            port: parseInt(e.target.value),
+                          })
+                        }
+                        width={120}
+                      />
+                    </Explained>
                   </FieldRow>
                   <Typography variant="body2" color="text.secondary">
-                    Connect with{" "}
+                    In your program, choose SFTP, with port{" "}
+                    {config.vulquantafs.sftp.port} and the address of the
+                    computer that runs the server. In a terminal:{" "}
                     <code>
-                      sftp -P {config.vulquantafs.sftp.port} &lt;user&gt;@
-                      {config.vulquantafs.sftp.host}
+                      sftp -P {config.vulquantafs.sftp.port}{" "}
+                      {config.vulquantafs.users[0]?.username || "user"}@192.168.1.10
                     </code>
                   </Typography>
                   <FieldRow>
-                    <ConfigTextField
-                      label="Host Key File"
-                      value={config.vulquantafs.sftp.host_key_file}
-                      onChange={(e) =>
-                        updateConfig("vulquantafs.sftp", {
-                          ...config.vulquantafs.sftp,
-                          host_key_file: e.target.value,
-                        })
-                      }
-                      width={280}
-                    />
-                    <ConfigTextField
-                      label="Upload Buffer (MB)"
-                      type="number"
-                      value={config.vulquantafs.sftp.upload_buffer_size_mb}
-                      onChange={(e) =>
-                        updateConfig("vulquantafs.sftp", {
-                          ...config.vulquantafs.sftp,
-                          upload_buffer_size_mb: parseInt(e.target.value),
-                        })
-                      }
-                      width={180}
-                    />
+                    <Explained id="sftpHostKey">
+                      <ConfigTextField
+                        label="Host Key File"
+                        value={config.vulquantafs.sftp.host_key_file}
+                        onChange={(e) =>
+                          updateConfig("vulquantafs.sftp", {
+                            ...config.vulquantafs.sftp,
+                            host_key_file: e.target.value,
+                          })
+                        }
+                        width={280}
+                      />
+                    </Explained>
+                    <Explained id="sftpBuffer">
+                      <ConfigTextField
+                        label="Upload Buffer (MB)"
+                        type="number"
+                        value={config.vulquantafs.sftp.upload_buffer_size_mb}
+                        onChange={(e) =>
+                          updateConfig("vulquantafs.sftp", {
+                            ...config.vulquantafs.sftp,
+                            upload_buffer_size_mb: parseInt(e.target.value),
+                          })
+                        }
+                        width={180}
+                      />
+                    </Explained>
                   </FieldRow>
-                  <Typography
-                    variant="body2"
-                    color="text.secondary"
-                    sx={{ mb: 1 }}
-                  >
-                    The host key is generated on first start and must be backed
-                    up — a new one on every restart makes clients refuse to
-                    connect. SFTP never announces an upload&apos;s size, so a
-                    file is buffered in memory up to the size above and spills
-                    to disk beyond it.
-                  </Typography>
-                  <ConfigTextField
-                    label="Authorized Keys Directory (optional)"
-                    value={config.vulquantafs.sftp.authorized_keys_dir}
-                    onChange={(e) =>
-                      updateConfig("vulquantafs.sftp", {
-                        ...config.vulquantafs.sftp,
-                        authorized_keys_dir: e.target.value,
-                      })
-                    }
-                    width={360}
-                  />
-                  <Typography variant="body2" color="text.secondary">
-                    Leave empty for password login only. Otherwise put one file
-                    per user in that directory, named after the username, in
-                    the usual <code>authorized_keys</code> format. The user
-                    still has to be listed above so the readonly flag applies.
-                    Every line is one key, so a user can have several.
-                  </Typography>
+                  <Explained id="sftpKeysDir">
+                    <ConfigTextField
+                      label="Authorized Keys Directory (optional)"
+                      value={config.vulquantafs.sftp.authorized_keys_dir}
+                      onChange={(e) =>
+                        updateConfig("vulquantafs.sftp", {
+                          ...config.vulquantafs.sftp,
+                          authorized_keys_dir: e.target.value,
+                        })
+                      }
+                      width={360}
+                    />
+                  </Explained>
                   <SftpSecurityField
                     sftp={config.vulquantafs.sftp}
                     onChange={(sftp) => updateConfig("vulquantafs.sftp", sftp)}
@@ -1728,11 +1739,11 @@ export default function ConfigGenerator() {
             </FormSection>
 
             <FormSection title="Encryption (Optional)">
-              <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-                At-rest encryption with AES-256-GCM. When enabled, every file
-                is encrypted client-side before being uploaded; the Telegram
-                channel only ever sees ciphertext plus a public per-file salt.
-              </Typography>
+              <SectionIntro>
+                Makes your files unreadable for Telegram, Discord and everybody else
+                who gets into the channel. Decide this before you upload your
+                first file.
+              </SectionIntro>
               <EncryptionField
                 config={config.vulquantafs.encryption}
                 onUpdate={(field, value) =>
@@ -1745,245 +1756,262 @@ export default function ConfigGenerator() {
             </FormSection>
 
             <FormSection title="Local Cache (Optional)">
-              <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-                A cache on the data volume. Uploads are staged into it while
-                they stream to the primary store, so the mirrors read the
-                file from disk instead of downloading it from the primary
-                again; kept after replication, it also serves repeated
-                reads. It holds what the stores hold: ciphertext when
-                encryption is on, never plaintext. Keep the directory on the
-                mounted data volume so it survives a container restart, and
-                give it room for the budget plus one upload in flight.
-              </Typography>
-              <FormControlLabel
-                label="Enable the local cache"
-                control={
-                  <Checkbox
-                    checked={config.vulquantafs.cache.enabled}
-                    onChange={(e) =>
-                      updateConfig("vulquantafs.cache", {
-                        ...config.vulquantafs.cache,
-                        enabled: e.target.checked,
-                      })
-                    }
-                  />
-                }
-              />
+              <SectionIntro>
+                Uses the disk of your server to open files faster and to make copies
+                with less internet traffic.
+              </SectionIntro>
+              <Explained id="cacheEnabled">
+                <FormControlLabel
+                  label="Enable the local cache"
+                  control={
+                    <Checkbox
+                      checked={config.vulquantafs.cache.enabled}
+                      onChange={(e) =>
+                        updateConfig("vulquantafs.cache", {
+                          ...config.vulquantafs.cache,
+                          enabled: e.target.checked,
+                        })
+                      }
+                    />
+                  }
+                />
+              </Explained>
               {config.vulquantafs.cache.enabled && (
                 <>
                   <FieldRow>
-                    <ConfigTextField
-                      label="Directory (relative to the data dir)"
-                      value={config.vulquantafs.cache.dir}
-                      onChange={(e) =>
-                        updateConfig("vulquantafs.cache", {
-                          ...config.vulquantafs.cache,
-                          dir: e.target.value,
-                        })
-                      }
-                      width={260}
-                    />
-                    <ConfigTextField
-                      label="Block size (KiB)"
-                      type="number"
-                      value={config.vulquantafs.cache.block_kb}
-                      onChange={(e) =>
-                        updateConfig("vulquantafs.cache", {
-                          ...config.vulquantafs.cache,
-                          block_kb: parseInt(e.target.value) || 0,
-                        })
-                      }
-                      error={config.vulquantafs.cache.block_kb < 64}
-                      helperText={
-                        config.vulquantafs.cache.block_kb < 64 ? "At least 64 KiB" : undefined
-                      }
-                      width={160}
-                    />
-                  </FieldRow>
-                  <FieldRow>
-                    <ConfigTextField
-                      label="Total budget (MB, 0 = unlimited)"
-                      type="number"
-                      value={config.vulquantafs.cache.max_size_mb}
-                      onChange={(e) =>
-                        updateConfig("vulquantafs.cache", {
-                          ...config.vulquantafs.cache,
-                          max_size_mb: parseInt(e.target.value) || 0,
-                        })
-                      }
-                      width={220}
-                    />
-                    <ConfigTextField
-                      label="Max cached versions (0 = unlimited)"
-                      type="number"
-                      value={config.vulquantafs.cache.max_files}
-                      onChange={(e) =>
-                        updateConfig("vulquantafs.cache", {
-                          ...config.vulquantafs.cache,
-                          max_files: parseInt(e.target.value) || 0,
-                        })
-                      }
-                      width={240}
-                    />
-                    <ConfigTextField
-                      label="Max staged version (MB, 0 = unlimited)"
-                      type="number"
-                      value={config.vulquantafs.cache.max_file_size_mb}
-                      onChange={(e) =>
-                        updateConfig("vulquantafs.cache", {
-                          ...config.vulquantafs.cache,
-                          max_file_size_mb: parseInt(e.target.value) || 0,
-                        })
-                      }
-                      width={260}
-                    />
-                  </FieldRow>
-                  <FieldRow>
-                    <ConfigTextField
-                      label="Keep free on disk (MB, 0 = off)"
-                      type="number"
-                      value={config.vulquantafs.cache.min_free_mb}
-                      onChange={(e) =>
-                        updateConfig("vulquantafs.cache", {
-                          ...config.vulquantafs.cache,
-                          min_free_mb: parseInt(e.target.value) || 0,
-                        })
-                      }
-                      helperText="Headroom for everything else in the data directory"
-                      width={220}
-                    />
-                    <ConfigTextField
-                      label="Drop entries unread for (hours, 0 = never)"
-                      type="number"
-                      value={config.vulquantafs.cache.max_age_hours}
-                      onChange={(e) =>
-                        updateConfig("vulquantafs.cache", {
-                          ...config.vulquantafs.cache,
-                          max_age_hours: parseInt(e.target.value) || 0,
-                        })
-                      }
-                      width={260}
-                    />
-                    <ConfigTextField
-                      label="Sweep down to (% of budget)"
-                      type="number"
-                      value={config.vulquantafs.cache.target_fill_percent}
-                      onChange={(e) =>
-                        updateConfig("vulquantafs.cache", {
-                          ...config.vulquantafs.cache,
-                          target_fill_percent: parseInt(e.target.value) || 0,
-                        })
-                      }
-                      error={
-                        config.vulquantafs.cache.target_fill_percent < 1 ||
-                        config.vulquantafs.cache.target_fill_percent > 100
-                      }
-                      helperText={
-                        config.vulquantafs.cache.target_fill_percent < 1 ||
-                        config.vulquantafs.cache.target_fill_percent > 100
-                          ? "Between 1 and 100"
-                          : "100 evicts only when an upload needs the room"
-                      }
-                      width={220}
-                    />
-                  </FieldRow>
-                  <FormControlLabel
-                    label="Stage uploads for the mirrors (the mirrors read the local copy instead of the primary)"
-                    control={
-                      <Checkbox
-                        checked={config.vulquantafs.cache.stage_uploads}
+                    <Explained id="cacheDir">
+                      <ConfigTextField
+                        label="Directory (relative to the data dir)"
+                        value={config.vulquantafs.cache.dir}
                         onChange={(e) =>
                           updateConfig("vulquantafs.cache", {
                             ...config.vulquantafs.cache,
-                            stage_uploads: e.target.checked,
+                            dir: e.target.value,
                           })
                         }
+                        width={260}
                       />
-                    }
-                  />
-                  <FormControlLabel
-                    label="Keep entries for reads (evicted least-recently-used within the budget)"
-                    control={
-                      <Checkbox
-                        checked={config.vulquantafs.cache.keep_for_reads}
+                    </Explained>
+                    <Explained id="cacheBlock">
+                      <ConfigTextField
+                        label="Block size (KiB)"
+                        type="number"
+                        value={config.vulquantafs.cache.block_kb}
                         onChange={(e) =>
                           updateConfig("vulquantafs.cache", {
                             ...config.vulquantafs.cache,
-                            keep_for_reads: e.target.checked,
+                            block_kb: parseInt(e.target.value) || 0,
                           })
                         }
+                        error={config.vulquantafs.cache.block_kb < 64}
+                        helperText={
+                          config.vulquantafs.cache.block_kb < 64 ? "At least 64 KiB" : undefined
+                        }
+                        width={160}
                       />
-                    }
-                  />
+                    </Explained>
+                  </FieldRow>
+                  <FieldRow>
+                    <Explained id="cacheSize">
+                      <ConfigTextField
+                        label="Total budget (MB, 0 = unlimited)"
+                        type="number"
+                        value={config.vulquantafs.cache.max_size_mb}
+                        onChange={(e) =>
+                          updateConfig("vulquantafs.cache", {
+                            ...config.vulquantafs.cache,
+                            max_size_mb: parseInt(e.target.value) || 0,
+                          })
+                        }
+                        width={220}
+                      />
+                    </Explained>
+                    <Explained id="cacheFiles">
+                      <ConfigTextField
+                        label="Max cached versions (0 = unlimited)"
+                        type="number"
+                        value={config.vulquantafs.cache.max_files}
+                        onChange={(e) =>
+                          updateConfig("vulquantafs.cache", {
+                            ...config.vulquantafs.cache,
+                            max_files: parseInt(e.target.value) || 0,
+                          })
+                        }
+                        width={240}
+                      />
+                    </Explained>
+                    <Explained id="cacheFileSize">
+                      <ConfigTextField
+                        label="Max staged version (MB, 0 = unlimited)"
+                        type="number"
+                        value={config.vulquantafs.cache.max_file_size_mb}
+                        onChange={(e) =>
+                          updateConfig("vulquantafs.cache", {
+                            ...config.vulquantafs.cache,
+                            max_file_size_mb: parseInt(e.target.value) || 0,
+                          })
+                        }
+                        width={260}
+                      />
+                    </Explained>
+                  </FieldRow>
+                  <FieldRow>
+                    <Explained id="cacheMinFree">
+                      <ConfigTextField
+                        label="Keep free on disk (MB, 0 = off)"
+                        type="number"
+                        value={config.vulquantafs.cache.min_free_mb}
+                        onChange={(e) =>
+                          updateConfig("vulquantafs.cache", {
+                            ...config.vulquantafs.cache,
+                            min_free_mb: parseInt(e.target.value) || 0,
+                          })
+                        }
+                        
+                        width={220}
+                      />
+                    </Explained>
+                    <Explained id="cacheAge">
+                      <ConfigTextField
+                        label="Drop entries unread for (hours, 0 = never)"
+                        type="number"
+                        value={config.vulquantafs.cache.max_age_hours}
+                        onChange={(e) =>
+                          updateConfig("vulquantafs.cache", {
+                            ...config.vulquantafs.cache,
+                            max_age_hours: parseInt(e.target.value) || 0,
+                          })
+                        }
+                        width={260}
+                      />
+                    </Explained>
+                    <Explained id="cacheFill">
+                      <ConfigTextField
+                        label="Sweep down to (% of budget)"
+                        type="number"
+                        value={config.vulquantafs.cache.target_fill_percent}
+                        onChange={(e) =>
+                          updateConfig("vulquantafs.cache", {
+                            ...config.vulquantafs.cache,
+                            target_fill_percent: parseInt(e.target.value) || 0,
+                          })
+                        }
+                        error={
+                          config.vulquantafs.cache.target_fill_percent < 1 ||
+                          config.vulquantafs.cache.target_fill_percent > 100
+                        }
+                        helperText={
+                          config.vulquantafs.cache.target_fill_percent < 1 ||
+                          config.vulquantafs.cache.target_fill_percent > 100
+                            ? "Between 1 and 100"
+                            : undefined
+                        }
+                        width={220}
+                      />
+                    </Explained>
+                  </FieldRow>
+                  <Explained id="cacheStage">
+                    <FormControlLabel
+                      label="Make the copies for the mirrors from the disk"
+                      control={
+                        <Checkbox
+                          checked={config.vulquantafs.cache.stage_uploads}
+                          onChange={(e) =>
+                            updateConfig("vulquantafs.cache", {
+                              ...config.vulquantafs.cache,
+                              stage_uploads: e.target.checked,
+                            })
+                          }
+                        />
+                      }
+                    />
+                  </Explained>
+                  <Explained id="cacheKeep">
+                    <FormControlLabel
+                      label="Keep files on the disk to open them faster"
+                      control={
+                        <Checkbox
+                          checked={config.vulquantafs.cache.keep_for_reads}
+                          onChange={(e) =>
+                            updateConfig("vulquantafs.cache", {
+                              ...config.vulquantafs.cache,
+                              keep_for_reads: e.target.checked,
+                            })
+                          }
+                        />
+                      }
+                    />
+                  </Explained>
                 </>
               )}
             </FormSection>
 
             <FormSection title="Large Folders (Optional)">
-              <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-                A folder listing shows the size and dates of every file, and
-                those live in each file&apos;s descriptor message, not in the
-                directory tree. Without these settings a folder of 10,000
-                files costs about 20,000 store reads per listing.
-              </Typography>
-              <FormControlLabel
-                label="Keep size and dates in the metadata (every instance that writes must support it)"
-                control={
-                  <Checkbox
-                    checked={config.vulquantafs.listing.stat_in_metadata}
-                    onChange={(e) =>
-                      updateConfig("vulquantafs.listing", {
-                        ...config.vulquantafs.listing,
-                        stat_in_metadata: e.target.checked,
-                      })
-                    }
-                  />
-                }
-              />
-              <FormControlLabel
-                label="Check the content messages while listing (off: only on read)"
-                control={
-                  <Checkbox
-                    checked={config.vulquantafs.listing.validate_on_list}
-                    onChange={(e) =>
-                      updateConfig("vulquantafs.listing", {
-                        ...config.vulquantafs.listing,
-                        validate_on_list: e.target.checked,
-                      })
-                    }
-                  />
-                }
-              />
-              <FieldRow>
-                <ConfigTextField
-                  label="Messages kept in memory per channel"
-                  type="number"
-                  value={config.vulquantafs.listing.message_cache_size}
-                  onChange={(e) =>
-                    updateConfig("vulquantafs.listing", {
-                      ...config.vulquantafs.listing,
-                      message_cache_size: parseInt(e.target.value) || 0,
-                    })
+              <SectionIntro>
+                Only interesting if you have folders with hundreds or thousands of
+                files. Otherwise skip this.
+              </SectionIntro>
+              <Explained id="statInMetadata">
+                <FormControlLabel
+                  label="Keep sizes and dates in the list of files"
+                  control={
+                    <Checkbox
+                      checked={config.vulquantafs.listing.stat_in_metadata}
+                      onChange={(e) =>
+                        updateConfig("vulquantafs.listing", {
+                          ...config.vulquantafs.listing,
+                          stat_in_metadata: e.target.checked,
+                        })
+                      }
+                    />
                   }
-                  error={config.vulquantafs.listing.message_cache_size < 1}
-                  helperText={
-                    config.vulquantafs.listing.message_cache_size < 1
-                      ? "At least 1"
-                      : undefined
-                  }
-                  width={260}
                 />
+              </Explained>
+              <Explained id="validateOnList">
+                <FormControlLabel
+                  label="Check whether files still exist when opening a folder"
+                  control={
+                    <Checkbox
+                      checked={config.vulquantafs.listing.validate_on_list}
+                      onChange={(e) =>
+                        updateConfig("vulquantafs.listing", {
+                          ...config.vulquantafs.listing,
+                          validate_on_list: e.target.checked,
+                        })
+                      }
+                    />
+                  }
+                />
+              </Explained>
+              <FieldRow>
+                <Explained id="messageCache">
+                  <ConfigTextField
+                    label="Messages kept in memory per channel"
+                    type="number"
+                    value={config.vulquantafs.listing.message_cache_size}
+                    onChange={(e) =>
+                      updateConfig("vulquantafs.listing", {
+                        ...config.vulquantafs.listing,
+                        message_cache_size: parseInt(e.target.value) || 0,
+                      })
+                    }
+                    error={config.vulquantafs.listing.message_cache_size < 1}
+                    helperText={
+                      config.vulquantafs.listing.message_cache_size < 1
+                        ? "At least 1"
+                        : undefined
+                    }
+                    width={260}
+                  />
+                </Explained>
               </FieldRow>
             </FormSection>
 
             <FormSection title="Proxies (Optional)">
-              <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-                Route the traffic of each service through its own proxy.
-                Telegram and Discord accept socks4, socks5, socks5h and http;
-                GitHub and GitLab also accept https. With socks5 the DNS
-                lookup happens on this machine; use socks5h to resolve on the
-                proxy. Credentials are never written to the log.
-              </Typography>
+              <SectionIntro>
+                Only needed if your server cannot, or should not, connect to one of
+                these services directly. Most people skip this.
+              </SectionIntro>
               {(
                 [
                   ["telegram", "Telegram"],
@@ -2008,301 +2036,277 @@ export default function ConfigGenerator() {
             </FormSection>
 
             <FormSection title="Memory Limit (Optional)">
-              <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-                A soft budget: when the process uses this much, new
-                uploads wait until memory drops, for at most 30 seconds by
-                default (<code>defer_timeout_s</code>); after that they
-                proceed even if usage is still high. VulquantaFS is never
-                killed by it. A hard limit is set outside, with Docker{" "}
-                <code>--memory</code> or systemd <code>MemoryMax</code>, and
-                should be higher than this value.
-              </Typography>
-              <FormControlLabel
-                label="Limit memory use"
-                control={
-                  <Checkbox
-                    checked={config.vulquantafs.memory.enabled}
-                    onChange={(e) =>
-                      updateConfig("vulquantafs.memory", {
-                        ...config.vulquantafs.memory,
-                        enabled: e.target.checked,
-                      })
-                    }
-                  />
-                }
-              />
+              <SectionIntro>
+                A gentle brake for a computer with little memory. Most people skip
+                this.
+              </SectionIntro>
+              <Explained id="memoryEnabled">
+                <FormControlLabel
+                  label="Limit memory use"
+                  control={
+                    <Checkbox
+                      checked={config.vulquantafs.memory.enabled}
+                      onChange={(e) =>
+                        updateConfig("vulquantafs.memory", {
+                          ...config.vulquantafs.memory,
+                          enabled: e.target.checked,
+                        })
+                      }
+                    />
+                  }
+                />
+              </Explained>
               {config.vulquantafs.memory.enabled && (
                 <FieldRow>
-                  <ConfigTextField
-                    label="Budget (MB)"
-                    type="number"
-                    value={config.vulquantafs.memory.max_mb}
-                    onChange={(e) =>
-                      updateConfig("vulquantafs.memory", {
-                        ...config.vulquantafs.memory,
-                        max_mb: Number(e.target.value),
-                      })
-                    }
-                    error={!memoryBudgetValid}
-                    helperText={
-                      !memoryBudgetValid
-                        ? "A whole number, at least 64"
-                        : undefined
-                    }
-                    width={200}
-                  />
+                  <Explained id="memoryMax">
+                    <ConfigTextField
+                      label="Budget (MB)"
+                      type="number"
+                      value={config.vulquantafs.memory.max_mb}
+                      onChange={(e) =>
+                        updateConfig("vulquantafs.memory", {
+                          ...config.vulquantafs.memory,
+                          max_mb: Number(e.target.value),
+                        })
+                      }
+                      error={!memoryBudgetValid}
+                      helperText={
+                        !memoryBudgetValid
+                          ? "A whole number, at least 64"
+                          : undefined
+                      }
+                      width={200}
+                    />
+                  </Explained>
                 </FieldRow>
               )}
             </FormSection>
 
             <FormSection title="Transfer Performance (Optional)">
-              <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-                How file bytes are moved to and from Telegram. Every setting
-                has a default that matches the behaviour you get without this
-                block, so leave it off unless you want to tune something.
-              </Typography>
-              <FormControlLabel
-                label="Tune transfer settings"
-                control={
-                  <Checkbox
-                    checked={config.vulquantafs.transfer.enabled}
-                    onChange={(e) =>
-                      updateConfig("vulquantafs.transfer", {
-                        ...config.vulquantafs.transfer,
-                        enabled: e.target.checked,
-                      })
-                    }
-                  />
-                }
-              />
+              <SectionIntro>
+                The fine-tuning of uploads to and downloads from Telegram. For
+                people who like to experiment; everybody else can skip this.
+              </SectionIntro>
+              <Explained id="transferEnabled">
+                <FormControlLabel
+                  label="Tune transfer settings"
+                  control={
+                    <Checkbox
+                      checked={config.vulquantafs.transfer.enabled}
+                      onChange={(e) =>
+                        updateConfig("vulquantafs.transfer", {
+                          ...config.vulquantafs.transfer,
+                          enabled: e.target.checked,
+                        })
+                      }
+                    />
+                  }
+                />
+              </Explained>
               {config.vulquantafs.transfer.enabled && (
                 <>
                   <Typography variant="subtitle2" sx={{ mt: 1 }}>
                     Downloads
                   </Typography>
                   <FieldRow>
-                    <ConfigTextField
-                      label="Piece Size (KB)"
-                      type="number"
-                      value={config.vulquantafs.transfer.download_piece_size_kb}
-                      onChange={(e) =>
-                        updateConfig("vulquantafs.transfer", {
-                          ...config.vulquantafs.transfer,
-                          download_piece_size_kb: parseInt(e.target.value),
-                        })
-                      }
-                      width={170}
-                    />
-                    <ConfigTextField
-                      label="Pieces In Flight"
-                      type="number"
-                      value={config.vulquantafs.transfer.download_pieces_in_flight}
-                      onChange={(e) =>
-                        updateConfig("vulquantafs.transfer", {
-                          ...config.vulquantafs.transfer,
-                          download_pieces_in_flight: parseInt(e.target.value),
-                        })
-                      }
-                      width={170}
-                    />
-                    <ConfigTextField
-                      label="Split Above (MB)"
-                      type="number"
-                      value={
-                        config.vulquantafs.transfer.parallel_download_threshold_mb
-                      }
-                      onChange={(e) =>
-                        updateConfig("vulquantafs.transfer", {
-                          ...config.vulquantafs.transfer,
-                          parallel_download_threshold_mb: parseInt(
-                            e.target.value
-                          ),
-                        })
-                      }
-                      width={170}
-                    />
+                    <Explained id="pieceSize">
+                      <ConfigTextField
+                        label="Piece Size (KB)"
+                        type="number"
+                        value={config.vulquantafs.transfer.download_piece_size_kb}
+                        onChange={(e) =>
+                          updateConfig("vulquantafs.transfer", {
+                            ...config.vulquantafs.transfer,
+                            download_piece_size_kb: parseInt(e.target.value),
+                          })
+                        }
+                        width={170}
+                      />
+                    </Explained>
+                    <Explained id="piecesInFlight">
+                      <ConfigTextField
+                        label="Pieces In Flight"
+                        type="number"
+                        value={config.vulquantafs.transfer.download_pieces_in_flight}
+                        onChange={(e) =>
+                          updateConfig("vulquantafs.transfer", {
+                            ...config.vulquantafs.transfer,
+                            download_pieces_in_flight: parseInt(e.target.value),
+                          })
+                        }
+                        width={170}
+                      />
+                    </Explained>
+                    <Explained id="splitAbove">
+                      <ConfigTextField
+                        label="Split Above (MB)"
+                        type="number"
+                        value={
+                          config.vulquantafs.transfer.parallel_download_threshold_mb
+                        }
+                        onChange={(e) =>
+                          updateConfig("vulquantafs.transfer", {
+                            ...config.vulquantafs.transfer,
+                            parallel_download_threshold_mb: parseInt(
+                              e.target.value
+                            ),
+                          })
+                        }
+                        width={170}
+                      />
+                    </Explained>
                   </FieldRow>
                   <Typography
                     variant="body2"
                     color="text.secondary"
                     sx={{ mb: 1 }}
                   >
-                    A download is cut into pieces and several are fetched at
-                    once. Bytes have to be handed out in order, so a piece
-                    that arrives early waits its turn:{" "}
+                    With these values, one download takes up to{" "}
                     <strong>
-                      peak buffering is{" "}
                       {(
                         (config.vulquantafs.transfer.download_piece_size_kb *
                           config.vulquantafs.transfer.download_pieces_in_flight) /
                         1024
                       ).toFixed(0)}{" "}
-                      MiB per download
+                      MB of memory
                     </strong>
-                    , for every reader at the same time.
+                    . Two downloads at the same time take twice as much.
                   </Typography>
 
                   <Typography variant="subtitle2" sx={{ mt: 1 }}>
                     Connections
                   </Typography>
-                  <ConfigTextField
-                    label="Connections Per Bot"
-                    type="number"
-                    value={config.vulquantafs.transfer.connection_pool_size}
-                    onChange={(e) =>
-                      updateConfig("vulquantafs.transfer", {
-                        ...config.vulquantafs.transfer,
-                        connection_pool_size: parseInt(e.target.value),
-                      })
-                    }
-                    width={200}
-                  />
-                  <Typography
-                    variant="body2"
-                    color="text.secondary"
-                    sx={{ mb: 1 }}
-                  >
-                    Pieces are handed to the bot tokens above in turn, so each
-                    extra token is another connection a download can use. With
-                    a single token, raise this instead: one connection sends
-                    its requests one after another, so extra connections are
-                    what let one bot overlap transfers.
-                  </Typography>
+                  <Explained id="connectionPool">
+                    <ConfigTextField
+                      label="Connections Per Bot"
+                      type="number"
+                      value={config.vulquantafs.transfer.connection_pool_size}
+                      onChange={(e) =>
+                        updateConfig("vulquantafs.transfer", {
+                          ...config.vulquantafs.transfer,
+                          connection_pool_size: parseInt(e.target.value),
+                        })
+                      }
+                      width={200}
+                    />
+                  </Explained>
 
                   <Typography variant="subtitle2" sx={{ mt: 1 }}>
                     Uploads
                   </Typography>
                   <FieldRow>
-                    <ConfigTextField
-                      label="Workers (Small Files)"
-                      type="number"
-                      value={config.vulquantafs.transfer.upload_workers_small}
-                      onChange={(e) =>
-                        updateConfig("vulquantafs.transfer", {
-                          ...config.vulquantafs.transfer,
-                          upload_workers_small: parseInt(e.target.value),
-                        })
-                      }
-                      width={190}
-                    />
-                    <ConfigTextField
-                      label="Workers (Large Files)"
-                      type="number"
-                      value={config.vulquantafs.transfer.upload_workers_big}
-                      onChange={(e) =>
-                        updateConfig("vulquantafs.transfer", {
-                          ...config.vulquantafs.transfer,
-                          upload_workers_big: parseInt(e.target.value),
-                        })
-                      }
-                      width={190}
-                    />
-                    <FormControl size="small" sx={{ minWidth: 150 }}>
-                      <InputLabel>Part Size (KB)</InputLabel>
-                      <Select
-                        label="Part Size (KB)"
-                        value={config.vulquantafs.transfer.upload_part_size_kb}
+                    <Explained id="workersSmall">
+                      <ConfigTextField
+                        label="Workers (Small Files)"
+                        type="number"
+                        value={config.vulquantafs.transfer.upload_workers_small}
                         onChange={(e) =>
                           updateConfig("vulquantafs.transfer", {
                             ...config.vulquantafs.transfer,
-                            upload_part_size_kb: Number(e.target.value),
+                            upload_workers_small: parseInt(e.target.value),
                           })
                         }
-                      >
-                        {[64, 128, 256, 512].map((size) => (
-                          <MenuItem key={size} value={size}>
-                            {size}
-                          </MenuItem>
-                        ))}
-                      </Select>
-                    </FormControl>
-                    <ConfigTextField
-                      label="Tee Buffer per Mirror (MB)"
-                      type="number"
-                      value={config.vulquantafs.transfer.tee_buffer_mb}
-                      onChange={(e) =>
-                        updateConfig("vulquantafs.transfer", {
-                          ...config.vulquantafs.transfer,
-                          tee_buffer_mb: parseInt(e.target.value) || 1,
-                        })
-                      }
-                      width={220}
-                    />
+                        width={190}
+                      />
+                    </Explained>
+                    <Explained id="workersBig">
+                      <ConfigTextField
+                        label="Workers (Large Files)"
+                        type="number"
+                        value={config.vulquantafs.transfer.upload_workers_big}
+                        onChange={(e) =>
+                          updateConfig("vulquantafs.transfer", {
+                            ...config.vulquantafs.transfer,
+                            upload_workers_big: parseInt(e.target.value),
+                          })
+                        }
+                        width={190}
+                      />
+                    </Explained>
+                    <Explained id="partSize">
+                      <FormControl size="small" sx={{ minWidth: 150 }}>
+                        <InputLabel>Part Size (KB)</InputLabel>
+                        <Select
+                          label="Part Size (KB)"
+                          value={config.vulquantafs.transfer.upload_part_size_kb}
+                          onChange={(e) =>
+                            updateConfig("vulquantafs.transfer", {
+                              ...config.vulquantafs.transfer,
+                              upload_part_size_kb: Number(e.target.value),
+                            })
+                          }
+                        >
+                          {[64, 128, 256, 512].map((size) => (
+                            <MenuItem key={size} value={size}>
+                              {size}
+                            </MenuItem>
+                          ))}
+                        </Select>
+                      </FormControl>
+                    </Explained>
+                    <Explained id="teeBuffer">
+                      <ConfigTextField
+                        label="Tee Buffer per Mirror (MB)"
+                        type="number"
+                        value={config.vulquantafs.transfer.tee_buffer_mb}
+                        onChange={(e) =>
+                          updateConfig("vulquantafs.transfer", {
+                            ...config.vulquantafs.transfer,
+                            tee_buffer_mb: parseInt(e.target.value) || 1,
+                          })
+                        }
+                        width={220}
+                      />
+                    </Explained>
                   </FieldRow>
-                  <Typography
-                    variant="body2"
-                    color="text.secondary"
-                    sx={{ mb: 1 }}
-                  >
-                    The tee buffer only matters for file systems with Sync set
-                    to Tee: it is how much of the upload stream waits per
-                    mirror between the primary&apos;s reads and the
-                    mirror&apos;s upload. A full buffer pauses the primary
-                    until the mirror catches up, so a larger buffer smooths
-                    out a slow mirror at the cost of memory per upload in
-                    flight.
-                  </Typography>
-                  <Typography
-                    variant="body2"
-                    color="text.secondary"
-                    sx={{ mb: 1 }}
-                  >
-                    Telegram only accepts part sizes that divide 512 KB and
-                    caps them there, which is why this is a fixed list. More
-                    workers means more requests per second; if uploads start
-                    logging flood waits, lower this and the connection count
-                    before raising anything else.
-                  </Typography>
 
                   <Typography variant="subtitle2" sx={{ mt: 1 }}>
                     Chunk Cache
                   </Typography>
                   <FieldRow>
-                    <ConfigTextField
-                      label="Cache Budget (MB)"
-                      type="number"
-                      value={config.vulquantafs.transfer.chunk_cache_mb}
-                      onChange={(e) =>
-                        updateConfig("vulquantafs.transfer", {
-                          ...config.vulquantafs.transfer,
-                          chunk_cache_mb: parseInt(e.target.value),
-                        })
-                      }
-                      width={170}
-                    />
-                    <ConfigTextField
-                      label="Block Size (KB)"
-                      type="number"
-                      value={config.vulquantafs.transfer.chunk_cache_block_kb}
-                      onChange={(e) =>
-                        updateConfig("vulquantafs.transfer", {
-                          ...config.vulquantafs.transfer,
-                          chunk_cache_block_kb: parseInt(e.target.value),
-                        })
-                      }
-                      width={170}
-                    />
-                    <ConfigTextField
-                      label="Read-Ahead Blocks"
-                      type="number"
-                      value={config.vulquantafs.transfer.chunk_cache_readahead}
-                      onChange={(e) =>
-                        updateConfig("vulquantafs.transfer", {
-                          ...config.vulquantafs.transfer,
-                          chunk_cache_readahead: parseInt(e.target.value),
-                        })
-                      }
-                      width={170}
-                    />
+                    <Explained id="chunkCacheSize">
+                      <ConfigTextField
+                        label="Cache Budget (MB)"
+                        type="number"
+                        value={config.vulquantafs.transfer.chunk_cache_mb}
+                        onChange={(e) =>
+                          updateConfig("vulquantafs.transfer", {
+                            ...config.vulquantafs.transfer,
+                            chunk_cache_mb: parseInt(e.target.value),
+                          })
+                        }
+                        width={170}
+                      />
+                    </Explained>
+                    <Explained id="chunkCacheBlock">
+                      <ConfigTextField
+                        label="Block Size (KB)"
+                        type="number"
+                        value={config.vulquantafs.transfer.chunk_cache_block_kb}
+                        onChange={(e) =>
+                          updateConfig("vulquantafs.transfer", {
+                            ...config.vulquantafs.transfer,
+                            chunk_cache_block_kb: parseInt(e.target.value),
+                          })
+                        }
+                        width={170}
+                      />
+                    </Explained>
+                    <Explained id="chunkCacheReadahead">
+                      <ConfigTextField
+                        label="Read-Ahead Blocks"
+                        type="number"
+                        value={config.vulquantafs.transfer.chunk_cache_readahead}
+                        onChange={(e) =>
+                          updateConfig("vulquantafs.transfer", {
+                            ...config.vulquantafs.transfer,
+                            chunk_cache_readahead: parseInt(e.target.value),
+                          })
+                        }
+                        width={170}
+                      />
+                    </Explained>
                   </FieldRow>
-                  <Typography variant="body2" color="text.secondary">
-                    Keeps downloaded blocks in memory, so readers that revisit
-                    bytes stop fetching them twice: seeking in a video, or an
-                    SFTP client walking a file in small reads. A budget of 0
-                    disables it. A read of a few kilobytes pulls a whole
-                    block, so a larger block serves more of the reads that
-                    follow and wastes more on readers that jump around.
-                  </Typography>
                 </>
               )}
             </FormSection>
@@ -2345,6 +2349,7 @@ export default function ConfigGenerator() {
             <Typography variant="h6" gutterBottom>
               Generated Configuration
             </Typography>
+            <Explained id="yamlButtons" />
 
             <Box sx={{ mb: 2 }}>
               {exportInvalid && (
@@ -2404,14 +2409,6 @@ export default function ConfigGenerator() {
               >
                 Download redacted config
               </Button>
-              <Typography
-                variant="body2"
-                color="text.secondary"
-                sx={{ mb: 1 }}
-              >
-                For bug reports: secrets are replaced with{' '}
-                <code>{"<redacted>"}</code>.
-              </Typography>
               <LoadConfigButton
                 fullWidth
                 onLoad={loadConfig}
@@ -2497,6 +2494,7 @@ export default function ConfigGenerator() {
               containerName="vulquantafs"
               dataDir="/home/vulquantafs/.vulquantafs"
               hostDirName=".vulquantafs"
+              needsLogin={needsAccountLogin}
               hostGateway={(Object.keys(config.network) as ProxyService[]).some(
                 (s) =>
                   config.network[s].enabled &&
@@ -2517,6 +2515,7 @@ export default function ConfigGenerator() {
           </Paper>
         </Box>
       </Box>
+      </ShowAllHelp.Provider>
       </Container>
       <CustomizePanel />
     </div>

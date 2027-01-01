@@ -11,6 +11,7 @@ import {
 } from "@mui/material";
 import { useEffect, useState } from "react";
 import { ConfigTextField } from "./ConfigTextField";
+import { Explained } from "./Explained";
 import {
   composeText,
   ENGINE_LOG_FILES,
@@ -46,6 +47,9 @@ interface DockerRunPanelProps {
   // A proxy runs on the Docker host: map host.docker.internal to it (Docker
   // Desktop has the name already; on Linux it needs host-gateway).
   hostGateway?: boolean;
+  // The config uses a Telegram user account, so the first start asks for a
+  // phone number and a code, which needs a terminal.
+  needsLogin?: boolean;
 }
 
 // Memory limit the generated command starts with. A bulk upload of 20,000
@@ -88,6 +92,7 @@ export function DockerRunPanel({
   ports,
   envVars,
   hostGateway = false,
+  needsLogin = false,
 }: DockerRunPanelProps) {
   const [variant, setVariant] = useState<Variant>("run");
   const [registry, setRegistry] = useState<Registry>(
@@ -210,6 +215,10 @@ export function DockerRunPanel({
   const composeUpCommand =
     engine === "podman" ? "podman-compose up -d" : "docker compose up -d";
 
+  const loginCommand = `${
+    engine === "podman" ? "podman-compose" : "docker compose"
+  } run --rm ${containerName}`;
+
   const text = variant === "run" ? runCommand : composeFile;
 
   const copy = () => {
@@ -222,7 +231,14 @@ export function DockerRunPanel({
   return (
     <Box>
       <Typography variant="h6" gutterBottom>
-        Docker / Podman
+        Start the Server
+      </Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+        The server runs in Docker, a free program you install first (
+        <a href="https://docs.docker.com/get-started/get-docker/" target="_blank" rel="noopener noreferrer">
+          <u>get Docker</u>
+        </a>
+        ). Answer the questions below; the command changes along with them.
       </Typography>
       {IS_PREVIEW_IMAGE && (
         <Alert severity="warning" sx={{ mb: 2 }}>
@@ -234,160 +250,157 @@ export function DockerRunPanel({
           {!DOCKERHUB_HAS_TAG && " Preview images of this repository are only on GHCR."}
         </Alert>
       )}
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-        Put the downloaded config.yaml into the directory below; the
-        sessions, the salt and the cache are written next to it.
-      </Typography>
-      <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 2, mb: 2 }}>
-        <ToggleButtonGroup
-          value={variant}
-          exclusive
-          onChange={(_, value: Variant | null) => value && setVariant(value)}
-          size="small"
-        >
-          <ToggleButton value="run">{engine} run</ToggleButton>
-          <ToggleButton value="compose">{engine} compose</ToggleButton>
-        </ToggleButtonGroup>
-      </Box>
-      <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 2, mb: 2 }}>
-        <Typography variant="body2" color="text.secondary">
-          Engine:
-        </Typography>
-        <ToggleButtonGroup
-          value={engine}
-          exclusive
-          onChange={(_, value: Engine | null) => value && setEngine(value)}
-          size="small"
-        >
-          <ToggleButton value="docker">Docker</ToggleButton>
-          <ToggleButton value="podman">Podman</ToggleButton>
-        </ToggleButtonGroup>
-      </Box>
-      <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 2, mb: 2 }}>
-        <Typography variant="body2" color="text.secondary">
-          Registry:
-        </Typography>
-        <ToggleButtonGroup
-          value={registry}
-          exclusive
-          onChange={(_, value: Registry | null) => value && setRegistry(value)}
-          size="small"
-        >
-          <ToggleButton value="dockerhub" disabled={!DOCKERHUB_HAS_TAG}>
-            Docker Hub
-          </ToggleButton>
-          <ToggleButton value="ghcr">GHCR</ToggleButton>
-        </ToggleButtonGroup>
-      </Box>
-      <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 2, mb: 2 }}>
-        <Typography variant="body2" color="text.secondary">
-          Path Style:
-        </Typography>
-        <ToggleButtonGroup
-          value={pathStyle}
-          exclusive
-          onChange={(_, style) => changeStyle(style)}
-          size="small"
-        >
-          <ToggleButton value="unix">Unix</ToggleButton>
-          <ToggleButton value="windows">Windows</ToggleButton>
-        </ToggleButtonGroup>
-      </Box>
-      <ConfigTextField
-        label="Directory of config.yaml"
-        value={hostPath}
-        onChange={(e) => setHostPath(e.target.value)}
-        width="100%"
-        sx={{ mb: 1 }}
-      />
-      {variant === "run" && (
-        <FormControlLabel
-          label={`Run in the background and restart with ${engineName}`}
-          control={
-            <Checkbox
-              checked={detached}
-              onChange={(e) => setDetached(e.target.checked)}
-              size="small"
-            />
-          }
+      <Explained id="dockerVariant">
+        <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 2 }}>
+          <ToggleButtonGroup
+            value={variant}
+            exclusive
+            onChange={(_, value: Variant | null) => value && setVariant(value)}
+            size="small"
+          >
+            <ToggleButton value="run">{engine} run</ToggleButton>
+            <ToggleButton value="compose">{engine} compose</ToggleButton>
+          </ToggleButtonGroup>
+        </Box>
+      </Explained>
+      <Explained id="dockerEngine">
+        <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 2 }}>
+          <Typography variant="body2" color="text.secondary">
+            Program:
+          </Typography>
+          <ToggleButtonGroup
+            value={engine}
+            exclusive
+            onChange={(_, value: Engine | null) => value && setEngine(value)}
+            size="small"
+          >
+            <ToggleButton value="docker">Docker</ToggleButton>
+            <ToggleButton value="podman">Podman</ToggleButton>
+          </ToggleButtonGroup>
+        </Box>
+      </Explained>
+      <Explained id="dockerRegistry">
+        <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 2 }}>
+          <Typography variant="body2" color="text.secondary">
+            Download from:
+          </Typography>
+          <ToggleButtonGroup
+            value={registry}
+            exclusive
+            onChange={(_, value: Registry | null) => value && setRegistry(value)}
+            size="small"
+          >
+            <ToggleButton value="dockerhub" disabled={!DOCKERHUB_HAS_TAG}>
+              Docker Hub
+            </ToggleButton>
+            <ToggleButton value="ghcr">GHCR</ToggleButton>
+          </ToggleButtonGroup>
+        </Box>
+      </Explained>
+      <Explained id="dockerPathStyle">
+        <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 2 }}>
+          <Typography variant="body2" color="text.secondary">
+            Computer:
+          </Typography>
+          <ToggleButtonGroup
+            value={pathStyle}
+            exclusive
+            onChange={(_, style) => changeStyle(style)}
+            size="small"
+          >
+            <ToggleButton value="unix">Unix</ToggleButton>
+            <ToggleButton value="windows">Windows</ToggleButton>
+          </ToggleButtonGroup>
+        </Box>
+      </Explained>
+      <Explained id="dockerDir">
+        <ConfigTextField
+          label="Directory of config.yaml"
+          value={hostPath}
+          onChange={(e) => setHostPath(e.target.value)}
+          width="100%"
           sx={{ mb: 1 }}
         />
-      )}
-      <FormControlLabel
-        label="Run the container as root"
-        control={
-          <Checkbox
-            checked={asRoot}
-            onChange={(e) => setAsRoot(e.target.checked)}
-            size="small"
-          />
-        }
-        sx={{ mb: asRoot ? 0 : 1 }}
-      />
-      {asRoot && (
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-          The image runs as the unprivileged user &quot;vulquantafs&quot; by default; root
-          is only needed when it cannot read or write the directory mounted
-          below (a warning about permissions in the container logs).
-        </Typography>
-      )}
-      <ConfigTextField
-        label="Memory limit (empty for none)"
-        value={memoryLimit}
-        onChange={(e) => setMemoryLimit(e.target.value)}
-        width="100%"
-        sx={{ mb: 1 }}
-      />
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-        Caps the container so that running out of memory stops only this
-        container, not the host. Streaming files of several GB at once needs
-        more than a plain upload of many small ones; raise it if the container
-        is killed (exit code 137). Examples: 3g, 512m.
-      </Typography>
-      <FormControlLabel
-        control={
-          <Checkbox
-            checked={memoryMonitor}
-            onChange={(e) => {
-              setMemoryMonitor(e.target.checked);
-              if (!e.target.checked) setMemoryTracing(false);
-            }}
-          />
-        }
-        label="Log memory use (one line per minute, plus a breakdown when it grows large)"
-      />
-      {memoryMonitor && (
-        <FormControlLabel
-          control={
-            <Checkbox
-              checked={memoryTracing}
-              onChange={(e) => setMemoryTracing(e.target.checked)}
-            />
-          }
-          label="Also record where memory is allocated (slower, for diagnosing a leak)"
-        />
-      )}
-      {variant === "run" && !detached && (
-        <>
+      </Explained>
+      {variant === "run" && (
+        <Explained id="dockerDetached">
           <FormControlLabel
-            label="Log to txt file"
+            label={`Run in the background and restart with ${engineName}`}
             control={
               <Checkbox
-                checked={logToFile}
-                onChange={(e) => setLogToFile(e.target.checked)}
+                checked={detached}
+                onChange={(e) => setDetached(e.target.checked)}
                 size="small"
               />
             }
             sx={{ mb: 1 }}
           />
-          {logToFile && (
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-              Pipes the container output through <code>tee</code> into
-              <code> {LOG_FILE}</code> in the directory the command runs
-              from; the log still shows in the terminal. The file has no size
-              limit: choose compose for log files that are split and cleaned up.
-            </Typography>
-          )}
+        </Explained>
+      )}
+      <Explained id="dockerRoot">
+        <FormControlLabel
+          label="Run the container as root"
+          control={
+            <Checkbox
+              checked={asRoot}
+              onChange={(e) => setAsRoot(e.target.checked)}
+              size="small"
+            />
+          }
+          sx={{ mb: 0 }}
+        />
+      </Explained>
+      <Explained id="dockerMemory">
+        <ConfigTextField
+          label="Memory limit (empty for none)"
+          value={memoryLimit}
+          onChange={(e) => setMemoryLimit(e.target.value)}
+          width="100%"
+          sx={{ mb: 1 }}
+        />
+      </Explained>
+      <Explained id="memoryMonitor">
+        <FormControlLabel
+          control={
+            <Checkbox
+              checked={memoryMonitor}
+              onChange={(e) => {
+                setMemoryMonitor(e.target.checked);
+                if (!e.target.checked) setMemoryTracing(false);
+              }}
+            />
+          }
+          label="Log memory use (one line per minute, plus a breakdown when it grows large)"
+        />
+      </Explained>
+      {memoryMonitor && (
+        <Explained id="memoryTracing">
+          <FormControlLabel
+            control={
+              <Checkbox
+                checked={memoryTracing}
+                onChange={(e) => setMemoryTracing(e.target.checked)}
+              />
+            }
+            label="Also record where memory is allocated (slower, for diagnosing a leak)"
+          />
+        </Explained>
+      )}
+      {variant === "run" && !detached && (
+        <>
+          <Explained id="logToFile">
+            <FormControlLabel
+              label="Log to txt file"
+              control={
+                <Checkbox
+                  checked={logToFile}
+                  onChange={(e) => setLogToFile(e.target.checked)}
+                  size="small"
+                />
+              }
+              sx={{ mb: 1 }}
+            />
+          </Explained>
         </>
       )}
       {variant === "compose" && engine === "docker" && (
@@ -448,11 +461,41 @@ export function DockerRunPanel({
           )}
         </Box>
       </Box>
+      {variant === "run" && (
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+          Put config.yaml in the folder above, open a terminal, paste this
+          command and press Enter.
+        </Typography>
+      )}
       {variant === "compose" && (
         <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-          Start it with <code>{composeUpCommand}</code> from the directory
-          that holds the file.
+          Put config.yaml in the folder above and save this as
+          docker-compose.yml. Open a terminal in the folder of
+          docker-compose.yml and start the server with{" "}
+          <code>{composeUpCommand}</code>.
         </Typography>
+      )}
+      {needsLogin && (
+        <Alert severity="info" sx={{ mt: 1 }}>
+          <b>The first time only:</b> this config also uses your own Telegram
+          account, so the server asks for your phone number and the code
+          Telegram sends you.{" "}
+          {variant === "run" ? (
+            <>
+              Leave &quot;Run in the background&quot; off for that first start,
+              so you can type them.
+            </>
+          ) : (
+            <>
+              You cannot type them with <code>{composeUpCommand}</code>. So first
+              start it once with <code>{loginCommand}</code>, log in, and press
+              Ctrl+C. After that, <code>{composeUpCommand}</code> is always
+              enough.
+            </>
+          )}{" "}
+          To avoid this, keep the list of files in a GitHub or GitLab repository
+          and leave both Telegram account settings off.
+        </Alert>
       )}
       {envVars.length > 0 && (
         <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>

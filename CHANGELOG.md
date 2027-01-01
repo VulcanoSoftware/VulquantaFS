@@ -78,6 +78,11 @@ the fact on the commits that shipped them.
   Docker image contains liboqs for this.
 - Guides for HTTPS in front of WebDAV (own domain, DuckDNS, Tailscale, or an IP
   address at home) and an overview of what is post-quantum and what is not.
+- The config generator explains every setting and every choice in plain words,
+  with steps for the codes you need, and marks what has to be filled in and what
+  can stay as it is. It warns about the example password, about a config
+  without users, and when the first start needs a login to Telegram. The JWT
+  secret it makes now comes from the browser's secure random generator.
 - One damaged line in an `authorized_keys` file no longer disables the user's
   other keys.
 

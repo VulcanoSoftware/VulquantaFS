@@ -102,6 +102,16 @@ allocated (this slows the server down, so use it only while diagnosing). The
 
 ## 2. Docker Compose Deployment
 
+:::note The first start with a Telegram account
+
+A config with a `telegram.account` block, which a `pinned_message` metadata store in a Telegram channel needs, asks for your phone number and a code the first time. `docker compose up -d` has no terminal to type them in, so log in once with the command below and press Ctrl+C when the server has started. After that `docker compose up -d` is enough.
+
+```bash
+docker compose run --rm vulquantafs
+```
+
+:::
+
 If you use a proxy that runs on the host itself, see [Proxies: a proxy on the Docker host](./proxies.md#a-proxy-on-the-docker-host): inside the container `127.0.0.1` is not the host.
 
 Here is a production-ready `docker-compose.yml` including both the backend server and frontend nginx container:

@@ -27,6 +27,7 @@ export function BotTokenField({
       />
       {index > 0 && onDelete && (
         <IconButton 
+          aria-label="Remove this bot"
           color="error" 
           onClick={onDelete}
           sx={{ mt: 0.5 }}
