@@ -88,8 +88,8 @@ the fact on the commits that shipped them.
   the bots find it themselves. A new setup therefore starts with
   `docker compose up -d` at once, without a phone number and a code. A config
   with a `telegram.account` block works as before.
-- `/webdav` and `/api` without the last slash redirect to an address on the same
-  scheme. Behind an HTTPS proxy they pointed to `http://`.
+- The redirect for an address with a missing or extra slash, such as `/webdav`,
+  keeps the scheme. Behind an HTTPS proxy it pointed to `http://`.
 - One damaged line in an `authorized_keys` file no longer disables the user's
   other keys.
 

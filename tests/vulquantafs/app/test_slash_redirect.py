@@ -33,5 +33,21 @@ def test_the_redirect_names_no_scheme(http, method, path):
     assert response.headers["location"] == f"{path}/?a=b%20c"
 
 
+def test_an_extra_slash_too(http):
+    response = http.get("/api/stores/", auth=("alice", "x"))
+
+    assert response.headers["location"] == "/api/stores"
+
+
+@pytest.mark.parametrize("path", ["//evil.example/", "/\\\\evil.example/"])
+def test_a_path_never_becomes_another_host(path):
+    request: Any = SimpleNamespace(
+        url=SimpleNamespace(scheme="http", netloc="files.example.com")
+    )
+    location = f"http://files.example.com{path}"
+
+    assert app_module._without_scheme(request, location) == location
+
+
 def test_it_still_needs_a_login(http):
     assert http.request("PROPFIND", "/webdav").status_code == 401

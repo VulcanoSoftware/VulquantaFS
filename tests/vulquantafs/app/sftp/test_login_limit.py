@@ -201,8 +201,6 @@ async def test_many_at_once_are_all_checked_and_the_bound_returns(limiter):
             tried = limit.attempt(f"198.51.100.{i}", f"u{i}")
             assert await stack.enter_async_context(tried) is not None
 
-    await attempt(limit, HOME, "alice")
-
     assert len(limit._addresses) <= 5
     assert len(limit._users) <= 5
 

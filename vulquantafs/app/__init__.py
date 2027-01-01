@@ -10,10 +10,7 @@ from typing import Any, Callable, Optional
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
-from starlette.routing import Route
-from starlette.types import Receive, Scope, Send
 
 from vulquantafs import faults
 from vulquantafs.auth import auth_basic, auth_bearer, without_blocking
@@ -50,18 +47,18 @@ OUTAGE_TICK_S = 1.0
 OUTAGE_FLUSH_S = 1.0
 
 
-class _AddSlash:
-    """Redirects to the same address with a slash behind it.
+def _without_scheme(request: Request, location: str) -> str:
+    """The address of a redirect within this server, without scheme and host.
 
-    Starlette does that too, but with the scheme and host as the server sees
-    them: behind an HTTPS proxy it would send the client to ``http://``.
+    Starlette adds a missing slash with a redirect to the address as the server
+    sees it: behind an HTTPS proxy it would send the client to ``http://``.
     """
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        request = Request(scope)
-        query = f"?{request.url.query}" if request.url.query else ""
-        response = RedirectResponse(f"{request.url.path}/{query}")
-        await response(scope, receive, send)
+    here = f"{request.url.scheme}://{request.url.netloc}"
+    path = location.removeprefix(here)
+    # Two slashes at the start would name another host.
+    if path == location or not path.startswith("/") or path[1:2] in ("/", "\\"):
+        return location
+    return path
 
 
 def create_app(
@@ -150,7 +147,10 @@ def create_app(
         request: Request, call_next: Callable[[Any], Any]
     ) -> Any:
         uuid_context.set(str(uuid.uuid4()))
-        return await call_next(request)
+        response = await call_next(request)
+        if location := response.headers.get("location"):
+            response.headers["location"] = _without_scheme(request, location)
+        return response
 
     def UNAUTHORIZED(detail: str) -> Response:
         return Response(
@@ -233,7 +233,5 @@ def create_app(
 
     webdav_app = cors(create_webdav_app(clients, "/webdav"))
     app.mount("/webdav", webdav_app)
-    for path in ("/api", "/webdav"):
-        app.router.routes.append(Route(path, _AddSlash(), include_in_schema=False))
 
     return app
