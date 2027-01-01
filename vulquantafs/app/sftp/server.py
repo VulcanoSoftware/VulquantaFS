@@ -35,9 +35,9 @@ from asyncssh.constants import (
     FXF_WRITE,
 )
 
-from vulquantafs.auth.basic import authenticate
+from vulquantafs.auth.basic import authenticate, without_blocking
 from vulquantafs.auth.user import AdminUser, ReadonlyUser, User
-from vulquantafs.config import Config
+from vulquantafs.config import Config, SFTPRateLimitConfig
 from vulquantafs.core import Client, Clients, Ops
 from vulquantafs.core.model import FileStat, TGFSDirectory
 from vulquantafs.errors import (
@@ -50,6 +50,8 @@ from vulquantafs.errors import (
 
 from .attrs import dir_attrs, file_attrs, root_attrs
 from .handles import HandleClosedError, ReadHandle, WriteHandle
+from .kex import is_post_quantum, report_negotiated
+from .login_limit import LoginLimiter
 from .paths import ResolvedPath, normalize, resolve
 
 logger = logging.getLogger(__name__)
@@ -114,18 +116,47 @@ class TGFSSSHServer(asyncssh.SSHServer):
     listed in ``vulquantafs.users`` so the readonly flag keeps applying.
     """
 
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, limiter: Optional[LoginLimiter] = None):
         self._config = config
+        self._limiter = limiter or LoginLimiter(SFTPRateLimitConfig())
         self._conn: Optional[asyncssh.SSHServerConnection] = None
+        self._username = ""
+        self._kex_algorithm: Optional[str] = None
 
     def connection_made(self, conn: asyncssh.SSHServerConnection) -> None:
         self._conn = conn
+        report_negotiated(conn, self._key_exchange_done)
+
+    def _key_exchange_done(self, algorithm: str) -> None:
+        # Long connections change keys regularly, nearly always the same way.
+        if algorithm != self._kex_algorithm:
+            self._kex_algorithm = algorithm
+            logger.info(
+                "SFTP connection from %s: key exchange %s (%s)",
+                self._client_addr(),
+                algorithm,
+                "post-quantum" if is_post_quantum(algorithm) else "not post-quantum",
+            )
 
     def connection_lost(self, exc: Optional[Exception]) -> None:
         if exc:
-            logger.debug("SFTP connection lost: %s", exc)
+            # A client without any algorithm in common ends up here as well,
+            # and its user would like to know why.
+            level = (
+                logging.INFO
+                if isinstance(exc, asyncssh.KeyExchangeFailed)
+                else logging.DEBUG
+            )
+            # The text may repeat what the client sent, which can be anything.
+            logger.log(
+                level,
+                "SFTP connection from %s lost: %s",
+                self._client_addr(),
+                ascii(str(exc)[:500]),
+            )
 
     def begin_auth(self, username: str) -> bool:
+        self._username = username
         if not self._config.vulquantafs.users:
             # No users configured means anonymous read-only access, the same
             # deal the HTTP side offers.
@@ -136,12 +167,28 @@ class TGFSSSHServer(asyncssh.SSHServer):
     def password_auth_supported(self) -> bool:
         return True
 
-    def validate_password(self, username: str, password: str) -> bool:
-        try:
-            user = authenticate(username, password)
-        except Exception as ex:
-            logger.info("SFTP password authentication failed for %s: %s", username, ex)
-            return False
+    def auth_completed(self) -> None:
+        if self._config.vulquantafs.users:
+            self._limiter.logged_in(self._client_addr(), self._username)
+
+    async def validate_password(self, username: str, password: str) -> bool:
+        async with self._limiter.attempt(self._client_addr(), username) as attempt:
+            if attempt is None:
+                logger.debug("SFTP password of %r refused: too many failures", username)
+                return False
+            try:
+                user = await without_blocking(authenticate, username, password)
+            except Exception as ex:
+                # The name comes from the client: quoted, so it cannot fake a
+                # line of its own in the log.
+                logger.info(
+                    "SFTP password authentication failed for %r from %s (%s)",
+                    username,
+                    self._client_addr(),
+                    type(ex).__name__,
+                )
+                return False
+            attempt.succeeded = True
         self._remember(user)
         return True
 
@@ -157,8 +204,12 @@ class TGFSSSHServer(asyncssh.SSHServer):
         if authorized_keys is None:
             return False
 
+        # This runs before the client has proven that it holds the private key;
+        # asyncssh checks the signature and only then lets it in.
         client_addr = self._client_addr()
-        if authorized_keys.validate(key, "", client_addr) is None:
+        if all(
+            entry.validate(key, "", client_addr) is None for entry in authorized_keys
+        ):
             logger.info("SFTP public key rejected for %s", username)
             return False
 
@@ -183,19 +234,38 @@ class TGFSSSHServer(asyncssh.SSHServer):
 
     def _load_authorized_keys(
         self, username: str
-    ) -> Optional[asyncssh.SSHAuthorizedKeys]:
+    ) -> Optional[List[asyncssh.SSHAuthorizedKeys]]:
         directory = self._config.vulquantafs.sftp.authorized_keys_dir
         if not directory:
             return None
 
         # The username is a config key, never a client-supplied string, but
         # keep it to a bare filename anyway so no path can be traversed.
-        path = os.path.join(directory, os.path.basename(username))
+        if os.path.basename(username) != username:
+            logger.info("No authorized_keys for %r: not a file name", username)
+            return None
+        path = os.path.join(directory, username)
         try:
-            return asyncssh.read_authorized_keys(path)
-        except (OSError, ValueError) as ex:
+            with open(path, encoding="utf-8", errors="replace") as file:
+                lines = file.read().splitlines()
+        except OSError as ex:
             logger.info("No usable authorized_keys for %s (%s): %s", username, path, ex)
             return None
+
+        # One by one, as OpenSSH does: a line that is damaged or has a key
+        # type or option asyncssh does not know must not disable the others.
+        keys = []
+        for number, line in enumerate(lines, 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            try:
+                keys.append(asyncssh.import_authorized_keys(line))
+            except Exception:
+                logger.warning(
+                    "Line %d of %s is not a usable public key; skipped", number, path
+                )
+        return keys
 
 
 class TGFSSFTPServer(asyncssh.SFTPServer):
@@ -761,8 +831,10 @@ def make_sftp_factory(
 
 
 def make_server_factory(config: Config) -> Callable[[], TGFSSSHServer]:
+    limiter = LoginLimiter(config.vulquantafs.sftp.rate_limit)
+
     def factory() -> TGFSSSHServer:
-        return TGFSSSHServer(config)
+        return TGFSSSHServer(config, limiter)
 
     return factory
 

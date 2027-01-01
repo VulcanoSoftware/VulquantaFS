@@ -45,32 +45,32 @@ class TestPasswordAuth:
 
         assert server.password_auth_supported() is True
 
-    def test_accepts_a_valid_password(self, mocker):
+    async def test_accepts_a_valid_password(self, mocker):
         mocker.patch(
             "vulquantafs.app.sftp.server.authenticate", return_value=AdminUser("admin")
         )
         server, conn = build_server(mocker, build_config(mocker))
 
-        assert server.validate_password("admin", "secret") is True
+        assert await server.validate_password("admin", "secret") is True
         assert remembered_user(conn).username == "admin"
 
-    def test_rejects_a_wrong_password(self, mocker):
+    async def test_rejects_a_wrong_password(self, mocker):
         mocker.patch(
             "vulquantafs.app.sftp.server.authenticate", side_effect=LoginFailed("nope")
         )
         server, conn = build_server(mocker, build_config(mocker))
 
-        assert server.validate_password("admin", "wrong") is False
+        assert await server.validate_password("admin", "wrong") is False
         conn.set_extra_info.assert_not_called()
 
-    def test_carries_the_readonly_flag(self, mocker):
+    async def test_carries_the_readonly_flag(self, mocker):
         mocker.patch(
             "vulquantafs.app.sftp.server.authenticate",
             return_value=ReadonlyUser("viewer"),
         )
         server, conn = build_server(mocker, build_config(mocker))
 
-        assert server.validate_password("viewer", "secret") is True
+        assert await server.validate_password("viewer", "secret") is True
         assert remembered_user(conn).readonly is True
 
 
@@ -137,7 +137,7 @@ class TestPublicKeyAuth:
 
         assert server.validate_public_key("admin", key.convert_to_public()) is False
 
-    def test_carries_the_readonly_flag(self, mocker, tmp_path, key):
+    async def test_carries_the_readonly_flag(self, mocker, tmp_path, key):
         (tmp_path / "viewer").write_text(key.export_public_key().decode())
         config = build_config(
             mocker,

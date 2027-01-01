@@ -1,7 +1,7 @@
 import logging
 import math
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from enum import Enum
 from typing import Dict, List, Literal, Optional, Self, TypedDict
 
@@ -565,6 +565,67 @@ class ServerConfig:
 
 
 @dataclass
+class SFTPRateLimitConfig:
+    """Limits on wrong passwords over SFTP, see ``app/sftp/login_limit.py``.
+
+    Zero for one of the two ``max_attempts`` switches that count off.
+    """
+
+    enabled: bool = True
+    max_attempts_per_ip: int = 20
+    max_attempts_per_user: int = 10
+    initial_backoff_s: float = 1.0
+    max_backoff_s: float = 30.0
+    lockout_s: float = 900.0
+    forget_failures_after_s: float = 900.0
+    max_tracked: int = 10000
+
+    @classmethod
+    def from_dict(cls, data: object) -> "SFTPRateLimitConfig":
+        if data is None:
+            return cls()
+        if isinstance(data, bool):
+            return cls(enabled=data)
+        if not isinstance(data, dict):
+            raise ValueError("sftp.rate_limit must be a mapping, true or false")
+        known = {f.name: f.default for f in fields(cls)}
+        for name, value in data.items():
+            where = f"sftp.rate_limit.{name}"
+            if name not in known:
+                raise ValueError(f"{where} is not a known setting")
+            if name == "enabled":
+                if not isinstance(value, bool):
+                    raise ValueError(f"{where} must be true or false")
+                continue
+            whole = isinstance(known[name], int)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int if whole else (int, float))
+                or not 0 <= value < 1e9
+            ):
+                kind = "a whole number" if whole else "a number"
+                raise ValueError(f"{where} must be {kind} from 0 up to a billion")
+        config = cls(**data)
+        if config.max_tracked < 1:
+            raise ValueError("sftp.rate_limit.max_tracked must be at least 1")
+        if config.max_backoff_s < config.initial_backoff_s:
+            raise ValueError(
+                "sftp.rate_limit.max_backoff_s must not be less than initial_backoff_s"
+            )
+        return config
+
+
+def _kex_algorithms(value: object) -> List[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(
+        isinstance(name, str) and name.strip() for name in value
+    ):
+        raise ValueError("sftp.kex_algorithms must be a list of algorithm names")
+    return [name.strip() for name in value]
+
+
+@dataclass
 class SFTPConfig:
     """Optional SFTP interface, served next to the HTTP/WebDAV surface.
 
@@ -600,6 +661,11 @@ class SFTPConfig:
     ``fast_readdir_min_files`` lets SFTP list large folders from metadata
     alone. Files without stored stats are listed without size or dates,
     which a client can still request with STAT/LSTAT. Zero disables it.
+
+    ``kex_algorithms`` are the key exchange algorithms to offer, in order
+    (empty: the post-quantum ones first, then the classical ones that
+    asyncssh offers by default). ``classical_kex_fallback: false`` leaves
+    only the post-quantum ones, which refuses clients that have none.
     """
 
     enabled: bool
@@ -618,6 +684,9 @@ class SFTPConfig:
     DEFAULT_FAST_READDIR_MIN_FILES = 256
 
     fast_readdir_min_files: int = DEFAULT_FAST_READDIR_MIN_FILES
+    kex_algorithms: List[str] = field(default_factory=list)
+    classical_kex_fallback: bool = True
+    rate_limit: SFTPRateLimitConfig = field(default_factory=SFTPRateLimitConfig)
 
     @property
     def upload_buffer_size_bytes(self) -> int:
@@ -660,6 +729,10 @@ class SFTPConfig:
                 f"got {fast_readdir_min_files}"
             )
 
+        classical_kex_fallback = data.get("classical_kex_fallback", True)
+        if not isinstance(classical_kex_fallback, bool):
+            raise ValueError("sftp.classical_kex_fallback must be true or false")
+
         return cls(
             enabled=bool(data.get("enabled", False)),
             host=str(data.get("host", "0.0.0.0")),  # noqa: S104
@@ -680,6 +753,9 @@ class SFTPConfig:
             ),
             max_ahead_gap_mb=max_ahead_gap_mb,
             fast_readdir_min_files=fast_readdir_min_files,
+            kex_algorithms=_kex_algorithms(data.get("kex_algorithms")),
+            classical_kex_fallback=classical_kex_fallback,
+            rate_limit=SFTPRateLimitConfig.from_dict(data.get("rate_limit")),
         )
 
 
