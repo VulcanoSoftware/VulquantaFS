@@ -410,13 +410,17 @@ class TestTwoServers:
         assert len(world.tokens.rotations) == 1
 
 
+def renewed(world, server):
+    return server.token() != OLD and world.tokens.active == ["x", server.token()]
+
+
 class TestTheLastDay:
     def test_renewed_just_before_it_expires(self, world, start, clock):
         world.tokens.add(OLD, days=1)
         clock.now = clock.now.replace(hour=23, minute=55)
         server = start()
         server.check()
-        assert server.token() in world.tokens.active
+        assert renewed(world, server)
         assert unharmed(world)
 
     def test_a_server_whose_clock_is_ahead_makes_the_same_claim(
@@ -448,7 +452,7 @@ class TestTheLastDay:
         if minutes > wait:
             clock.forward(seconds=1)
             server.check()
-            assert server.token() in world.tokens.active
+            assert renewed(world, server)
             assert unharmed(world)
 
     def test_gitlab_is_away_until_shortly_before(self, world, start, clock):
@@ -461,7 +465,7 @@ class TestTheLastDay:
         world.gitlab.down = None
         clock.forward(minutes=20)
         server.check()
-        assert server.token() in world.tokens.active
+        assert renewed(world, server)
 
     def test_the_daily_check_does_not_come_too_late(self, world, start, clock):
         world.tokens.add(OLD, days=2)
@@ -471,7 +475,7 @@ class TestTheLastDay:
         clock.forward(seconds=server.check())
         assert world.tokens.rotations == []
         server.check()
-        assert server.token() in world.tokens.active
+        assert renewed(world, server)
 
 
 def no_answer(when):
@@ -924,6 +928,32 @@ class TestWorker:
         await GitlabTokenWorker(server.rotator).first_look()
         assert time.monotonic() - began < 5
         go_on.set()
+
+    async def test_a_first_look_that_goes_on_is_not_disturbed(
+        self, world, start, monkeypatch
+    ):
+        world.tokens.add(OLD, days=5)
+        monkeypatch.setattr(rotation, "FIRST_LOOK_SECONDS", 0.05)
+        server = start()
+        look, going_on, at_once = server.rotator._look, threading.Event(), []
+        busy = threading.Semaphore(1)
+
+        def slow(*args):
+            at_once.append(busy.acquire(blocking=False))
+            going_on.wait(0.3)
+            busy.release()
+            return look(*args)
+
+        monkeypatch.setattr(server.rotator, "_look", slow)
+        worker = GitlabTokenWorker(server.rotator)
+        await worker.first_look()
+        worker.start()
+        async with asyncio.timeout(10):
+            while not renewed(world, server):
+                await asyncio.sleep(0.01)
+        await worker.stop()
+        assert len(at_once) >= 3
+        assert all(at_once)
 
     async def test_stopping_waits_for_a_renewal(self, world, start):
         world.tokens.add(OLD, days=5)

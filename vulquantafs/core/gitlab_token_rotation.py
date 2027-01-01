@@ -25,6 +25,7 @@ import asyncio
 import contextlib
 import logging
 import re
+import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 from typing import (
@@ -162,6 +163,8 @@ class GitlabTokenRotator:
         self._now = now
         self._warned: Dict[str, float] = {}
         self._expires: Dict[str, Optional[date]] = {}
+        # The first look may still be going on when the daily checks start.
+        self._checking = threading.Lock()
         # Set by the shutdown: start no renewal any more.
         self.stopping = False
         # GitLab may have revoked the old token, and the new one is not saved.
@@ -180,6 +183,10 @@ class GitlabTokenRotator:
         """Look at every token, and renew what is due unless told not to.
 
         Returns the seconds until the next check; never raises."""
+        with self._checking:
+            return self._check(renew)
+
+    def _check(self, renew: bool) -> float:
         complete = True
         for group in self._groups():
             if self.stopping:

@@ -162,17 +162,17 @@ To keep more, for example on a USB stick, choose **Compose** and **Keep log file
 | Directory | Where the files go, such as `/mnt/usb/vulquantafs-logs`. |
 | `LOG_SEPARATE_DISK` | Write nothing while the directory is not on a disk of its own. An unplugged stick leaves an ordinary directory behind, on the system's disk. |
 | `LOG_PERIOD` | When a new file starts: every hour, day or month, or only when it is full. In UTC. |
-| `LOG_SPLIT_MB` | A new file starts at this size too. |
+| `LOG_SPLIT_MB` | A new file starts at about this size too. At least 5. |
 | `LOG_GZIP_LEVEL` | Compression of finished files, `1` to `9`; `0` is none. |
 | `LOG_KEEP_DAYS` | Files whose last line is older are removed; `0` is no time limit. |
-| `LOG_MAX_TOTAL_MB` | The oldest files are removed before all of them together get larger. At least 5 times `LOG_SPLIT_MB`. |
+| `LOG_MAX_TOTAL_MB` | The oldest files are removed before all of them together get larger. At least 6 times `LOG_SPLIT_MB`. |
 
 Good to know:
 
 - The container runs [Vector](https://vector.dev), which reads the output through the Docker socket. Access to that socket is full access to Docker, so the container has no network, a read-only file system and almost no rights.
 - When the disk is unplugged or fails, VulquantaFS runs on. The log container says what is wrong in `docker logs vulquantafs-logs`, and looks every minute whether the disk is back. What is logged meanwhile is not added to the files later; Docker's own log still has the last of it.
-- In an extreme flood of output lines are left out, so that the files stay within their limits.
-- Only files named like `vulquantafs-2027-01-31_12-00-00.log` are ever removed from the directory.
+- In an extreme flood of output (more than `LOG_SPLIT_MB` in 5 seconds, or 1024 lines for each of those MB) parts of it are left out, so that the files stay within their limits.
+- Only files named like `vulquantafs-2027-01-31_12-00-00.log`, and the same with `.gz` or `.gz.part` behind it, are ever removed from the directory. Still, give the logs a directory of their own.
 - It is available for Docker, not for Podman.
 
 ---

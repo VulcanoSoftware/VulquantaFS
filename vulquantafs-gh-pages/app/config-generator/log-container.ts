@@ -29,9 +29,10 @@ export const LOG_DEFAULTS: Omit<LogSettings, "dir"> = {
 };
 
 export const LOG_MAX_SPLIT_MB = 1024;
-// Room for the file being written (twice: it can grow well past its size before
-// that is noticed), the one being compressed, and some to keep.
-export const LOG_MIN_PARTS = 5;
+// Less would leave too little room for an ordinary burst of output.
+export const LOG_MIN_SPLIT_MB = 5;
+// What ``sweep`` below keeps free, and some to keep.
+export const LOG_MIN_PARTS = 6;
 
 const VECTOR_IMAGE = "timberio/vector:0.64.0-alpine";
 
@@ -46,8 +47,8 @@ export const logSettingsError = (log: LogSettings): string | null => {
   if (log.dir.trim() === "") return "Fill in a directory for the log files";
   if (!/^(\/|[A-Za-z]:[\\/])/.test(log.dir.trim()))
     return "The directory for the log files must be a full path";
-  if (!whole(log.splitMb, 1, LOG_MAX_SPLIT_MB))
-    return `The size of one log file must be a whole number of MB from 1 to ${LOG_MAX_SPLIT_MB}`;
+  if (!whole(log.splitMb, LOG_MIN_SPLIT_MB, LOG_MAX_SPLIT_MB))
+    return `The size of one log file must be a whole number of MB from ${LOG_MIN_SPLIT_MB} to ${LOG_MAX_SPLIT_MB}`;
   if (!whole(log.keepDays, 0, 36500))
     return "The number of days must be a whole number, 0 for no time limit";
   if (!whole(log.maxTotalMb, LOG_MIN_PARTS * log.splitMb, 1e9))
@@ -55,13 +56,22 @@ export const logSettingsError = (log: LogSettings): string | null => {
   return null;
 };
 
-// Run by Vector every 5 seconds. Prints the file to write to, as JSON.
-const TIDY = String.raw`
+// For both scripts below. Our own files only, whatever else is in the directory.
+const COMMON = String.raw`
 cd "$LOG_DIR" || exit 1
 say() { echo "logs: $*" > "$LOG_MESSAGES"; }
-mb=1048576
 now=$(date -u +%s)
+last= current=
+[ ! -f "$LOG_STATE" ] || read -r last current < "$LOG_STATE"
+ours() {
+  name=$LOG_NAME-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9]-[0-9][0-9]-[0-9][0-9].log
+  find . -maxdepth 1 -type f '(' -name "$name" -o -name "$name.gz" -o -name "$name.gz.part" ')' ! -name "$current" -exec stat -c '%n %s %Y' {} +
+}
+`.trim();
 
+// Run by Vector every 5 seconds, which ends it when it takes longer than that.
+// Prints the file to write to, as JSON.
+const TIDY = String.raw`
 # The disk is gone or read-only: start over, which waits for it to return.
 if ! (: > .write-test && rm .write-test) 2> /dev/null; then
   say "cannot write to the log directory any more"
@@ -71,41 +81,41 @@ fi
 
 # A new file for every period, and when the current one is large enough.
 period=$(date -u "+$LOG_PERIOD")
-last= current= changed=
-[ ! -f "$LOG_STATE" ] || read -r last current < "$LOG_STATE"
+changed=
 size=$(stat -c %s "$current" 2> /dev/null || echo 0)
-if [ "$period" != "$last" ] || [ "$size" -ge $((LOG_SPLIT_MB * mb)) ]; then
+if [ "$period" != "$last" ] || [ "$size" -ge $((LOG_SPLIT_MB * 1048576)) ]; then
   current=$LOG_NAME-$(date -u +%Y-%m-%d_%H-%M-%S).log
   echo "$period $current" > "$LOG_STATE"
   changed=1
 fi
 echo "{\"current\": \"$current\"}"
 
-# Our own files only, whatever else is in the directory.
-day='[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
-ours() { find . -maxdepth 1 -type f -name "$LOG_NAME-$day.log$1" ! -name "$current" -exec stat -c '%n %s %Y' {} +; }
-
-# What is over the limit, oldest first, and what is too old. Kept free: room
-# for the current file, and for the compressed copy of the last one.
+# What is over the limit, oldest first, and what is too old. Kept free: three
+# times the size of a file for the current one, which can grow by two more
+# before this runs again, and once for a compressed copy in the making.
 sweep() {
-  room=$((LOG_MAX_TOTAL_MB - 2 * LOG_SPLIT_MB))
+  room=$((LOG_MAX_TOTAL_MB - 3 * LOG_SPLIT_MB))
   [ "$LOG_GZIP_LEVEL" -eq 0 ] || room=$((room - LOG_SPLIT_MB))
-  ours '*' | sort -r | awk -v room="$room" -v days="$LOG_KEEP_DAYS" -v now="$now" '
+  ours | sort -r | awk -v room="$room" -v days="$LOG_KEEP_DAYS" -v now="$now" '
     { used += $2 }
     used > room * 1048576 || (days > 0 && now - $3 > days * 86400) { print $1 }
   ' | while read -r file; do rm -f "$file"; done
 }
 [ -z "$changed" ] && [ $((now % 60)) -ge 5 ] || sweep
+`.trim();
 
-# One finished file at a time. A minute old: nothing is written to it any more.
-[ "$LOG_GZIP_LEVEL" -gt 0 ] || exit 0
-file=$(ours '' | sort | awk -v now="$now" 'now - $3 >= 60 { print $1; exit }')
+// Compresses one finished file, however long that takes: run by a loop of its
+// own, so never twice at the same time.
+const PACK = String.raw`
+# A minute old: nothing is written to it any more.
+file=$(ours | sort | awk -v now="$now" '$1 ~ /\.log$/ && now - $3 >= 60 { print $1; exit }')
 [ -n "$file" ] || exit 0
-if gzip "-$LOG_GZIP_LEVEL" -c "$file" > "$file.gz.part" && touch -r "$file" "$file.gz.part"; then
+if gzip "-$LOG_GZIP_LEVEL" -c "$file" > "$file.gz.part" && touch -r "$file" "$file.gz.part" 2> /dev/null; then
   mv "$file.gz.part" "$file.gz" && rm -f "$file"
 else
   rm -f "$file.gz.part"
-  say "could not compress $file"
+  # Not when it was removed meanwhile, for the limits.
+  [ ! -e "$file" ] || say "could not compress $file"
 fi
 `.trim();
 
@@ -143,12 +153,17 @@ transforms:
       } else {
         abort
       }
-  # A flood of output cannot outrun tidy.sh: at 200 bytes a line, one file's
-  # size in the time between two runs.
+      # Pieces of at most 1 KB, so that counting them limits the bytes.
+      file = .file
+      . = map_values(chunks(string!(.message) + "\n", 1024)) -> |piece| {
+        {"file": file, "message": piece}
+      }
+  # A flood of output cannot outrun tidy.sh: one file's size between two runs,
+  # and as much again that was saved up before.
   calm:
     type: throttle
     inputs: [lines]
-    threshold: $((LOG_SPLIT_MB * 5000))
+    threshold: $((LOG_SPLIT_MB * 1024))
     window_secs: 5
 enrichment_tables:
   state:
@@ -162,6 +177,7 @@ sinks:
     path: "/logs/{{ file }}"
     idle_timeout_secs: 5
     encoding: {codec: text}
+    framing: {method: bytes}
 `.trim();
 
 // The start of the container: one script, so that the compose file is all there
@@ -185,7 +201,12 @@ fi
 (: > /logs/.write-test && rm /logs/.write-test) 2> /dev/null || wait_for_disk "cannot write to $LOG_HOST_DIR"
 export LOG_DIR=/logs LOG_STATE=/run/current LOG_MESSAGES=/proc/1/fd/2
 cat > /run/tidy.sh <<'END'
+${COMMON}
 ${TIDY}
+END
+cat > /run/pack.sh <<'END'
+${COMMON}
+${PACK}
 END
 sh /run/tidy.sh > /dev/null
 read -r period first < /run/current
@@ -193,6 +214,7 @@ started=$(date +%s)
 cat > /run/vector.yaml <<END
 ${VECTOR_CONFIG}
 END
+[ "$LOG_GZIP_LEVEL" -eq 0 ] || while sleep 5; do sh /run/pack.sh; done &
 exec vector --config /run/vector.yaml
 `.trim();
 
