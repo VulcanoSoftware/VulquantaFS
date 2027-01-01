@@ -113,8 +113,8 @@ class _Counter:
 
     def failed(self, key: str, other: str) -> None:
         # Older failures can have expired while this password was checked.
-        record = self._find(key)
-        assert record is not None  # begin() made it, and it is being checked
+        self._find(key)
+        record = self._records[key]
         self._records.move_to_end(key)
         record.failures[other] = record.failures.get(other, 0) + 1
         now = self._clock()
