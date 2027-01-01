@@ -978,6 +978,35 @@ class TestWorker:
         # The next token was not begun with any more.
         assert server.token(1) == "glpat-other"
 
+    async def test_stopped_while_the_request_waits_for_its_turn(
+        self, world, start, path, monkeypatch
+    ):
+        world.tokens.add(OLD, days=5)
+        waiting, go_on = threading.Event(), threading.Event()
+        acquire = gitlab_throttle.GitlabRequestGate.acquire
+
+        def slow(gate, **options):
+            if server.rotator.renewing:
+                waiting.set()
+                go_on.wait(10)
+            return acquire(gate, **options)
+
+        monkeypatch.setattr(gitlab_throttle.GitlabRequestGate, "acquire", slow)
+        server = start()
+        worker = GitlabTokenWorker(server.rotator)
+        worker.start()
+        assert await asyncio.to_thread(waiting.wait, 10)
+        worker.admit_no_more()
+        go_on.set()
+        await worker.finish()
+        assert world.tokens.rotations == []
+        # Nothing was sent, so the next start need not wait for an outcome.
+        assert json.loads(path.read_text())["attempts"] == {}
+        again = start()
+        again.check()
+        assert again.token() in world.tokens.active
+        assert unharmed(world)
+
     async def test_nothing_to_wait_for_at_the_end(self, world, start, caplog):
         worker = GitlabTokenWorker(start().rotator)
         await worker.finish()

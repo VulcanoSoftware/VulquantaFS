@@ -47,7 +47,7 @@ services:
 
 systemd needs `TimeoutStopSec=30` in the unit for the same reason.
 
-One thing may take longer than `shutdown_timeout_s`: a [GitLab access token](./gitlab-tokens.md) that is being renewed at that very moment. No renewal starts after the signal, but one already sent is waited for, because GitLab's answer holds the only copy of the new token. This normally takes a second, and up to a minute when GitLab is slow; the log says so. Only a stop grace period longer than that minute (`stop_grace_period: 90s`) covers the slowest case.
+One thing may take longer than `shutdown_timeout_s`: a [GitLab access token](./gitlab-tokens.md) that is being renewed at that very moment. No renewal starts after the signal, but one already sent is waited for, because GitLab's answer holds the only copy of the new token. This normally takes a second, and longer when GitLab is slow; the log says so. The wait ends when GitLab sends nothing for a minute, so it has no fixed maximum. A longer stop grace period (such as `stop_grace_period: 90s`) makes it less likely that the token is lost, but no period rules it out.
 
 ## Startup report
 

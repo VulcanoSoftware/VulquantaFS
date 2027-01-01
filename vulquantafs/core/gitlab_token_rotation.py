@@ -485,7 +485,7 @@ class GitlabTokenRotator:
                     )
                 except _Unclear:
                     raise
-                except _Later:  # refused by the rate limit: nothing happened
+                except _Later:  # not sent, or refused by the rate limit
                     store.cancel(token)
                     raise
                 if answer.status in (200, 201):
@@ -583,6 +583,9 @@ class GitlabTokenRotator:
             faults.gate_sync(
                 "gitlab", f"{method} request", requests.exceptions.ConnectionError
             )
+            # Only now: waiting for a turn above may have taken a while.
+            if unclear and self.stopping:
+                raise _Later("the renewal was postponed")
             with api.session.request(
                 method,
                 f"{config.base_url}/api/v4{path}",
