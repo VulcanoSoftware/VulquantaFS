@@ -11,6 +11,17 @@ import {
 } from "@mui/material";
 import { useEffect, useState } from "react";
 import { ConfigTextField } from "./ConfigTextField";
+import {
+  composeText,
+  ENGINE_LOG_FILES,
+  ENGINE_LOG_MB,
+  engineLogYaml,
+  LOG_DEFAULTS,
+  logContainerYaml,
+  LogSettings,
+  logSettingsError,
+} from "../log-container";
+import { LogFilesField } from "./LogFilesField";
 import { DOCKERHUB_HAS_TAG, IMAGE_TAG, IS_PREVIEW_IMAGE } from "../../lib/coordinates";
 
 type PathStyle = "unix" | "windows";
@@ -50,6 +61,9 @@ const defaultHostPath = (style: PathStyle, dirName: string): string =>
     ? `C:\\Users\\user\\${dirName}`
     : `/home/user/${dirName}`;
 
+const defaultLogDir = (style: PathStyle): string =>
+  style === "windows" ? "D:\\vulquantafs-logs" : "/mnt/usb/vulquantafs-logs";
+
 const saveTextFile = (name: string, text: string) => {
   const url = URL.createObjectURL(new Blob([text], { type: "text/yaml" }));
   const a = document.createElement("a");
@@ -86,9 +100,14 @@ export function DockerRunPanel({
   // The image runs as the unprivileged "vulquantafs" user; root is an opt-in
   // override for host directories it cannot read or write.
   const [asRoot, setAsRoot] = useState(false);
-  // Not for a detached run: its output goes to the engine's logs, so there is
-  // nothing to tee. A compose file does the same inside the container.
+  // Attached runs only: a detached container's output goes to the engine's
+  // logs, so there is nothing to tee.
   const [logToFile, setLogToFile] = useState(false);
+  const [logFiles, setLogFiles] = useState(false);
+  const [log, setLog] = useState<LogSettings>({
+    dir: defaultLogDir("unix"),
+    ...LOG_DEFAULTS,
+  });
   // Off by default: logs the memory use every minute and, when it grows
   // large, what holds it. Only useful while chasing a memory problem.
   const [memoryMonitor, setMemoryMonitor] = useState(false);
@@ -103,6 +122,7 @@ export function DockerRunPanel({
     if (window.navigator.userAgent.includes("Windows")) {
       setPathStyle("windows");
       setHostPath(defaultHostPath("windows", hostDirName));
+      setLog((current) => ({ ...current, dir: defaultLogDir("windows") }));
     }
   }, [hostDirName]);
 
@@ -110,6 +130,7 @@ export function DockerRunPanel({
     if (!style) return;
     setPathStyle(style);
     setHostPath(defaultHostPath(style, hostDirName));
+    setLog((current) => ({ ...current, dir: defaultLogDir(style) }));
   };
 
   const uniquePorts = Array.from(new Set(ports.filter((p) => p > 0)));
@@ -120,13 +141,19 @@ export function DockerRunPanel({
     ? memoryLimit.trim().toLowerCase()
     : null;
 
-  const canLogToFile = variant === "compose" || !detached;
+  // Compose only: a second container writes the log files.
+  const composeLogs = variant === "compose" && engine === "docker" && logFiles;
+  const logError = composeLogs ? logSettingsError(log) : null;
 
   const runCommand = [
     `${engine} run`,
     detached ? "-d --restart unless-stopped" : "-it",
     "--pull=always",
     `--name ${containerName}`,
+    // Without a limit the engine keeps all output there ever was.
+    engine === "podman"
+      ? `--log-driver=k8s-file --log-opt max-size=${ENGINE_LOG_MB}m`
+      : `--log-driver=json-file --log-opt max-size=${ENGINE_LOG_MB}m --log-opt max-file=${ENGINE_LOG_FILES}`,
     ...(asRoot ? ["--user root"] : []),
     ...(memory ? [`--memory=${memory} --memory-swap=${memory}`] : []),
     "-e MALLOC_ARENA_MAX=2",
@@ -150,6 +177,14 @@ export function DockerRunPanel({
     ...(asRoot ? ["    user: root"] : []),
     "    pull_policy: always",
     "    restart: unless-stopped",
+    ...(composeLogs && !logError
+      ? [
+          "    depends_on:",
+          `      ${containerName}-logs:`,
+          "        condition: service_healthy",
+        ]
+      : []),
+    ...engineLogYaml(engine),
     ...(memory
       ? [`    mem_limit: ${memory}`, `    memswap_limit: ${memory}`]
       : []),
@@ -167,17 +202,8 @@ export function DockerRunPanel({
       : []),
     ...envVars.map((name) => `      ${name}: \${${name}}`),
     "    volumes:",
-    `      - "${hostPath}:${dataDir}"`,
-    // "exec" and not a pipe: the server itself has to get the stop signal,
-    // which a shell in front of it would keep, or it is killed half-way.
-    ...(logToFile
-      ? [
-          "    command:",
-          "      - bash",
-          "      - -c",
-          `      - 'exec python main.py > >(tee -a "${dataDir}/${LOG_FILE}") 2>&1'`,
-        ]
-      : []),
+    `      - ${composeText(`${hostPath}:${dataDir}`)}`,
+    ...(composeLogs && !logError ? logContainerYaml(containerName, log) : []),
     "",
   ].join("\n");
 
@@ -341,7 +367,7 @@ export function DockerRunPanel({
           label="Also record where memory is allocated (slower, for diagnosing a leak)"
         />
       )}
-      {canLogToFile && (
+      {variant === "run" && !detached && (
         <>
           <FormControlLabel
             label="Log to txt file"
@@ -354,21 +380,29 @@ export function DockerRunPanel({
             }
             sx={{ mb: 1 }}
           />
-          {logToFile && variant === "run" && (
+          {logToFile && (
             <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
               Pipes the container output through <code>tee</code> into
               <code> {LOG_FILE}</code> in the directory the command runs
-              from; the log still shows in the terminal.
-            </Typography>
-          )}
-          {logToFile && variant === "compose" && (
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-              Also writes the output to <code>{LOG_FILE}</code> in the directory
-              of config.yaml; <code>{engine} logs</code> keeps working. Every
-              start adds to the file, so empty it now and then.
+              from; the log still shows in the terminal. The file has no size
+              limit: choose compose for log files that are split and cleaned up.
             </Typography>
           )}
         </>
+      )}
+      {variant === "compose" && engine === "docker" && (
+        <LogFilesField
+          enabled={logFiles}
+          onEnabledChange={setLogFiles}
+          log={log}
+          onChange={(change) => setLog((current) => ({ ...current, ...change }))}
+          error={logError}
+        />
+      )}
+      {variant === "compose" && engine === "podman" && (
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+          Writing the log to files of your own is available for Docker only.
+        </Typography>
       )}
       <Box
         sx={{

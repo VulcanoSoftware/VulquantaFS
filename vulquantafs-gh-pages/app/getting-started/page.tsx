@@ -433,7 +433,8 @@ export default function GettingStarted() {
                   style={{ marginBottom: "24px" }}
                 >
                   <code className="text-sm text-slate-300 block break-all">
-                    docker run -it -v {dockerConfig.mountedVolume}
+                    docker run -it --log-driver=json-file --log-opt max-size=10m --log-opt
+                    max-file=3 -v {dockerConfig.mountedVolume}
                     :/home/vulquantafs/.vulquantafs -p {dockerConfig.vulquantafsPort}:
                     {dockerConfig.vulquantafsPort}
                     {dockerConfig.sftpEnabled

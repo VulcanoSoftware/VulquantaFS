@@ -57,8 +57,14 @@ the fact on the commits that shipped them.
   `token_rotation: {enabled: false}` for a token that is also used elsewhere, or
   by several servers. The config generator has a switch for it. See the GitLab
   access tokens guide.
-- The config generator can write the output to a txt file with Docker Compose
-  too, not only with `docker run`.
+- The config generator can add a log container (Vector) to the Docker Compose
+  file, which keeps log files in a directory of your choice, such as a USB
+  stick. When a new file starts, compression, how long files are kept and how
+  large they get together are all adjustable, and nothing is written while the
+  stick is not connected. See the deployment guide.
+- The commands and compose files of the config generator and the guides limit
+  what Docker or Podman keeps of the output, 3 files of 10 MB for Docker. It was
+  unlimited before: **add the `logging` lines to an existing compose file**.
 
 - A memory dump now lists the largest buffers with what holds each one (and,
   while tracing, where it was allocated), so retained upload buffers can be

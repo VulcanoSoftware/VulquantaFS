@@ -82,6 +82,7 @@ docker run -d \
   --name vulquantafs \
   --restart unless-stopped \
   --memory=3g --memory-swap=3g \
+  --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
   -p 1900:1900 \
   -p 2222:2222 \
   -e MALLOC_ARENA_MAX=2 \
@@ -115,6 +116,11 @@ services:
     restart: unless-stopped
     mem_limit: 3g
     memswap_limit: 3g
+    logging:          # Docker keeps all output without this
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
     ports:
       - "1900:1900"   # WebDAV & Manager API
       - "2222:2222"   # SFTP
@@ -129,6 +135,11 @@ services:
     image: <namespace>/vulquantafs-fe:latest
     container_name: vulquantafs-fe
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
     ports:
       - "8080:80"
     depends_on:
@@ -140,16 +151,29 @@ Store your passphrase in a `.env` file alongside `docker-compose.yml`:
 VULQUANTAFS_MASTER_PASSPHRASE=your-secure-random-passphrase
 ```
 
-`docker compose logs -f vulquantafs` shows the output. To keep it in a file as well, add this to the `vulquantafs` service (the config generator has it as **Log to txt file**):
+### Log files
 
-```yaml
-    command:
-      - bash
-      - -c
-      - 'exec python main.py > >(tee -a "/home/vulquantafs/.vulquantafs/vulquantafslog.txt") 2>&1'
-```
+`docker compose logs -f vulquantafs` shows the output. Docker keeps all of it unless told otherwise, which fills the disk in the end. The `logging` lines above limit that to 3 files of 10 MB for each container; use them (or `--log-opt`) for every container you run.
 
-The file is in the data directory on the host. Every start adds to it, so empty it now and then. Keep the `exec`: without it the server does not get the stop signal, and is killed instead of [shutting down in order](./resources-and-shutdown.md#graceful-shutdown).
+To keep more, for example on a USB stick, choose **Compose** and **Keep log files in a directory of your choice** in the [config generator](https://vulcanosoftware.github.io/VulquantaFS/config-generator/). It adds a second container, `vulquantafs-logs`, to the same file, so `docker compose up -d` still starts everything. Its settings are in the form, and under `environment` in the file:
+
+| Setting | Meaning |
+| :--- | :--- |
+| Directory | Where the files go, such as `/mnt/usb/vulquantafs-logs`. |
+| `LOG_SEPARATE_DISK` | Write nothing while the directory is not on a disk of its own. An unplugged stick leaves an ordinary directory behind, on the system's disk. |
+| `LOG_PERIOD` | When a new file starts: every hour, day or month, or only when it is full. In UTC. |
+| `LOG_SPLIT_MB` | A new file starts at this size too. |
+| `LOG_GZIP_LEVEL` | Compression of finished files, `1` to `9`; `0` is none. |
+| `LOG_KEEP_DAYS` | Files whose last line is older are removed; `0` is no time limit. |
+| `LOG_MAX_TOTAL_MB` | The oldest files are removed before all of them together get larger. At least 5 times `LOG_SPLIT_MB`. |
+
+Good to know:
+
+- The container runs [Vector](https://vector.dev), which reads the output through the Docker socket. Access to that socket is full access to Docker, so the container has no network, a read-only file system and almost no rights.
+- When the disk is unplugged or fails, VulquantaFS runs on. The log container says what is wrong in `docker logs vulquantafs-logs`, and looks every minute whether the disk is back. What is logged meanwhile is not added to the files later; Docker's own log still has the last of it.
+- In an extreme flood of output lines are left out, so that the files stay within their limits.
+- Only files named like `vulquantafs-2027-01-31_12-00-00.log` are ever removed from the directory.
+- It is available for Docker, not for Podman.
 
 ---
 

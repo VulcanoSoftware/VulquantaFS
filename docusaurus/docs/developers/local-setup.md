@@ -118,6 +118,7 @@ To run your locally built VulquantaFS container with your local configuration an
 docker run -d \
   --name vulquantafs-local \
   --memory=3g --memory-swap=3g \
+  --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
   -e MALLOC_ARENA_MAX=2 \
   -p 1900:1900 \
   -p 2222:2222 \
