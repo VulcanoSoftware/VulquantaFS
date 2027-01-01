@@ -1,7 +1,6 @@
 from typing import Optional
-
-from asgidav.member import Member
 from vulquantafs.app.fs_cache import FSCache, gfc
+from asgidav.member import Member
 
 
 class MockMember(Member):

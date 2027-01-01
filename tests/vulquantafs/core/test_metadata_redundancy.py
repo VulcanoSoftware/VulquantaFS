@@ -9,10 +9,12 @@ once it returns.
 
 from typing import Dict, cast
 
-from tests.fakes.store import FakeStore
+import pytest
+
 from vulquantafs.config import Config
 from vulquantafs.core.client import Client
 from vulquantafs.reqres import FileMessageFromBuffer
+from tests.fakes.store import FakeStore
 
 
 async def settled_initial_push(client) -> None:

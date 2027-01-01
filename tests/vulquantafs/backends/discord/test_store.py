@@ -1,8 +1,9 @@
 """DiscordStore on a fake bot: overflow, partitioning, retries, deletion."""
 
-import asyncio
 from dataclasses import dataclass, field
+import asyncio
 from typing import AsyncIterator, Dict, List, Optional
+from unittest.mock import AsyncMock
 
 import aiohttp
 import discord

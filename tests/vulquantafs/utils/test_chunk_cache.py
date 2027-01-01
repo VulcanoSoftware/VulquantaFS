@@ -1,3 +1,4 @@
+import pytest
 
 from vulquantafs.utils.chunk_cache import (
     ChunkCache,

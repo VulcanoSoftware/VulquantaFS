@@ -1,10 +1,9 @@
+import pytest
 import os
 
-import pytest
-
-from vulquantafs.core.client import Client
-from vulquantafs.core.model import TGFSDirectory, TGFSFileDesc, TGFSFileRef
 from vulquantafs.core.ops import Ops
+from vulquantafs.core.client import Client
+from vulquantafs.core.model import TGFSDirectory, TGFSFileRef, TGFSFileDesc
 from vulquantafs.errors import FileOrDirectoryDoesNotExist, InvalidPath
 
 
@@ -94,9 +93,10 @@ class TestOps:
         def find_dir_side_effect(name):
             if name == "dir1":
                 return mock_subdir1
-            if name == "dir2":
+            elif name == "dir2":
                 return mock_subdir2
-            raise FileOrDirectoryDoesNotExist(name)
+            else:
+                raise FileOrDirectoryDoesNotExist(name)
 
         mock_root_directory.find_dir.side_effect = find_dir_side_effect
         mock_subdir1.find_dir.side_effect = find_dir_side_effect

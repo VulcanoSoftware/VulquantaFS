@@ -10,7 +10,8 @@ import asyncio
 import json
 from typing import cast
 
-from tests.fakes.store import FakeStore
+import pytest
+
 from vulquantafs.backends.base import IStore
 from vulquantafs.core.api import DirectoryApi, FileApi, FileDescApi, MetaDataApi
 from vulquantafs.core.backfill import BackfillReport, backfill_file
@@ -28,6 +29,7 @@ from vulquantafs.core.repository.impl import (
     StoreFileContentRepository,
 )
 from vulquantafs.reqres import FileMessageFromBuffer, Replica
+from tests.fakes.store import FakeStore
 
 
 class Stack:

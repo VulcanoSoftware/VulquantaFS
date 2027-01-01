@@ -26,6 +26,7 @@ from vulquantafs.core.model import (
     TGFSMetadata,
 )
 from vulquantafs.core.replication import ReplicationQueue, ReplicationWorker
+from vulquantafs.core.repository.impl.fd import store_msg
 from vulquantafs.core.repository.impl.fd.store_msg import StoreFDRepository
 from vulquantafs.core.repository.impl.file_content import (
     Layout,

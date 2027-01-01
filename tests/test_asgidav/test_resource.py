@@ -1,7 +1,5 @@
-from typing import AsyncIterator
-
 import pytest
-
+from typing import AsyncIterator
 from .common import MockResource as _MockResource
 
 

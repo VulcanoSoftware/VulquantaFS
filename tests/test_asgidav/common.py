@@ -1,5 +1,4 @@
-from typing import AsyncIterator, Dict, Mapping, Optional, Tuple
-
+from typing import AsyncIterator, Mapping, Optional, Tuple, Dict
 from asgidav.folder import Folder
 from asgidav.member import Member
 from asgidav.resource import Resource

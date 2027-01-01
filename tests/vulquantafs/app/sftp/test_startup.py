@@ -4,7 +4,6 @@ from unittest.mock import Mock
 
 import asyncssh
 import pytest
-
 from vulquantafs.app.sftp import start_sftp_server
 from vulquantafs.app.sftp.host_key import load_or_create_host_key
 from vulquantafs.config import SFTPConfig

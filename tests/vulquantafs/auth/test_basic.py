@@ -1,5 +1,4 @@
 import pytest
-
 from vulquantafs.errors.vulquantafs import LoginFailed
 
 

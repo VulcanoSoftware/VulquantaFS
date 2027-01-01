@@ -1,13 +1,12 @@
-import asyncio
-from unittest.mock import AsyncMock, Mock
-
 import pytest
+from unittest.mock import Mock, AsyncMock
+import asyncio
+
 import telethon.types as tlt
 from telethon.errors import MessageNotModifiedError, RPCError
 
-from vulquantafs.backends.telegram.interface import TDLibApi
-from vulquantafs.backends.telegram.store import TelegramStore
 from vulquantafs.config import TransferConfig
+from vulquantafs.backends.telegram.store import TelegramStore
 from vulquantafs.errors import (
     MessageNotFound,
     NoPinnedMessage,
@@ -16,7 +15,6 @@ from vulquantafs.errors import (
 )
 from vulquantafs.reqres import (
     DeleteMessagesReq,
-    Document,
     DownloadFileReq,
     DownloadFileResp,
     EditMessageTextReq,
@@ -27,8 +25,10 @@ from vulquantafs.reqres import (
     SearchMessageReq,
     SendMessageResp,
     SendTextReq,
+    Document,
     SentFileMessage,
 )
+from vulquantafs.backends.telegram.interface import TDLibApi
 
 
 class TestTelegramStore:

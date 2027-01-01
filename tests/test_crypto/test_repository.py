@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import List
+from typing import List, Optional
 
 import pytest
 
@@ -401,7 +401,7 @@ async def test_plaintext_with_vulquantafs_prefix_short_fails_loudly() -> None:
 async def test_encrypt_names_replaces_name_passed_to_inner_save() -> None:
     """When ``encrypt_names`` is on, the inner repo must never receive the
     plaintext document name -- only the obfuscated form."""
-    from vulquantafs.crypto.names import NAME_PREFIX, decrypt_name, derive_name_key
+    from vulquantafs.crypto.names import NAME_PREFIX, derive_name_key, decrypt_name
 
     repo = _make_repo(encrypt_names=True)
     inner: _InMemoryRepo = repo._inner  # type: ignore[assignment]

@@ -5,10 +5,9 @@ from typing import List, Optional, Sequence, cast
 
 import pytest
 
-from vulquantafs.backends.telegram import broker as mb
-from vulquantafs.backends.telegram.interface import ITDLibClient, TDLibApi
-from vulquantafs.backends.telegram.store import TelegramStore
 from vulquantafs.config import TransferConfig
+from vulquantafs.backends.telegram.store import TelegramStore
+from vulquantafs.backends.telegram import broker as mb
 from vulquantafs.reqres import (
     Document,
     DownloadFileReq,
@@ -16,6 +15,7 @@ from vulquantafs.reqres import (
     GetMessagesResp,
     MessageResp,
 )
+from vulquantafs.backends.telegram.interface import ITDLibClient, TDLibApi
 from vulquantafs.utils.chunk_cache import ChunkCache
 from vulquantafs.utils.message_cache import global_message_cache
 

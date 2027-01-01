@@ -1,4 +1,4 @@
-from vulquantafs.auth.user import AdminUser, ReadonlyUser, User
+from vulquantafs.auth.user import User, ReadonlyUser, AdminUser
 
 
 class TestUser:

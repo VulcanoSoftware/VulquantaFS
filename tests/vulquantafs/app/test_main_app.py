@@ -1,7 +1,6 @@
 import pytest
 from fastapi.testclient import TestClient
-
-from vulquantafs.app import READONLY_METHODS, cors, create_app
+from vulquantafs.app import create_app, cors, READONLY_METHODS
 from vulquantafs.config import Config
 from vulquantafs.core.client import Client
 

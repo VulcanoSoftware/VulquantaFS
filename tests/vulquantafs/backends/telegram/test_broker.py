@@ -6,8 +6,8 @@ import pytest
 
 from vulquantafs.backends.telegram import broker as mb
 from vulquantafs.backends.telegram.broker import MessageBroker
-from vulquantafs.backends.telegram.interface import ITDLibClient, TDLibApi
 from vulquantafs.reqres import GetMessagesResp, MessageResp
+from vulquantafs.backends.telegram.interface import ITDLibClient, TDLibApi
 from vulquantafs.utils.message_cache import channel_cache, global_message_cache
 
 

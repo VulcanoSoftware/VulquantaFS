@@ -4,6 +4,7 @@ from typing import Any, Dict
 
 import pytest
 
+from vulquantafs.app.http_protocol import InterimProtocol
 from main import (
     create_clients,
     create_store_factory,
@@ -12,7 +13,6 @@ from main import (
     run_server,
     start_replication_workers,
 )
-from vulquantafs.app.http_protocol import InterimProtocol
 from vulquantafs.config import Config
 from vulquantafs.core.replication import ReplicationQueue
 from vulquantafs.netproxy import NetworkConfig

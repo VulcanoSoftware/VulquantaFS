@@ -1,5 +1,4 @@
 import pytest
-
 from vulquantafs.app.sftp.paths import ResolvedPath, normalize, resolve
 
 

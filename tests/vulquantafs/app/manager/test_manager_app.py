@@ -1,6 +1,5 @@
 import pytest
 from fastapi.testclient import TestClient
-
 from vulquantafs.app.manager.app import create_manager_app
 from vulquantafs.backends.base import StoreCapabilities
 from vulquantafs.config import Config

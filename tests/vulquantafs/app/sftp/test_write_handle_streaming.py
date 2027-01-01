@@ -14,6 +14,7 @@ import logging
 import os
 import random
 import resource
+import tempfile
 import tracemalloc
 from unittest.mock import Mock
 

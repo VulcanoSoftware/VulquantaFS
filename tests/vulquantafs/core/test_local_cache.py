@@ -15,7 +15,6 @@ from typing import cast
 
 import pytest
 
-from tests.fakes.store import FakeStore
 from vulquantafs.backends.base import IStore
 from vulquantafs.config import CacheConfig
 from vulquantafs.core.api import DirectoryApi, FileApi, FileDescApi, MetaDataApi
@@ -37,6 +36,7 @@ from vulquantafs.core.repository.impl import (
 )
 from vulquantafs.crypto.repository import EncryptingFileContentRepository
 from vulquantafs.reqres import FileMessageFromBuffer
+from tests.fakes.store import FakeStore
 
 BLOCK = 64 * 1024  # the smallest block the config accepts
 

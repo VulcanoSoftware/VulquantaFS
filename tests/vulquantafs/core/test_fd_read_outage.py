@@ -24,10 +24,10 @@ import pytest
 from tests.fakes.store import FakeMessage, FakeStore
 from vulquantafs.core.mirror import MirrorGroup, MirrorStore
 from vulquantafs.core.model import TGFSDirectory, TGFSFileDesc, TGFSFileVersion
-from vulquantafs.core.repository.impl import file_content
 from vulquantafs.core.repository.impl.fd import store_msg
 from vulquantafs.core.repository.impl.fd.store_msg import StoreFDRepository
 from vulquantafs.core.repository.impl.file_content import StoreFileContentRepository
+from vulquantafs.core.repository.impl import file_content
 from vulquantafs.errors import TechnicalError, is_store_outage
 
 

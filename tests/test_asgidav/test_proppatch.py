@@ -10,7 +10,6 @@ from asgidav.reqres import (
     parse_http_date,
     proppatch,
 )
-
 from .common import MockFolder, MockResource
 
 DAV = "{DAV:}"
