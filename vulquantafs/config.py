@@ -9,6 +9,7 @@ import yaml
 
 from vulquantafs.backends import BACKEND_NAMES, BACKEND_PREFIXES, make_store_key
 from vulquantafs.netproxy import NetworkConfig
+from vulquantafs.passwords import check_hash, is_hash
 from vulquantafs.utils.memlimit import MemoryConfig
 
 logger = logging.getLogger(__name__)
@@ -94,6 +95,9 @@ class ManagerConfig:
 class UserConfig:
     """One user.
 
+    ``password`` is an Argon2id hash (``python -m vulquantafs.passwords``
+    makes one) or, in older configs, the password itself.
+
     ``admin`` (default false) grants access to the administrator-only
     parts of the manager API (the ``/outage`` simulation). It is separate
     from ``readonly``: nobody is an administrator unless configured so.
@@ -113,6 +117,11 @@ class UserConfig:
             raise ValueError(
                 "users.<name>.admin needs readonly: false (administrators change state)"
             )
+        if is_hash(data["password"]):
+            try:
+                check_hash(data["password"])
+            except ValueError as ex:
+                raise ValueError(f"users.<name>.password {ex}") from None
         return cls(password=data["password"], readonly=readonly, admin=admin)
 
 

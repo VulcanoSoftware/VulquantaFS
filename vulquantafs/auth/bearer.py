@@ -8,6 +8,7 @@ import jwt
 
 from vulquantafs.config import get_config
 from vulquantafs.errors import LoginFailed
+from vulquantafs.passwords import verify_user
 
 from .user import AdminUser, ReadonlyUser, User
 
@@ -51,7 +52,8 @@ def login(username: str, password: str) -> str:
         )
     if not username:
         raise LoginFailed("Anonymous login is disabled.")
-    if (user := config.vulquantafs.users.get(username)) and user.password == password:
+    if verify_user(config.vulquantafs.users, username, password):
+        user = config.vulquantafs.users[username]
         return jwt.encode(
             dict(
                 JWTPayload(

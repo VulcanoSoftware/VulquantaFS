@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from vulquantafs import faults
-from vulquantafs.auth import auth_basic, auth_bearer
+from vulquantafs.auth import auth_basic, auth_bearer, without_blocking
 from vulquantafs.auth import login as login_bearer
 from vulquantafs.config import Config
 from vulquantafs.core.client import Clients
@@ -169,7 +169,7 @@ def create_app(
             elif auth_header.startswith("Basic "):
                 credentials = base64.b64decode(auth_header[6:]).decode("utf-8")
                 username, password = credentials.split(":", 1)
-                user = auth_basic(username, password)
+                user = await without_blocking(auth_basic, username, password)
 
             else:
                 return UNAUTHORIZED("Unsupported authentication method")
@@ -191,7 +191,8 @@ def create_app(
     @app.post(path="/login")
     async def login(request: Request, body: LoginRequest):
         try:
-            return {"token": login_bearer(body.username, body.password)}
+            token = await without_blocking(login_bearer, body.username, body.password)
+            return {"token": token}
         except Exception as e:
             # The reason stays in the log; the client only learns that it failed.
             logger.info("Authentication failed: %s", e)

@@ -37,6 +37,7 @@ from vulquantafs.core.replication import (
     queue_descriptor_gaps,
     restore_replication_backups,
 )
+from vulquantafs.passwords import warn_about_plaintext
 from vulquantafs.shutdown import Shutdown, wait_for_transfers
 from vulquantafs.startup import print_banner
 from vulquantafs.utils import memlimit
@@ -316,6 +317,7 @@ async def main():
     # What is secret is decided in vulquantafs.redact; nothing below prints
     # configuration on its own.
     print_banner(config)
+    warn_about_plaintext(config.vulquantafs.users)
     _backend_closers.clear()
     memlimit.install(memlimit.MemoryBudget(config.vulquantafs.memory))
     await prepare_network(config)
