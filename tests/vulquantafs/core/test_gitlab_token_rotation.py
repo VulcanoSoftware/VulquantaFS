@@ -9,6 +9,7 @@ import shutil
 import stat
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -313,15 +314,12 @@ def at_once(*servers):
     barrier = threading.Barrier(len(servers))
 
     def check(server):
-        barrier.wait()
+        barrier.wait(30)
         server.check()
 
-    threads = [threading.Thread(target=check, args=(s,)) for s in servers]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(30)
-        assert not thread.is_alive()
+    with ThreadPoolExecutor(len(servers)) as pool:
+        for done in [pool.submit(check, server) for server in servers]:
+            done.result(30)
 
 
 class TestTwoServers:
@@ -384,7 +382,9 @@ class TestTwoServers:
         assert server.token() != OLD
         assert not world.projects["me/tree"].refs
 
-    def test_a_repository_that_refuses_the_branch(self, world, start, monkeypatch):
+    def test_a_repository_that_refuses_the_branch(
+        self, world, start, monkeypatch, caplog
+    ):
         world.tokens.add(OLD, days=5)
         project = world.projects["me/tree"]
         handle = project.handle
@@ -398,6 +398,25 @@ class TestTwoServers:
         server = start()
         server.check()
         assert server.token() != OLD
+        assert "without a marker for other servers" in caplog.text
+
+    def test_not_sent_once_the_claim_is_too_old(self, world, start, monkeypatch):
+        """Waiting for a turn can take long; another server may be first then."""
+        world.tokens.add(OLD, days=5)
+        server = start()
+        begin, late = server.tokens.begin, [0.0]
+        real = time.monotonic
+
+        def begin_and_wait(*args):
+            begin(*args)
+            late[0] = rotation.CLAIM_VALID_SECONDS + 1
+
+        monkeypatch.setattr(server.tokens, "begin", begin_and_wait)
+        monkeypatch.setattr(rotation.time, "monotonic", lambda: real() + late[0])
+        server.check()
+        assert world.tokens.rotations == []
+        assert server.token() == OLD
+        assert server.tokens.attempt(OLD) is None  # so the next check may try
 
     def test_no_claim_around_midnight(self, world, start, clock):
         world.tokens.add(OLD, days=5)

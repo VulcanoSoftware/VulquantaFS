@@ -111,6 +111,20 @@ const yamlInt = (value: unknown): number | null => {
   return sign * parseInt(text, 10);
 };
 
+// A number that may have a fraction, as PyYAML reads it: "1_000.5", "0:01.5".
+const yamlNumber = (value: unknown): number | null => {
+  const raw = asString(value).trim();
+  const float =
+    /^(?:[-+]?[0-9][0-9_]*\.[0-9_]*(?:[eE][-+][0-9]+)?|\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*)$/;
+  if (!float.test(raw)) return yamlInt(raw);
+  const text = raw.replace(/_/g, "");
+  const size = text
+    .replace(/^[-+]/, "")
+    .split(":")
+    .reduce((acc, part) => acc * 60 + Number(part), 0);
+  return text[0] === "-" ? -size : size;
+};
+
 const asBoolean = (value: unknown, fallback: boolean): boolean => {
   const text = asString(value).trim().toLowerCase();
   if (["true", "yes", "on"].includes(text)) return true;
@@ -501,7 +515,13 @@ const readSftpRateLimit = (
   notes.unknownKeys("vulquantafs.sftp.rate_limit", raw, ["enabled", ...keys]);
   const limit = { ...fallback, enabled: asBoolean(raw.enabled, true) };
   keys.forEach((key) => {
-    limit[key] = yamlInt(raw[key]) ?? asNumber(raw[key], fallback[key]);
+    if (raw[key] === undefined) return;
+    const number = yamlNumber(raw[key]);
+    if (number !== null) limit[key] = number;
+    else
+      notes.add(
+        `vulquantafs.sftp.rate_limit.${key} is not a number, so the default ${fallback[key]} was filled in`
+      );
   });
   return limit;
 };

@@ -80,7 +80,8 @@ class FakeTokens:
 
     @property
     def active(self) -> List[str]:
-        return [v for v, t in self.tokens.items() if self._problem(t) is None]
+        with self.lock:
+            return [v for v, t in self.tokens.items() if self._problem(t) is None]
 
     def _problem(self, token: Optional[Token]) -> Optional[dict]:
         if token is None:

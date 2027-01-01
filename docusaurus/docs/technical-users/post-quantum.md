@@ -10,9 +10,9 @@ Somebody can record encrypted traffic today and decrypt it once a large quantum 
 
 | Part | Safe against later decryption? |
 | :--- | :--- |
-| SFTP | **Yes**, with an app that supports it. See [key exchange](./sftp-security.md#post-quantum-key-exchange). |
+| SFTP | **Yes**, when the connection uses a post-quantum [key exchange](./sftp-security.md#post-quantum-key-exchange). The app decides, so [check the log](#checking-it), or set `classical_kex_fallback: false` to refuse everything else. |
 | WebDAV, `/login` and the Manager API | **Not by themselves**: they have no encryption at all. It depends on what you [put in front](./https.md). |
-| Contents of stored files | **Yes, with [encryption](./encryption.md) on** and a strong passphrase. It uses AES-256. It is off by default. |
+| Contents of stored files | **Yes, with [encryption](./encryption.md) on** and a strong passphrase. It uses AES-256. It is off by default, and only protects what is uploaded after you turn it on. |
 | File names | Only with `encrypt_names` on as well. |
 | Connection to Telegram | **No**: Telegram's own protocol decides this. |
 | Connections to Discord, GitHub and GitLab | Depends on their servers. The OpenSSL in the Docker image supports it. |
@@ -31,6 +31,12 @@ vulquantafs:
 ```
 
 Telegram and Discord then only get encrypted files, so the connection to them matters much less. Read the [encryption guide](./encryption.md) first: you choose where the passphrase comes from, and without the passphrase and `master.salt` your files are lost.
+
+:::caution Files you uploaded before stay unencrypted
+
+Turning encryption on changes nothing about files that are already there; they stay readable for Telegram or Discord, and so do their names. To protect those too, upload them again with encryption on **and** remove their old messages from the channel: overwriting a file leaves the old version there.
+
+:::
 
 **2. Use post-quantum connections only.** Choose one:
 

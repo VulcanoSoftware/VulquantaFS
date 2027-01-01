@@ -36,8 +36,7 @@ class TestHash:
     def test_uses_the_recommended_argon2id_parameters_and_a_random_salt(self):
         from argon2 import extract_parameters
 
-        real = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4)
-        one = passwords.hash_password(SECRET, real)
+        one = passwords.hash_password(SECRET)
         parameters = extract_parameters(one)
 
         assert parameters.type is Type.ID
@@ -50,7 +49,7 @@ class TestHash:
             passwords.MEMORY_COST_MIB * 1024,
             passwords.PARALLELISM,
         )
-        assert one != passwords.hash_password(SECRET, real)
+        assert one != passwords.hash_password(SECRET)
         assert SECRET not in one
 
     def test_verifies_only_the_right_password(self):

@@ -253,7 +253,7 @@ const KNOWN = {
     need: "leave",
     short: "How many days the new token works.",
     more: [
-      "It must be more than the number of days it is replaced in advance. If your GitLab server allows less, you get the longest time it allows.",
+      "It must be more than the number of days it is replaced in advance. If your GitLab server allows less, you get a shorter time that it does allow.",
     ],
     standard: "365 (a year)",
     key: "filesystems.<name>.metadata.gitlab_repo.token_rotation.lifetime_days",
@@ -652,7 +652,7 @@ const KNOWN = {
     need: "leave",
     short: "Also lets in older programs that do not know the newest kind of encryption.",
     more: [
-      "**Post-quantum** encryption also protects against somebody who records your connection today and cracks it years later with a quantum computer. The server always offers it.",
+      "**Post-quantum** encryption also protects against somebody who records your connection today and cracks it years later with a quantum computer. The server offers it, unless you leave it out of the list of methods below.",
       "**On:** programs that do not know it can still connect, with encryption that is safe against the computers of today.",
       "**Off:** only programs that know it get in, such as OpenSSH 9.0 or newer. Many apps then cannot connect. First check in the log what your programs use.",
     ],

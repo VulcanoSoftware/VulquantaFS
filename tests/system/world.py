@@ -149,7 +149,8 @@ class World:
                 status=429,
                 headers={"Retry-After": "1"},
             )
-        if problem := self.tokens.refuse(request.headers.get("PRIVATE-TOKEN", "")):
+        token = request.headers.get("PRIVATE-TOKEN", "")
+        if problem := await asyncio.to_thread(self.tokens.refuse, token):
             return web.json_response(problem, status=401)
         # The project and every path in it are one quoted segment each.
         project, slash, rest = request.path_qs.split("/", 4)[4].partition("/")

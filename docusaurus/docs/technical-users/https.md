@@ -125,6 +125,8 @@ This does not work when your provider shares one address between customers (CGNA
 
 `100.x.y.z` is the Tailscale address of the server; `tailscale ip -4` shows it. Leave the SFTP line out if you do not use SFTP. Do you have the service `frontend` too, then change its `"8080:80"` to `"100.x.y.z:8080:80"`, or remove that service if you do not use it.
 
+This needs Docker Engine 28 or newer (`docker version` shows it). [In older versions](https://docs.docker.com/engine/network/port-publishing/) other devices on the same local network can still reach a port on `127.0.0.1`.
+
 Then run `docker compose up -d`.
 
 **3.** Turn on HTTPS on the server:

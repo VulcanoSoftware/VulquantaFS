@@ -47,6 +47,9 @@ export const logSettingsError = (log: LogSettings): string | null => {
   if (log.dir.trim() === "") return "Fill in a directory for the log files";
   if (!/^(\/|[A-Za-z]:[\\/])/.test(log.dir.trim()))
     return "The directory for the log files must be a full path";
+  // It separates the parts of a volume in a compose file.
+  if (log.dir.trim().replace(/^[A-Za-z]:/, "").includes(":"))
+    return "The directory for the log files cannot have a colon in its name";
   if (!whole(log.splitMb, LOG_MIN_SPLIT_MB, LOG_MAX_SPLIT_MB))
     return `The size of one log file must be a whole number of MB from ${LOG_MIN_SPLIT_MB} to ${LOG_MAX_SPLIT_MB}`;
   if (!whole(log.keepDays, 0, 36500))
@@ -194,6 +197,8 @@ if [ "$LOG_SEPARATE_DISK" = true ]; then
   [ "$(stat -c %d /logs)" != "$(stat -c %d /etc/hostname)" ] || wait_for_disk "$LOG_HOST_DIR is not on a separate disk"
   awk '$5 == "/logs" { for (i = 7; $i != "-"; i++); print $(i + 1), $4 }' /proc/self/mountinfo | tail -n 1 > /run/mount
   read -r type path < /run/mount
+  # A space and a backslash in a path are written as a number there.
+  path=$(printf '%s' "$path" | sed 's/\\040/ /g; s/\\134/\\/g')
   case "$type $path" in
     fuse*|virtiofs*|9p*) ;;
     *" $LOG_HOST_DIR"|*"/@$LOG_HOST_DIR") wait_for_disk "$LOG_HOST_DIR is not on a separate disk" ;;

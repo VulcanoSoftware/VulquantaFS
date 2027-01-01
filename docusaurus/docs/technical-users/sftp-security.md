@@ -93,7 +93,7 @@ vulquantafs:
 These are the defaults. `rate_limit: false` switches everything off.
 
 - A successful login takes back the failures of that user from that address, not those of others.
-- Strangers can make a username run into its limit. Its owner still gets in from an address they logged in from before (since the last restart), and with an SSH key from anywhere.
+- Strangers can make a username run into its limit. Its owner still gets in from an address they logged in from before, and with an SSH key from anywhere. The server remembers the last `max_tracked` of those logins, until it restarts.
 - IPv6 addresses count per /64 network.
 - Everything is in memory: a restart clears it.
 - During a lockout the client only sees a wrong password. The log has the reason.

@@ -384,6 +384,14 @@ class GitlabTokenRotator:
                 self._claim(group, token, name, name in mine, claims)
                 # Left by an attempt on an earlier day.
                 old = [(c, n) for c in group for n in mine if n != name]
+                if all(claim != name for _, claim in claims):
+                    self._warn(
+                        group,
+                        "it is renewed without a marker for other servers, because "
+                        "no branch can be created in the repository. That is fine "
+                        "when only this server uses the token; otherwise give every "
+                        "server its own",
+                    )
                 try:
                     self._exchange(group, config, token, info, expires, started, name)
                 except _Unclear:
@@ -488,7 +496,7 @@ class GitlabTokenRotator:
                         "POST",
                         "/personal_access_tokens/self/rotate",
                         {"expires_at": wanted.isoformat()},
-                        unclear=True,
+                        send_before=started + CLAIM_VALID_SECONDS,
                     )
                 except _Unclear:
                     raise
@@ -572,12 +580,14 @@ class GitlabTokenRotator:
         method: str,
         path: str,
         body: Optional[dict] = None,
-        unclear: bool = False,
+        send_before: Optional[float] = None,
     ) -> _Answer:
         """One request, never repeated or redirected.
 
         Raises :class:`_Later` when there is no answer, and its subclass
-        :class:`_Unclear` when ``unclear`` and GitLab may have got it."""
+        :class:`_Unclear` when GitLab may have got the renewal. ``send_before``
+        is for that one: after this moment it is not sent any more."""
+        renewal = send_before is not None
         gate = gate_for(config.base_url, config.requests_per_second)
         try:
             ticket = gate.acquire()
@@ -591,7 +601,9 @@ class GitlabTokenRotator:
                 "gitlab", f"{method} request", requests.exceptions.ConnectionError
             )
             # Only now: waiting for a turn above may have taken a while.
-            if unclear and self.stopping:
+            if send_before is not None and (
+                self.stopping or time.monotonic() > send_before
+            ):
                 raise _Later("the renewal was postponed")
             with api.session.request(
                 method,
@@ -613,7 +625,7 @@ class GitlabTokenRotator:
             what = f"no answer from GitLab ({type(ex).__name__})"
             if isinstance(ex, requests.exceptions.SSLError):
                 what += "; for a private certificate authority set REQUESTS_CA_BUNDLE"
-            raise (_Unclear if unclear else _Later)(what) from None
+            raise (_Unclear if renewal else _Later)(what) from None
         finally:
             api.session.close()
             limited = gate.finish(ticket, status, headers)

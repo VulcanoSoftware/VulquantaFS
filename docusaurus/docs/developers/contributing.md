@@ -80,7 +80,7 @@ for the full fork-setup guide.
 ## Contribution Workflow Step-by-Step
 
 ### Step 1: Create a Feature Branch
-Create a new branch off `master`. Start its name with `preview/`, so that the pull request gets a preview of the website and documentation, and describe the change in the rest of it:
+Create a new branch off `master`. Start its name with `preview/`, so that the pull request gets a preview of the website and documentation (not from a fork: its token cannot publish one), and describe the change in the rest of it:
 ```bash
 git checkout master
 git pull upstream master

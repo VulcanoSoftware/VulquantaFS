@@ -49,8 +49,8 @@ the fact on the commits that shipped them.
   administrator flag.
 - GitLab access tokens of `gitlab_repo` metadata stores (mirrors too) are renewed
   automatically before they expire, without a restart. **On by default, also for
-  existing configs**: 30 days in advance, for 365 days or the maximum of the
-  GitLab server. GitLab revokes the old token at once; the new one is kept,
+  existing configs**: 30 days in advance, for 365 days or as long as the
+  GitLab server accepts. GitLab revokes the old token at once; the new one is kept,
   encrypted, in `gitlab-tokens.json` in the data directory, so that directory has
   to be on a volume. A token without an expiry date is left alone, and a new
   token in the config takes priority over a stored one. Set

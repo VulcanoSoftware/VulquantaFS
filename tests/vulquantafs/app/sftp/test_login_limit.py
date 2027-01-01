@@ -112,6 +112,19 @@ async def test_old_failures_are_forgotten(limiter, time):
     assert time.slept == []
 
 
+async def test_failures_that_expire_during_the_check_do_not_count(limiter, time):
+    limit = limiter(
+        max_attempts_per_ip=2, initial_backoff_s=0, forget_failures_after_s=100
+    )
+    await attempt(limit, EVIL, "alice")
+    time.now += 99
+    async with limit.attempt(EVIL, "alice") as slow:
+        assert slow is not None
+        time.now += 2
+
+    assert await attempt(limit, EVIL, "alice", right=True)
+
+
 async def test_success_takes_back_the_own_failures(limiter, time):
     limit = limiter()
     for _ in range(3):

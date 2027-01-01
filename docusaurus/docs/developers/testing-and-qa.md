@@ -112,7 +112,7 @@ The unit tests prove each part by itself. The system tests start the **whole ser
 | `test_power_cut.py` | Kills the server (`SIGKILL`) in the middle of its work, several times; what a client was told is done must still be there |
 | `test_random_operations.py` | Random operations by several clients, compared with a plain dictionary |
 | `test_metadata_outage.py` | Changes files and folders while GitHub or GitLab refuses, hangs, reports a broken storage or limits requests, and kills the server on top |
-| `test_gitlab_token.py` | Renews a GitLab token while the server runs, and goes on with it in a new container |
+| `test_gitlab_token.py` | Renews a GitLab token while the server runs, and goes on with it in a new server process with a copy of the data directory |
 | `test_real_clients.py` | `rclone` (copy, check, sync, move) and the WebDAV compliance suite `litmus` |
 | `test_impatient_client.py` | A client that gives up after 20 seconds without a byte, as FileZilla does, while stores are slow or away |
 | `test_downloads.py` | Ranges, empty files and dates in WebDAV answers |
