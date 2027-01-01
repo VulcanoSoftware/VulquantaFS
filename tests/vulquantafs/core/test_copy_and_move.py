@@ -23,10 +23,10 @@ from typing import Dict, List, Optional, cast
 
 import pytest
 
+from vulquantafs.backends.telegram.store import TelegramStore
 from vulquantafs.core.api.directory import DirectoryApi
 from vulquantafs.core.api.file import FileApi
 from vulquantafs.core.api.file_desc import FileDescApi
-from vulquantafs.backends.telegram.store import TelegramStore
 from vulquantafs.core.api.metadata import MetaDataApi
 from vulquantafs.core.client import Client
 from vulquantafs.core.model import TGFSDirectory, TGFSMetadata

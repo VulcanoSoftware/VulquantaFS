@@ -9,17 +9,16 @@ the latest version, everything else is answered per property.
 The tests drive the real WebDAV app down to ``Ops`` / ``FileApi``.
 """
 
-import datetime
 from typing import Dict, cast
 
 import pytest
 from fastapi.testclient import TestClient
 from lxml import etree as et
 
+from tests.vulquantafs.core.test_copy_and_move import FakeClient
 from vulquantafs.app.webdav import create_webdav_app
 from vulquantafs.core.client import Client
 from vulquantafs.core.ops import Ops
-from tests.vulquantafs.core.test_copy_and_move import FakeClient
 
 DAV = "{DAV:}"
 MS = "{urn:schemas-microsoft-com:}"

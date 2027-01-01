@@ -10,22 +10,18 @@ ignores the snapshot.
 
 import asyncio
 import base64
-import gzip
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from github import Github, GithubException
 from github.GitBlob import GitBlob
-from github.GitCommit import GitCommit
-from github.GitRef import GitRef
-from github.GitTree import GitTree
 from github.Repository import Repository
 
 import vulquantafs.core.replication as replication_module
 from vulquantafs.config import GithubRepoConfig
 from vulquantafs.core.replication import (
-    ReplicationQueue,
     QueueItem,
+    ReplicationQueue,
     encode_queue_backup,
     parse_queue_backup,
     restore_replication_backups,
@@ -41,7 +37,6 @@ from vulquantafs.core.repository.impl.metadata.replicated import (
 from vulquantafs.crypto.metadata_blob import (
     ENCRYPTED_BLOB_PREFIX,
     derive_metadata_blob_key,
-    encrypt_metadata_blob,
 )
 
 

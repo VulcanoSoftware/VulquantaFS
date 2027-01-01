@@ -1,8 +1,10 @@
-import pytest
 import asyncio
 import datetime
-from vulquantafs.tasks.task_store import TaskStore, utcnow
+
+import pytest
+
 from vulquantafs.tasks.models import TaskStatus, TaskType
+from vulquantafs.tasks.task_store import TaskStore, utcnow
 
 
 class TestUtcNow:

@@ -10,13 +10,6 @@ import json
 
 import pytest
 
-from vulquantafs.config import Config, FilesystemConfig
-from vulquantafs.core.model import TGFSFileVersion
-from vulquantafs.core.replication import ReplicationQueue, ReplicationWorker
-from vulquantafs.core.repository.impl import StoreFDRepository
-from vulquantafs.errors import TechnicalError
-from vulquantafs.tasks import task_store
-from vulquantafs.tasks.models import TaskStatus, TaskType
 from tests.fakes.store import FakeStore
 from tests.vulquantafs.config.test_stores import current_layout
 from tests.vulquantafs.core.test_local_cache import (
@@ -29,6 +22,13 @@ from tests.vulquantafs.core.test_local_cache import (
     make_cache,
     telegram_like,
 )
+from vulquantafs.config import Config, FilesystemConfig
+from vulquantafs.core.model import TGFSFileVersion
+from vulquantafs.core.replication import ReplicationQueue, ReplicationWorker
+from vulquantafs.core.repository.impl import StoreFDRepository
+from vulquantafs.errors import TechnicalError
+from vulquantafs.tasks import task_store
+from vulquantafs.tasks.models import TaskStatus, TaskType
 
 
 class CountingStore(RecordingStore):

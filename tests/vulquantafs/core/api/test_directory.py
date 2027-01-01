@@ -2,9 +2,9 @@ import datetime
 
 import pytest
 
+from vulquantafs.backends.telegram.store import TelegramStore
 from vulquantafs.core.api.directory import DirectoryApi
 from vulquantafs.core.api.file import FileApi
-from vulquantafs.backends.telegram.store import TelegramStore
 from vulquantafs.core.api.metadata import MetaDataApi
 from vulquantafs.core.model import TGFSDirectory, TGFSFileRef, TGFSFileVersion
 from vulquantafs.errors import DirectoryIsNotEmpty

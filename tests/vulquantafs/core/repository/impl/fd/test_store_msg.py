@@ -2,15 +2,15 @@ import asyncio
 import datetime
 import json
 import time
+from unittest.mock import AsyncMock, Mock
 
 import pytest
-from unittest.mock import Mock, AsyncMock
 
 from vulquantafs.backends.telegram.store import TelegramStore
 from vulquantafs.core.model import TGFSFileDesc, TGFSFileRef, TGFSFileVersion
 from vulquantafs.core.repository.impl.fd.store_msg import StoreFDRepository
 from vulquantafs.core.repository.interface import FDRepositoryResp
-from vulquantafs.errors import MessageNotFound, RpcTimeoutError
+from vulquantafs.errors import MessageNotFound
 
 
 # Global fixtures for all test classes

@@ -1,7 +1,9 @@
-import pytest
 import time
+
 import jwt
-from vulquantafs.auth.bearer import login, authenticate, JWTPayload
+import pytest
+
+from vulquantafs.auth.bearer import JWTPayload, authenticate, login
 from vulquantafs.auth.user import AdminUser, ReadonlyUser
 from vulquantafs.errors import LoginFailed
 

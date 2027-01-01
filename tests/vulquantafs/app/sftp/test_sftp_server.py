@@ -4,6 +4,8 @@ from typing import cast
 
 import asyncssh
 import pytest
+
+from tests.vulquantafs.app.sftp.mocked_stats import MockedDescApi, mocked_stats
 from vulquantafs.app.sftp.server import USER_INFO_KEY, TGFSSFTPServer
 from vulquantafs.auth.user import AdminUser, ReadonlyUser
 from vulquantafs.config import SFTPConfig
@@ -17,7 +19,6 @@ from vulquantafs.core.model import (
 )
 from vulquantafs.errors import TechnicalError
 from vulquantafs.utils.time import ts
-from tests.vulquantafs.app.sftp.mocked_stats import MockedDescApi, mocked_stats
 
 CREATED_AT = datetime.datetime(2024, 1, 1, 12, 0, 0)
 UPDATED_AT = datetime.datetime(2024, 6, 1, 12, 0, 0)

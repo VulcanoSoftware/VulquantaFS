@@ -11,6 +11,7 @@ from typing import cast
 
 import pytest
 
+from tests.fakes.store import FakeStore
 from vulquantafs.backends.base import IStore
 from vulquantafs.core.api import DirectoryApi, FileApi, FileDescApi, MetaDataApi
 from vulquantafs.core.mirror import MirrorGroup, MirrorStore
@@ -21,7 +22,6 @@ from vulquantafs.core.repository.impl import (
     StoreFileContentRepository,
 )
 from vulquantafs.reqres import FileMessageEmpty, FileMessageFromBuffer
-from tests.fakes.store import FakeStore
 
 
 class Stack:

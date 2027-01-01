@@ -163,8 +163,9 @@ class GitlabTokenRotator:
         self._now = now
         self._warned: Dict[str, float] = {}
         self._expires: Dict[str, Optional[date]] = {}
-        # The first look may still be going on when the daily checks start.
-        self._checking = threading.Lock()
+        # The first look may still be going on when the daily checks start. Only
+        # for the line above: a renewal must not wait for a slow look.
+        self._expires_lock = threading.Lock()
         # Set by the shutdown: start no renewal any more.
         self.stopping = False
         # GitLab may have revoked the old token, and the new one is not saved.
@@ -183,10 +184,6 @@ class GitlabTokenRotator:
         """Look at every token, and renew what is due unless told not to.
 
         Returns the seconds until the next check; never raises."""
-        with self._checking:
-            return self._check(renew)
-
-    def _check(self, renew: bool) -> float:
         complete = True
         for group in self._groups():
             if self.stopping:
@@ -223,8 +220,10 @@ class GitlabTokenRotator:
         """In time for every token that is still in use."""
         now = self._now()
         used = {self._tokens.current(config.access_token) for config in self._configs}
-        self._expires = {t: day for t, day in self._expires.items() if t in used}
-        return min([usual, *(_wait(usual, now, d) for d in self._expires.values())])
+        with self._expires_lock:
+            self._expires = {t: d for t, d in self._expires.items() if t in used}
+            days = list(self._expires.values())
+        return min([usual, *(_wait(usual, now, day) for day in days)])
 
     def _groups(self) -> List[List[GitlabRepoConfig]]:
         """The stores by the token they use now, whatever their config says."""
@@ -263,7 +262,8 @@ class GitlabTokenRotator:
                 # Renewed by another server in the same data directory?
                 if self._tokens.recover(config.access_token, token) is None:
                     raise _Stop(self._rejected(config, token, str(ex))) from None
-        self._expires[token] = info.expires
+        with self._expires_lock:
+            self._expires[token] = info.expires
         if info.expires is None:
             return
         # Said well before the renewal is due, while there is time to act.

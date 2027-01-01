@@ -165,7 +165,7 @@ To keep more, for example on a USB stick, choose **Compose** and **Keep log file
 | `LOG_SPLIT_MB` | A new file starts at about this size too. At least 5. |
 | `LOG_GZIP_LEVEL` | Compression of finished files, `1` to `9`; `0` is none. |
 | `LOG_KEEP_DAYS` | Files whose last line is older are removed; `0` is no time limit. |
-| `LOG_MAX_TOTAL_MB` | The oldest files are removed before all of them together get larger. At least 6 times `LOG_SPLIT_MB`. |
+| `LOG_MAX_TOTAL_MB` | The oldest files are removed before all of them together get larger. At least 8 times `LOG_SPLIT_MB`. |
 
 Good to know:
 

@@ -10,7 +10,7 @@ from asgidav.app import (
     split_path,
 )
 
-from .common import MockFolder, MockResource
+from .common import MockResource
 
 
 class TestAppHelpers:

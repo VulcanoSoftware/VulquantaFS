@@ -1,6 +1,5 @@
 import asyncio
 import datetime
-import json
 from types import SimpleNamespace
 
 import pytest
@@ -8,11 +7,10 @@ import pytest
 from vulquantafs.backends.base import StoreCapabilities
 from vulquantafs.config import RedundancyConfig
 from vulquantafs.core.backfill import backfill_mirrors
-from vulquantafs.core.mirror import MirrorStore, MirrorGroup
+from vulquantafs.core.mirror import MirrorGroup, MirrorStore
 from vulquantafs.core.model import (
     TGFSDirectory,
     TGFSFileDesc,
-    TGFSFileRef,
     TGFSFileVersion,
 )
 from vulquantafs.core.repository.impl.fd.store_msg import StoreFDRepository

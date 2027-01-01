@@ -1,7 +1,7 @@
 import base64
-from datetime import datetime, timezone
 import json
 import os
+from datetime import datetime, timezone
 
 import jwt
 import pytest
@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from vulquantafs import outage as outage_module
 from vulquantafs.app.manager.app import create_manager_app
-from vulquantafs.auth.user import AdminUser, ReadonlyUser
+from vulquantafs.auth.user import AdminUser
 from vulquantafs.outage import OutageError, OutageStore
 
 SECRET = "test-secret"
@@ -486,7 +486,6 @@ def test_a_stale_version_is_refused(tmp_path):
 
 def test_an_incomplete_incident_record_quarantines_the_state(tmp_path):
     import json
-    import os
 
     from vulquantafs.outage import OutageStore
 
@@ -522,7 +521,6 @@ def test_the_version_survives_history_trimming(tmp_path, monkeypatch):
 
 def test_an_incident_without_resolved_at_quarantines_the_state(tmp_path):
     import json
-    import os
 
     from vulquantafs.outage import OutageStore
 
@@ -579,7 +577,6 @@ def test_a_quarantined_state_does_not_reuse_old_versions(tmp_path):
 )
 def test_incomplete_records_quarantine_the_state(tmp_path, state):
     import json
-    import os
 
     from vulquantafs.outage import OutageStore
 

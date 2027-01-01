@@ -4,9 +4,9 @@ import pytest
 from pyrogram import Client, file_id
 from pyrogram import types as t
 
+from vulquantafs.backends.telegram.impl.pyrogram import GET_FILE_CHUNK_SIZE, PyrogramAPI
 from vulquantafs.errors import TechnicalError
 from vulquantafs.reqres import DownloadFileReq
-from vulquantafs.backends.telegram.impl.pyrogram import GET_FILE_CHUNK_SIZE, PyrogramAPI
 
 
 class TestPyrogramDownload:

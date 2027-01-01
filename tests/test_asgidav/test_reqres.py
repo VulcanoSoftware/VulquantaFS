@@ -1,13 +1,15 @@
 import pytest
 from fastapi import Request
+
 from asgidav.reqres import (
     InfiniteDepth,
     PropfindRequest,
-    propfind,
-    _propstat,
     _propfind_response,
+    _propstat,
+    propfind,
 )
-from .common import MockResource, MockFolder
+
+from .common import MockFolder, MockResource
 
 
 class TestPropfindRequest:

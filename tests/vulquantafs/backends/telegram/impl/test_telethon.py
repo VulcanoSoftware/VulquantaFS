@@ -1,12 +1,10 @@
 import asyncio
 import time
-
-import pytest
 from unittest.mock import AsyncMock, Mock
 
-from telethon import TelegramClient, functions as tlf
-from telethon.sessions import StringSession
-from telethon.helpers import TotalList
+import pytest
+from telethon import TelegramClient
+from telethon import functions as tlf
 from telethon import types as tlt
 from telethon.errors import (
     FileReferenceExpiredError,
@@ -15,41 +13,48 @@ from telethon.errors import (
     ServerError,
     SessionPasswordNeededError,
 )
+from telethon.helpers import TotalList
+from telethon.sessions import StringSession
 
 from vulquantafs.backends.telegram.impl.telethon import (
     BOT_LOGIN_ATTEMPTS,
-    FLOOD_WAIT_MAX_SLEEP,
     DOWNLOAD_REQUEST_SIZE,
+    FLOOD_WAIT_MAX_SLEEP,
+    TELEGRAM_DATACENTERS,
+    Session,
     TelethonAPI,
     _is_transient_telegram_login_error,
-    Session,
     login_as_account,
-    TELEGRAM_DATACENTERS,
     login_as_bots,
     open_extra_connections,
 )
 from vulquantafs.backends.telegram.interface import TransportCancelledError
-from vulquantafs.config import TransferConfig
-from vulquantafs.config import Config, TelegramConfig, BotConfig, AccountConfig
+from vulquantafs.config import (
+    AccountConfig,
+    BotConfig,
+    Config,
+    TelegramConfig,
+    TransferConfig,
+)
 from vulquantafs.errors import TechnicalError, UnDownloadableMessage
-from vulquantafs.utils.chunk_cache import ChunkCache
-from vulquantafs.utils.message_cache import global_message_cache
 from vulquantafs.reqres import (
     DeleteMessagesReq,
-    GetMessagesReq,
-    SendTextReq,
-    EditMessageTextReq,
-    EditMessageMediaReq,
-    SearchMessageReq,
-    GetPinnedMessageReq,
-    PinMessageReq,
-    SaveFilePartReq,
-    SaveBigFilePartReq,
-    SendFileReq,
     DownloadFileReq,
-    UploadedFile,
+    EditMessageMediaReq,
+    EditMessageTextReq,
+    GetMessagesReq,
+    GetPinnedMessageReq,
     MessageResp,
+    PinMessageReq,
+    SaveBigFilePartReq,
+    SaveFilePartReq,
+    SearchMessageReq,
+    SendFileReq,
+    SendTextReq,
+    UploadedFile,
 )
+from vulquantafs.utils.chunk_cache import ChunkCache
+from vulquantafs.utils.message_cache import global_message_cache
 
 
 class TestTelethonAPI:

@@ -182,8 +182,9 @@ class TestAdapters:
         await kwargs["connector"].close()
 
     async def test_telethon_client_is_built_with_the_telegram_proxy(self):
-        from vulquantafs.backends.telegram.impl.telethon import _RPCOnlyTelegramClient
         from telethon.sessions import StringSession
+
+        from vulquantafs.backends.telegram.impl.telethon import _RPCOnlyTelegramClient
 
         netproxy.install(
             NetworkConfig.from_dict(
@@ -495,6 +496,7 @@ class TestFailuresStayFailures:
 
     async def test_gitlab_store_reaches_gitlab_through_the_proxy(self):
         from aiohttp import web
+
         from vulquantafs.errors.vulquantafs import NoStoredMetadata
 
         async def not_found(_):

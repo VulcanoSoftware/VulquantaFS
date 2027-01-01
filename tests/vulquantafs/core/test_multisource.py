@@ -5,6 +5,9 @@ from typing import cast
 
 import pytest
 
+from tests.fakes.store import FakeStore
+from tests.vulquantafs.config.test_stores import current_layout
+from tests.vulquantafs.core.test_local_cache import RecordingStore
 from vulquantafs.backends.base import IStore
 from vulquantafs.config import Config, FilesystemConfig
 from vulquantafs.core.api import DirectoryApi, FileApi, FileDescApi, MetaDataApi
@@ -17,9 +20,6 @@ from vulquantafs.core.repository.impl import (
 )
 from vulquantafs.errors import RpcTimeoutError, TechnicalError, TemporaryError
 from vulquantafs.reqres import FileMessageFromBuffer
-from tests.fakes.store import FakeStore
-from tests.vulquantafs.config.test_stores import current_layout
-from tests.vulquantafs.core.test_local_cache import RecordingStore
 
 DATA = bytes(range(256)) * 40  # 10240 bytes
 

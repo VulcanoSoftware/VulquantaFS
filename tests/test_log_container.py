@@ -177,17 +177,24 @@ def test_the_limits_hold_while_a_file_is_compressed(tidy, slow_gzip):
         assert tidy(LOG_GZIP_LEVEL=6) != ""
     # The one that is being compressed had to go; that is no reason to complain.
     assert not files[0].exists()
+    # Of the 10 MB, 3 are kept free for the current file and 3 for a copy.
     (slow_gzip / "go").touch()
     assert packing.communicate(timeout=30) == ("", "")
-    assert names(tidy) == [path.name for path in files[1:]]
+    assert names(tidy) == [path.name for path in files[2:]]
     assert not tidy.messages.exists()
     tidy.pack()
-    packed = tidy.folder / (files[1].name + ".gz")
+    packed = tidy.folder / (files[2].name + ".gz")
     assert gzip.decompress(packed.read_bytes()) == b"x" * 2 * MB
 
 
 def test_what_is_not_ours_stays(tidy):
-    others = ["server-notes.log", "server.log", "other-2026-01-01_00-00-00.log", "a b"]
+    others = [
+        "server-notes.log",
+        "server.log",
+        ".write-test",
+        "other-2026-01-01_00-00-00.log",
+        "a b",
+    ]
     others += [f"server-2026-01-01_00-00-00.log{end}" for end in (".backup", ".gz.old")]
     for name in others:
         (tidy.folder / name).write_bytes(b"x" * 3 * MB)

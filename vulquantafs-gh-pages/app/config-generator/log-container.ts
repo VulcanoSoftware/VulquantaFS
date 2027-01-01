@@ -32,7 +32,7 @@ export const LOG_MAX_SPLIT_MB = 1024;
 // Less would leave too little room for an ordinary burst of output.
 export const LOG_MIN_SPLIT_MB = 5;
 // What ``sweep`` below keeps free, and some to keep.
-export const LOG_MIN_PARTS = 6;
+export const LOG_MIN_PARTS = 8;
 
 const VECTOR_IMAGE = "timberio/vector:0.64.0-alpine";
 
@@ -73,7 +73,7 @@ ours() {
 // Prints the file to write to, as JSON.
 const TIDY = String.raw`
 # The disk is gone or read-only: start over, which waits for it to return.
-if ! (: > .write-test && rm .write-test) 2> /dev/null; then
+if ! (probe=$(mktemp .write-test.XXXXXX) && rm "$probe") 2> /dev/null; then
   say "cannot write to the log directory any more"
   kill -TERM 1
   exit 1
@@ -92,10 +92,11 @@ echo "{\"current\": \"$current\"}"
 
 # What is over the limit, oldest first, and what is too old. Kept free: three
 # times the size of a file for the current one, which can grow by two more
-# before this runs again, and once for a compressed copy in the making.
+# before this runs again, and as much for the compressed copy of such a file,
+# which is there together with the file itself for a while.
 sweep() {
   room=$((LOG_MAX_TOTAL_MB - 3 * LOG_SPLIT_MB))
-  [ "$LOG_GZIP_LEVEL" -eq 0 ] || room=$((room - LOG_SPLIT_MB))
+  [ "$LOG_GZIP_LEVEL" -eq 0 ] || room=$((room - 3 * LOG_SPLIT_MB))
   ours | sort -r | awk -v room="$room" -v days="$LOG_KEEP_DAYS" -v now="$now" '
     { used += $2 }
     used > room * 1048576 || (days > 0 && now - $3 > days * 86400) { print $1 }
@@ -198,7 +199,7 @@ if [ "$LOG_SEPARATE_DISK" = true ]; then
     *" $LOG_HOST_DIR"|*"/@$LOG_HOST_DIR") wait_for_disk "$LOG_HOST_DIR is not on a separate disk" ;;
   esac
 fi
-(: > /logs/.write-test && rm /logs/.write-test) 2> /dev/null || wait_for_disk "cannot write to $LOG_HOST_DIR"
+(probe=$(mktemp /logs/.write-test.XXXXXX) && rm "$probe") 2> /dev/null || wait_for_disk "cannot write to $LOG_HOST_DIR"
 export LOG_DIR=/logs LOG_STATE=/run/current LOG_MESSAGES=/proc/1/fd/2
 cat > /run/tidy.sh <<'END'
 ${COMMON}

@@ -929,31 +929,36 @@ class TestWorker:
         assert time.monotonic() - began < 5
         go_on.set()
 
-    async def test_a_first_look_that_goes_on_is_not_disturbed(
+    async def test_a_slow_first_look_holds_no_renewal_up(
         self, world, start, monkeypatch
     ):
+        """Nor does it disturb the daily checks when it ends after all."""
         world.tokens.add(OLD, days=5)
+        world.tokens.add("glpat-other", days=300)
         monkeypatch.setattr(rotation, "FIRST_LOOK_SECONDS", 0.05)
-        server = start()
-        look, going_on, at_once = server.rotator._look, threading.Event(), []
-        busy = threading.Semaphore(1)
+        server = start(config(world), config(world, "glpat-other", "me/document"))
+        look, go_on, ended = server.rotator._look, threading.Event(), threading.Event()
+        slow = iter([True])
 
-        def slow(*args):
-            at_once.append(busy.acquire(blocking=False))
-            going_on.wait(0.3)
-            busy.release()
+        def sometimes_slow(*args):
+            if "glpat-other" in args and next(slow, False):
+                go_on.wait(20)
+                ended.set()
             return look(*args)
 
-        monkeypatch.setattr(server.rotator, "_look", slow)
+        monkeypatch.setattr(server.rotator, "_look", sometimes_slow)
         worker = GitlabTokenWorker(server.rotator)
         await worker.first_look()
+        assert server.token() == OLD
         worker.start()
         async with asyncio.timeout(10):
-            while not renewed(world, server):
+            while server.token() == OLD:
                 await asyncio.sleep(0.01)
+        assert not ended.is_set()
+        go_on.set()
+        assert await asyncio.to_thread(ended.wait, 10)
+        assert worker._task is not None and not worker._task.done()
         await worker.stop()
-        assert len(at_once) >= 3
-        assert all(at_once)
 
     async def test_stopping_waits_for_a_renewal(self, world, start):
         world.tokens.add(OLD, days=5)

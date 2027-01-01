@@ -11,6 +11,7 @@ from typing import cast
 import asyncssh
 import pytest
 
+from tests.vulquantafs.core.test_copy_and_move import FakeClient
 from vulquantafs.app.sftp.server import (
     USER_INFO_KEY,
     TGFSSFTPServer,
@@ -21,7 +22,6 @@ from vulquantafs.auth.user import AdminUser
 from vulquantafs.config import SFTPConfig
 from vulquantafs.core import Client
 from vulquantafs.core.ops import Ops
-from tests.vulquantafs.core.test_copy_and_move import FakeClient
 
 
 @pytest.fixture
