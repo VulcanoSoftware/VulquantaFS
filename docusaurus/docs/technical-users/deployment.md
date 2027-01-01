@@ -140,6 +140,17 @@ Store your passphrase in a `.env` file alongside `docker-compose.yml`:
 VULQUANTAFS_MASTER_PASSPHRASE=your-secure-random-passphrase
 ```
 
+`docker compose logs -f vulquantafs` shows the output. To keep it in a file as well, add this to the `vulquantafs` service (the config generator has it as **Log to txt file**):
+
+```yaml
+    command:
+      - bash
+      - -c
+      - 'exec python main.py > >(tee -a "/home/vulquantafs/.vulquantafs/vulquantafslog.txt") 2>&1'
+```
+
+The file is in the data directory on the host. Every start adds to it, so empty it now and then. Keep the `exec`: without it the server does not get the stop signal, and is killed instead of [shutting down in order](./resources-and-shutdown.md#graceful-shutdown).
+
 ---
 
 ## 3. systemd Service Deployment

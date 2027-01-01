@@ -43,6 +43,8 @@ interface DockerRunPanelProps {
 const DEFAULT_MEMORY_LIMIT = "3g";
 const MEMORY_LIMIT_PATTERN = /^[1-9][0-9]*(\.[0-9]+)?[bkmg]$/i;
 
+const LOG_FILE = "vulquantafslog.txt";
+
 const defaultHostPath = (style: PathStyle, dirName: string): string =>
   style === "windows"
     ? `C:\\Users\\user\\${dirName}`
@@ -84,8 +86,8 @@ export function DockerRunPanel({
   // The image runs as the unprivileged "vulquantafs" user; root is an opt-in
   // override for host directories it cannot read or write.
   const [asRoot, setAsRoot] = useState(false);
-  // Attached runs only: a detached container's output goes to the engine's
-  // logs, so there is nothing to tee.
+  // Not for a detached run: its output goes to the engine's logs, so there is
+  // nothing to tee. A compose file does the same inside the container.
   const [logToFile, setLogToFile] = useState(false);
   // Off by default: logs the memory use every minute and, when it grows
   // large, what holds it. Only useful while chasing a memory problem.
@@ -118,6 +120,8 @@ export function DockerRunPanel({
     ? memoryLimit.trim().toLowerCase()
     : null;
 
+  const canLogToFile = variant === "compose" || !detached;
+
   const runCommand = [
     `${engine} run`,
     detached ? "-d --restart unless-stopped" : "-it",
@@ -133,7 +137,7 @@ export function DockerRunPanel({
     ...envVars.map((name) => `-e ${name}`),
     `-v "${hostPath}:${dataDir}"`,
     `${selectedImage}:${IMAGE_TAG}`,
-    ...(logToFile && !detached ? ["2>&1 | tee vulquantafslog.txt"] : []),
+    ...(logToFile && !detached ? [`2>&1 | tee ${LOG_FILE}`] : []),
   ].join(" ");
 
   // Compose reads the passphrase from a .env file next to it, so the
@@ -164,6 +168,16 @@ export function DockerRunPanel({
     ...envVars.map((name) => `      ${name}: \${${name}}`),
     "    volumes:",
     `      - "${hostPath}:${dataDir}"`,
+    // "exec" and not a pipe: the server itself has to get the stop signal,
+    // which a shell in front of it would keep, or it is killed half-way.
+    ...(logToFile
+      ? [
+          "    command:",
+          "      - bash",
+          "      - -c",
+          `      - 'exec python main.py > >(tee -a "${dataDir}/${LOG_FILE}") 2>&1'`,
+        ]
+      : []),
     "",
   ].join("\n");
 
@@ -327,7 +341,7 @@ export function DockerRunPanel({
           label="Also record where memory is allocated (slower, for diagnosing a leak)"
         />
       )}
-      {variant === "run" && !detached && (
+      {canLogToFile && (
         <>
           <FormControlLabel
             label="Log to txt file"
@@ -340,11 +354,18 @@ export function DockerRunPanel({
             }
             sx={{ mb: 1 }}
           />
-          {logToFile && (
+          {logToFile && variant === "run" && (
             <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
               Pipes the container output through <code>tee</code> into
-              <code> vulquantafslog.txt</code> in the directory the command runs
+              <code> {LOG_FILE}</code> in the directory the command runs
               from; the log still shows in the terminal.
+            </Typography>
+          )}
+          {logToFile && variant === "compose" && (
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+              Also writes the output to <code>{LOG_FILE}</code> in the directory
+              of config.yaml; <code>{engine} logs</code> keeps working. Every
+              start adds to the file, so empty it now and then.
             </Typography>
           )}
         </>
