@@ -14,10 +14,11 @@ from vulquantafs import bandwidth
 from vulquantafs.backends.discord.client import DiscordBotAPI, _gate_requests
 from vulquantafs.backends.telegram.impl.telethon import TelethonAPI
 from vulquantafs.backends.telegram.interface import ITDLibClient
-from vulquantafs.backends.telegram.uploader import FileUploader
+from vulquantafs.backends.telegram.uploader import FileUploader, WorkersConfig
 from vulquantafs.bandwidth import BandwidthConfig, Limit, Limiter
 from vulquantafs.config import TransferConfig
 from vulquantafs.core import tee
+from vulquantafs.errors import RpcTimeoutError
 from vulquantafs.reqres import (
     DownloadFileReq,
     FileMessageFromBuffer,
@@ -337,26 +338,65 @@ class TestStores:
         assert time.monotonic() - started >= 1.0
         assert sum(sent) == 6 * self.PART
 
-    @pytest.mark.parametrize("held", [True, False])
-    async def test_waiting_for_others_is_no_silence_of_telegram(self, mocker, held):
-        """A lost part is sent again, however long other uploads took first."""
+    @staticmethod
+    def _small_upload(mocker, save, parts):
         config = mocker.Mock()
-        config.vulquantafs.transfer = TransferConfig.from_dict({})
-        mocker.patch(
-            "vulquantafs.backends.telegram.uploader.get_config", return_value=config
+        config.vulquantafs.transfer = TransferConfig.from_dict(
+            {"upload_part_timeout_s": 1}
         )
-        uploader = FileUploader(
-            mocker.AsyncMock(spec=ITDLibClient),
-            FileMessageFromBuffer.new(buffer=b"x", name="a"),
+        for module in ("uploader", "interface"):
+            mocker.patch(
+                f"vulquantafs.backends.telegram.{module}.get_config",
+                return_value=config,
+            )
+        mocker.patch("vulquantafs.backends.telegram.uploader.RETRY_BASE_DELAY", 0.01)
+        client = mocker.AsyncMock(spec=ITDLibClient)
+        client.save_file_part = save
+        return FileUploader(
+            client,
+            FileMessageFromBuffer.new(
+                buffer=b"x" * (parts * TestStores.PART), name="a"
+            ),
+            workers=WorkersConfig(small=3, big=3),
         )
-        mocker.patch.object(uploader, "_silence_bound", return_value=10.0)
-        now = time.monotonic()
-        uploader._last_part_answered = now - 30
-        # Waited from before the last answer until 4 seconds ago.
-        waits = [(now - 40, now - 4)] if held else []
-        assert uploader._store_alive(waits) is held
-        if held:
-            assert uploader._silence_remaining(waits) == pytest.approx(6, abs=0.5)
+
+    async def test_a_lost_part_survives_the_queue_of_other_uploads(self, mocker):
+        sent: list = []
+        others: list = []
+
+        async def save(req):
+            sent.append(req.file_part)
+            if req.file_part == 1 and sent.count(1) == 1:
+                # Its answer is lost, and other files queue up for 2.4 seconds.
+                others.extend(
+                    asyncio.create_task(bandwidth.UPLOAD.take(self.PART))
+                    for _ in range(8)
+                )
+                await asyncio.sleep(0)
+                await asyncio.sleep(60)
+            return SaveFilePartResp(success=True)
+
+        bandwidth.UPLOAD.set_mbps(self.PART * 8 / 0.3 / MB)  # a part in 0.3 s
+        uploader = self._small_upload(mocker, save, parts=6)
+        assert await asyncio.wait_for(uploader.upload(), 20) == 6 * self.PART
+        assert sent.count(1) == 2 and sorted(set(sent)) == list(range(6))
+        await asyncio.gather(*others)
+
+    async def test_a_store_that_falls_silent_is_still_given_up(self, mocker):
+        answered: list = []
+
+        async def save(req):
+            if answered:
+                await asyncio.sleep(60)
+            answered.append(req.file_part)
+            return SaveFilePartResp(success=True)
+
+        bandwidth.UPLOAD.set_mbps(self.PART * 8 / 0.1 / MB)
+        uploader = self._small_upload(mocker, save, parts=6)
+        started = time.monotonic()
+        with pytest.raises(RpcTimeoutError):
+            await uploader.upload()
+        assert time.monotonic() - started < 5
 
     async def test_telegram_downloads_count(self, mocker):
         api = TelethonAPI(mocker.AsyncMock(spec=TelegramClient))

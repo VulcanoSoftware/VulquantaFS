@@ -371,10 +371,6 @@ class Limiter:
         self._stop_timer()
         self._hand_out()
 
-    def seconds_for(self, size: int) -> float:
-        """How long ``size`` bytes take at the limit; 0 without one."""
-        return 0.0 if self._rate is None else size / self._rate
-
     def saturated(self) -> bool:
         """Whether the limit is what holds the transfers back right now."""
         return self._rate is not None and (
