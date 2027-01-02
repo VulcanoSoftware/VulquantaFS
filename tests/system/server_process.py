@@ -9,13 +9,19 @@ import asyncio
 import functools
 import json
 import os
+from datetime import timedelta
 from typing import Any, Dict, Iterable, List, Optional
 
 import aiohttp
 
 import main as server
 from vulquantafs.backends.base import IStore, StoreCapabilities
-from vulquantafs.core import metadata_healing, mirror, replication
+from vulquantafs.core import (
+    gitlab_token_rotation,
+    metadata_healing,
+    mirror,
+    replication,
+)
 from vulquantafs.core.repository.impl import file_content
 from vulquantafs.core.repository.impl.metadata import (
     breaker,
@@ -242,6 +248,8 @@ def install() -> None:
     replication.RETRY_BASE_SECONDS = 0.5
     replication.RETRY_MAX_SECONDS = 2.0
     replication.SAVE_MIN_INTERVAL_S = 0.5
+    # These tests run at any time of the day; the rule has a test of its own.
+    gitlab_token_rotation.MIDNIGHT_MARGIN = timedelta(0)
 
 
 if __name__ == "__main__":
