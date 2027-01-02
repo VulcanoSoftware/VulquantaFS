@@ -1,6 +1,5 @@
 import datetime
 import email.utils
-import re
 from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -18,13 +17,23 @@ DAV_NS = "DAV:"
 NS_MAP = {"D": DAV_NS}
 
 
-_NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+# The characters XML 1.0 has no way to write: control characters, halves of a
+# surrogate pair, and two that are not characters at all.
+_NOT_XML = dict.fromkeys(
+    (
+        *(code for code in range(0x20) if chr(code) not in "\t\n\r"),
+        *range(0xD800, 0xE000),
+        0xFFFE,
+        0xFFFF,
+    ),
+    "\ufffd",
+)
 
 
 def _text(value: str) -> str:
     """``value`` with what XML cannot say replaced: one odd file name would
     otherwise take the listing of its whole folder down."""
-    return _NOT_XML.sub("\ufffd", value)
+    return value.translate(_NOT_XML)
 
 
 def _href(path: str) -> str:
