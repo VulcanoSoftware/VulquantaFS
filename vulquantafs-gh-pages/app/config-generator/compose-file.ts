@@ -16,7 +16,8 @@ export type Mapping = Record<string, unknown>;
 export interface KeptCompose {
   fileName: string;
   service: string;
-  container: string;
+  // null when the file leaves the name of the container to Docker.
+  container: string | null;
   // An image, or a way to build one, other than those the form offers.
   source: { image: string | null; build?: unknown } | null;
   // Settings of the server's service, by name.
@@ -78,9 +79,14 @@ export const closedPorts = (kept: KeptCompose, ports: number[]): number[] => {
   return ports.filter((p) => !open.some((range) => range && range[0] <= p && p <= range[1]));
 };
 
-// Whether an imported file arranges the value of an environment variable.
-export const passesVariable = (kept: KeptCompose, name: string): boolean =>
-  name in kept.environment || "env_file" in kept.keys;
+// What an imported file does about an environment variable. A line for it in
+// the new file would go before the one in an ``env_file``, which the page
+// cannot see into: "unknown".
+export const passesVariable = (
+  kept: KeptCompose,
+  name: string
+): "yes" | "no" | "unknown" =>
+  name in kept.environment ? "yes" : "env_file" in kept.keys ? "unknown" : "no";
 
 const hasDeployLimits = (keys: Mapping): boolean => {
   const deploy = keys.deploy as { resources?: { limits?: unknown } } | null | undefined;
@@ -105,7 +111,9 @@ const mountLines = (kept: KeptCompose, hostPath: string, dataDir: string): strin
     [
       {
         ...kept.mount.long,
-        type: /[\\/]|^[.~]/.test(hostPath) ? "bind" : "volume",
+        ...(text(hostPath) === kept.mount.long.source || kept.hostPathHasVariables
+          ? {}
+          : { type: /[\\/]|^[.~]/.test(hostPath) ? "bind" : "volume" }),
         source: text(hostPath),
         target: dataDir,
       },
@@ -127,7 +135,7 @@ const moved = (entry: unknown, from: string, to: string): unknown => {
 export const composeFile = (options: ComposeOptions): string => {
   const { engine, kept, memory, log, hostPath, dataDir } = options;
   const service = kept?.service ?? options.containerName;
-  const container = kept?.container ?? options.containerName;
+  const container = kept ? (kept.container ?? service) : options.containerName;
   const logs = `${service}-logs`;
 
   // What the file says itself goes before what the form always writes.
@@ -172,7 +180,7 @@ export const composeFile = (options: ComposeOptions): string => {
       : {}),
   };
   for (const name of options.envVars)
-    if (!kept || !passesVariable(kept, name)) environment[name] = `\${${name}}`;
+    if (!kept || passesVariable(kept, name) === "no") environment[name] = `\${${name}}`;
 
   const head = kept?.top.name !== undefined ? yamlLines({ name: kept.top.name }, 0) : [];
   const top = Object.entries(kept?.top ?? {}).filter(([key]) => key !== "name");
@@ -187,7 +195,8 @@ export const composeFile = (options: ComposeOptions): string => {
           ...("build" in ownSource ? block("build", ownSource.build) : []),
         ]
       : [`    image: ${options.image}`]),
-    ...block("container_name", container),
+    // The log container finds the server by its name.
+    ...(kept && kept.container === null && !log ? [] : block("container_name", container)),
     ...(options.asRoot ? ["    user: root"] : []),
     ...fixed("pull_policy", kept ? [] : ["    pull_policy: always"]),
     ...fixed("restart", kept ? [] : ["    restart: unless-stopped"]),

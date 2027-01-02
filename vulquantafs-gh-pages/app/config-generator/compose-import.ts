@@ -194,7 +194,7 @@ export const importCompose = (
     return value;
   };
 
-  const container = textOf(take("container_name")) || service;
+  const container = textOf(take("container_name")) || null;
   const dependsOn = dependsOnOf(take("depends_on"), `${at}.depends_on`);
 
   // The log container is made anew from its settings.
@@ -204,7 +204,7 @@ export const importCompose = (
     return (
       isLogContainer(found) &&
       (name === `${service}-logs` ||
-        textOf((found.environment as Mapping).LOG_NAME) === container)
+        textOf((found.environment as Mapping).LOG_NAME) === (container ?? service))
     );
   });
   if (logContainers.length > 0) {
@@ -281,7 +281,17 @@ export const importCompose = (
       `No folder is connected to ${dataDir} in your file. Fill in the folder of config.yaml below.`
     );
   }
-  const otherVolumes = volumes.filter((_, i) => i !== mountAt);
+  // A volume without a name or folder in the same place, which Docker does not
+  // accept next to the folder in the form.
+  const isNameless = (entry: unknown) =>
+    dataDirs.includes(
+      textOf(isMapping(entry) ? entry.target : entry).replace(/(?<=.)\/+$/, "")
+    );
+  if (!found && volumes.some(isNameless))
+    notes.push(
+      "Your file keeps the data of the server in a volume without a name. The new file uses the folder below instead, which starts empty: copy the data to it first."
+    );
+  const otherVolumes = volumes.filter((entry, i) => i !== mountAt && !isNameless(entry));
   for (const entry of otherVolumes) {
     const config = mountOf(entry, [`${keptDataDir}/config.yaml`]);
     if (config)

@@ -250,7 +250,8 @@ export const engineLogYaml = (engine: "docker" | "podman"): string[] => [
   ...(engine === "podman" ? [] : [`        max-file: "${ENGINE_LOG_FILES}"`]),
 ];
 
-// The service ``name`` that keeps the output of ``container``.
+// The service ``name`` that keeps the output of ``container``, a name that
+// can have variables (${NAME}) in it: Docker allows no $ in the name itself.
 export const logContainerYaml = (
   name: string,
   container: string,
@@ -280,7 +281,7 @@ export const logContainerYaml = (
     "      test: [CMD, test, -e, /run/ready]",
     "      interval: 5s",
     "    environment:",
-    `      LOG_NAME: ${composeText(container)}`,
+    `      LOG_NAME: '${container}'`,
     `      LOG_HOST_DIR: ${composeText(dir)}`,
     `      LOG_SEPARATE_DISK: "${log.separateDisk}"`,
     `      LOG_PERIOD: ${composeText(PERIODS[log.split])}`,

@@ -206,13 +206,21 @@ export function DockerRunPanel({
 
   // An imported file decides itself which ports are open.
   const portsLeftClosed = kept ? closedPorts(kept, uniquePorts) : [];
+  const unknownVars =
+    variant === "compose" && kept
+      ? envVars.filter((name) => passesVariable(kept, name) === "unknown")
+      : [];
   // Variables the .env file has to have.
   const envFileVars =
     variant === "compose" && kept
-      ? envVars.filter((name) => !passesVariable(kept, name))
+      ? envVars.filter((name) => passesVariable(kept, name) === "no")
       : envVars;
   const serviceName = kept?.service ?? containerName;
-  const composeName = kept?.fileName ?? "docker-compose.yml";
+  // A browser calls a second download "docker-compose (1).yml".
+  const composeName = (kept?.fileName ?? "docker-compose.yml").replace(
+    / ?\(\d+\)(?=\.ya?ml$)/i,
+    ""
+  );
 
   const runCommand = [
     `${engine} run`,
@@ -255,12 +263,19 @@ export function DockerRunPanel({
     kept,
   });
 
-  const composeUpCommand =
-    engine === "podman" ? "podman-compose up -d" : "docker compose up -d";
+  const quotedName = /^[\w.-]+$/.test(composeName)
+    ? composeName
+    : pathStyle === "windows"
+      ? `"${composeName}"`
+      : `'${composeName.replace(/'/g, "'\\''")}'`;
+  const composeCommand = [
+    engine === "podman" ? "podman-compose" : "docker compose",
+    // Other names are not found without it.
+    ...(/^(?:docker-)?compose\.ya?ml$/.test(composeName) ? [] : [`-f ${quotedName}`]),
+  ].join(" ");
+  const composeUpCommand = `${composeCommand} up -d`;
 
-  const loginCommand = `${
-    engine === "podman" ? "podman-compose" : "docker compose"
-  } run --rm ${serviceName}`;
+  const loginCommand = `${composeCommand} run --rm ${serviceName}`;
 
   const text = variant === "run" ? runCommand : composeYaml;
 
@@ -604,6 +619,14 @@ export function DockerRunPanel({
           )}{" "}
           To avoid this, leave every setting for your own Telegram account
           off.
+        </Alert>
+      )}
+      {unknownVars.length > 0 && (
+        <Alert severity="warning" sx={{ mt: 1 }}>
+          The server does not start without <b>{unknownVars.join(" and ")}</b>. Your
+          compose file has an <code>env_file</code>, which this page cannot see.
+          Check that it has the line <code>{unknownVars[0]}=...</code>, and add it
+          if not.
         </Alert>
       )}
       {envFileVars.length > 0 && (
