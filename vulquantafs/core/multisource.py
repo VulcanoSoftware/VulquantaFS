@@ -19,6 +19,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Callable, Dict, Generator, List, Optional, Set, Type
 
+from vulquantafs import bandwidth
 from vulquantafs.backends.base import IStore
 from vulquantafs.errors import (
     RpcTimeoutError,
@@ -165,7 +166,7 @@ class MultiSourceRead:
             # Don't impose a failover deadline on the only remaining copy.
             return await self._fetch(view, piece)
         try:
-            async with asyncio.timeout(PIECE_FAILOVER_TIMEOUT_S):
+            async with bandwidth.timeout(PIECE_FAILOVER_TIMEOUT_S):
                 return await self._fetch(view, piece)
         except TimeoutError as ex:
             raise RpcTimeoutError(
@@ -231,6 +232,24 @@ class MultiSourceRead:
                     else:
                         self._pending.append(piece)
                         self._pending.sort(key=lambda p: p.index)
+                        # Benching this store may have taken the last one away
+                        # from a piece that already failed on the others.
+                        stranded = next(
+                            (
+                                p
+                                for p in self._pending
+                                if all(
+                                    v.key in p.tried or v.key in self._benched
+                                    for v in self._views
+                                )
+                            ),
+                            None,
+                        )
+                        if stranded is not None:
+                            self._fatal = self._failure(stranded)(
+                                f"No store can serve bytes {stranded.begin}-"
+                                f"{stranded.end} of {self._name}: {ex}"
+                            )
                     self._changed.notify_all()
                 if view.key in self._benched:
                     return

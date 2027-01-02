@@ -2,20 +2,22 @@ import { UploadFile } from "@mui/icons-material";
 import { Button } from "@mui/material";
 import { ChangeEvent, useRef } from "react";
 
-interface LoadConfigButtonProps {
-  // Called with the text of the picked file; the caller parses it.
-  onLoad: (text: string) => void;
+interface LoadFileButtonProps {
+  label: string;
+  // Called with the text and the name of the picked file; the caller parses it.
+  onLoad: (text: string, name: string) => void;
   onError: (message: string) => void;
   fullWidth?: boolean;
 }
 
-// Opens a file picker for a config.yaml and hands its text back. The
+// Opens a file picker for a YAML file and hands its text back. The
 // file is read in the browser only; nothing is uploaded anywhere.
-export function LoadConfigButton({
+export function LoadFileButton({
+  label,
   onLoad,
   onError,
   fullWidth = false,
-}: LoadConfigButtonProps) {
+}: LoadFileButtonProps) {
   const inputRef = useRef<HTMLInputElement>(null);
 
   const onChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -25,7 +27,7 @@ export function LoadConfigButton({
     if (!file) return;
     file
       .text()
-      .then(onLoad)
+      .then((text) => onLoad(text, file.name))
       .catch((err: unknown) =>
         onError(err instanceof Error ? err.message : String(err))
       );
@@ -46,7 +48,7 @@ export function LoadConfigButton({
         startIcon={<UploadFile />}
         onClick={() => inputRef.current?.click()}
       >
-        Load Existing config.yaml
+        {label}
       </Button>
     </>
   );

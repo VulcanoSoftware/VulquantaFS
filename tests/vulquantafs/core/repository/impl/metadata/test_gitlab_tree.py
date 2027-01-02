@@ -259,13 +259,17 @@ class FakeGitlab:
             return 200, {"name": body["branch"]}
         if rest.startswith("repository/branches/"):
             branch = rest[len("repository/branches/") :]
+            if method == "DELETE":
+                self._resolve_ref(branch)
+                del self.branch_heads[branch], self.branch_files[branch]
+                return 204, None
             return 200, {"commit": {"id": self._resolve_ref(branch)}}
         if rest == "repository/tree":
             return 200, self._tree(params)
         if rest == "repository/commits":
             if method == "POST":
                 branch = body["branch"]
-                if branch not in self.branch_heads:
+                if branch not in self.branch_heads and not body.get("start_sha"):
                     raise _Conflict("Invalid branch name")
                 if body.get("force"):
                     # A force commit replaces the branch's history with a
@@ -1615,7 +1619,7 @@ class TestChunkedCommits:
         assert changed == set(names)
         for i, name in enumerate(names):
             assert fake.file_content("main", name) == str(i)
-        assert [body["commit_message"] for body in posts] == [
+        assert [body["commit_message"].split("\n")[0] for body in posts] == [
             "initial sync (1/3)",
             "initial sync (2/3)",
             "initial sync (3/3)",
@@ -1714,6 +1718,39 @@ class TestHistoryCompaction:
         assert fake.branch_files["main"] == dict(
             fake.commits[fake._resolve_ref("main")]["files"]
         )
+
+    @pytest.mark.parametrize("broken", [False, True])
+    async def test_a_large_compaction_leaves_other_branches_alone(
+        self, monkeypatch, broken
+    ):
+        fake = FakeGitlab(seed={})
+        self.a_used_branch(fake)
+        fake.commit("main-compaction", "another file system", [])
+        before = dict(fake.branch_files)
+        facade = _routed(monkeypatch, fake)
+        monkeypatch.setattr(
+            "vulquantafs.core.repository.impl.metadata.gitlab_tree"
+            ".GITLAB_COMMIT_ACTION_LIMIT",
+            1,
+        )
+        post, posts = facade._post_commit, []
+
+        def post_commit(*args, **kwargs):
+            posts.append(kwargs["branch"])
+            if broken and len(posts) == 3:
+                raise TechnicalError("away")
+            return post(*args, **kwargs)
+
+        monkeypatch.setattr(facade, "_post_commit", post_commit)
+        if broken:
+            with pytest.raises(TechnicalError):
+                facade.compact_history("Compact metadata history", 3)
+        else:
+            facade.compact_history("Compact metadata history", 3)
+
+        assert len(posts) > 2 and "main-compaction" not in posts
+        # Nothing of the work is left behind, and no content changed.
+        assert fake.branch_files == before
 
     async def test_a_history_within_bound_is_left_alone(self, monkeypatch):
         fake = FakeGitlab(seed={})
@@ -1935,3 +1972,42 @@ class TestSharedBackoff:
         ]
         assert pages.count(1) == 1
         assert set(pages) == {1, 2, 3}
+
+
+class TestManyCommits:
+    def actions(self, count):
+        return [
+            {
+                "action": "create",
+                "file_path": f"f{i}",
+                "content": str(i),
+                "encoding": "text",
+            }
+            for i in range(count)
+        ]
+
+    async def test_a_sync_that_is_cut_short_does_not_look_complete(
+        self, gitlab, monkeypatch
+    ):
+        monkeypatch.setattr(gitlab_tree_mod, "GITLAB_COMMIT_ACTION_LIMIT", 2)
+        gitlab.commit(
+            "main", "old\n\n" + gitlab_tree_mod.REVISION_TRAILER + "100.0", []
+        )
+        facade = GitlabRepository(gitlab_config())
+        facade._local.snapshot_revision = 900.0
+
+        facade.create_git_commit(
+            "sync", gitlab_tree_mod._PendingTree(self.actions(5)), []
+        )
+
+        dates = [gitlab_tree_mod._metadata_revision(c) for c in gitlab.commits.values()]
+        revisions = [date.timestamp() for date in dates if date is not None]
+        assert revisions == [100.0, 100.0, 100.0, 900.0]
+
+    async def test_an_unreadable_document_is_not_an_empty_tree(self, gitlab):
+        gitlab.commit("main", "first", [])
+        store = TestGitlabTreeStore().repository(gitlab)
+        store._gitlab.get_file_text = Mock(side_effect=GithubException(500, {}, {}))
+
+        with pytest.raises(TechnicalError, match="metadata document"):
+            await store._read_document()

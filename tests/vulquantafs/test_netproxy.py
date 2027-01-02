@@ -497,11 +497,14 @@ class TestFailuresStayFailures:
         from aiohttp import web
         from vulquantafs.errors.vulquantafs import NoStoredMetadata
 
-        async def not_found(_):
-            return web.Response(status=404)
+        async def no_document(request):
+            # The project is there, the document in it is not.
+            if "/repository/" in request.path:
+                return web.Response(status=404)
+            return web.json_response({"id": 1})
 
         runner = web.AppRunner(web.Application())
-        runner.app.router.add_route("*", "/{tail:.*}", not_found)
+        runner.app.router.add_route("*", "/{tail:.*}", no_document)
         await runner.setup()
         site = web.TCPSite(runner, "127.0.0.1", 0)
         await site.start()

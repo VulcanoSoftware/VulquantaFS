@@ -1225,3 +1225,22 @@ class TestDeleteFanOut:
 
         assert cache.entry(old.id) is None
         assert cache.entry(new.id) is not None
+
+
+class TestAnEntryThatGoesDuringARead:
+    async def test_the_stores_finish_the_download(self, tmp_path):
+        cache = make_cache(tmp_path, stage_uploads=False)
+        stack = await Stack(telegram_like(), discord_like(), cache).init()
+        await stack.put("a.bin", BIG)
+        version = await stack.version("a.bin")
+        assert await stack.read("a.bin") == BIG
+        original = cache.read
+
+        async def leaving(version_id, begin, end):
+            async for chunk in original(version_id, begin, end):
+                yield chunk[:100]
+                cache.remove(version.id)
+                raise KeyError(version_id)
+
+        cache.read = leaving  # type: ignore[method-assign]
+        assert await stack.read("a.bin") == BIG

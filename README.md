@@ -41,6 +41,7 @@ server.
 * Manager API for background tasks, cache and replication status
 * Optional per-service proxies (Telegram, Discord, GitHub, GitLab) with a kill
   switch, a soft RAM budget, graceful shutdown and a startup report
+* Automatic renewal of GitLab access tokens before they expire
 * An administrator page for simulating service outages with real effect on the
   server's own calls (`/outage`), to test how transfers and failover react
 
@@ -65,6 +66,8 @@ server.
 | Architecture: backends, stores, file systems | [Technical Architecture Overview](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/) |
 | Full `config.yaml` reference (stores, file systems, Discord, SFTP, listing) | [Complete Configuration Reference](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/configuration/) |
 | Connecting WebDAV and SFTP clients | [Connecting Clients](https://vulcanosoftware.github.io/VulquantaFS/docs/users/connecting-clients/) |
+| HTTPS for WebDAV, with or without a domain | [HTTPS for WebDAV](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/https/) |
+| Password hashes, SSH keys, limits on wrong passwords | [Logins and SFTP security](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/sftp-security/) |
 | Mirroring, redundancy and the promotion runbook | [Redundancy, Mirroring & Disaster Recovery](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/redundancy-and-mirroring/) |
 | Local cache, transfer tuning and large folders | [Local Cache & Performance Tuning](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/cache-and-performance/) |
 | At-rest encryption, master salt and passphrase | [Security & At-Rest Encryption](https://vulcanosoftware.github.io/VulquantaFS/docs/technical-users/encryption/) |

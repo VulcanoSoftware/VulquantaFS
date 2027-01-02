@@ -57,14 +57,18 @@ class FileDescApi:
             file_msg.version_id = version_id
             if self.__write_ack == "cache":
                 staged = await self.__fc_repo.stage(file_msg, version_id)
-                if staged is not None:
+                if staged:
                     return TGFSFileVersion.pending_version(version_id, staged)
         if isinstance(file_msg, UploadableFileMessage):
             sent_file_msg = await self.get_sent_file_message(file_msg)
+            if not any(sent.size for sent in sent_file_msg):
+                # A stream of unknown length that turned out to be empty. As a
+                # version without parts it would look like a lost one.
+                return None
             # A write that failed over to an acting store names it here, so
             # the version is owned by the store that actually holds the
             # parts; the descriptor save stamps only versions without one.
-            store = sent_file_msg[0].store if sent_file_msg else None
+            store = sent_file_msg[0].store
             return TGFSFileVersion.from_sent_file_message(
                 *sent_file_msg, version_id=version_id, store=store
             )
@@ -170,7 +174,7 @@ class FileDescApi:
             except Exception as ex:
                 raise UnusedVersion(version, ex) from ex
         if version is not None:
-            fd.add_version(version)
+            fd.add_newest(version)
         else:
             fd.add_empty_version()
 
@@ -195,7 +199,7 @@ class FileDescApi:
             fd.update_version(version_id, fv)
         else:
             fv = fd.get_version(version_id)
-            fv.set_invalid()
+            fv.set_empty()
             fd.update_version(version_id, fv)
 
         return await self.__fd_repo.save(fd, fr)

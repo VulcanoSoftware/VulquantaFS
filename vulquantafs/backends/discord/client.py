@@ -40,7 +40,7 @@ import aiohttp
 import discord
 from discord.utils import snowflake_time
 
-from vulquantafs import faults, netproxy
+from vulquantafs import bandwidth, faults, netproxy
 from vulquantafs.errors import MessageNotFound, TechnicalError
 from vulquantafs.reqres import Document, MessageResp
 
@@ -57,6 +57,8 @@ DOWNLOAD_CHUNK_SIZE = 1024 * 1024
 # WebDAV request forever.
 DOWNLOAD_CONNECT_TIMEOUT = 15.0
 DOWNLOAD_READ_TIMEOUT = 120.0
+# An upload that an upload limit slows down.
+ATTACHMENT_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=30.0)
 
 
 @dataclass
@@ -195,7 +197,7 @@ class DiscordBotAPI:
         self, channel_id: int, data: bytes, name: str, caption: str = ""
     ) -> SentMessage:
         channel = await self._channel(channel_id)
-        buffer = io.BytesIO(data)
+        buffer = bandwidth.MeteredBytes(data)
         try:
             message = await channel.send(
                 content=caption or None, file=discord.File(buffer, filename=name)
@@ -229,7 +231,7 @@ class DiscordBotAPI:
         caption: Optional[str] = None,
     ) -> int:
         message = await self._fetch(channel_id, message_id)
-        buffer = io.BytesIO(data)
+        buffer = bandwidth.MeteredBytes(data)
         try:
             await message.edit(
                 content=caption,
@@ -416,9 +418,12 @@ class DiscordBotAPI:
         )
         if response.status >= 400:
             response.close()
-            raise TechnicalError(
+            error = TechnicalError(
                 f"Discord CDN answered {response.status} for message {message_id}"
             )
+            # Lets ``is_transient`` tell a hiccup of the CDN from a refusal.
+            setattr(error, "status", response.status)
+            raise error
         range_honoured = not wants_range or response.status == 206
 
         async def chunks() -> AsyncIterator[bytes]:
@@ -427,6 +432,7 @@ class DiscordBotAPI:
                     async for chunk in response.content.iter_chunked(
                         DOWNLOAD_CHUNK_SIZE
                     ):
+                        await bandwidth.DOWNLOAD.take(len(chunk))
                         # An outage set mid-download interrupts it.
                         await faults.gate("discord", "download", SIMULATED_OUTAGE_ERROR)
                         yield chunk
@@ -435,6 +441,7 @@ class DiscordBotAPI:
                 skipped = 0
                 delivered = 0
                 async for chunk in response.content.iter_chunked(DOWNLOAD_CHUNK_SIZE):
+                    await bandwidth.DOWNLOAD.take(len(chunk))
                     if skipped < begin:
                         drop = min(len(chunk), begin - skipped)
                         skipped += drop
@@ -555,6 +562,11 @@ def _gate_requests(bot: discord.Client) -> None:
             await faults.gate(
                 "discord", f"{method} {path}".strip(), SIMULATED_OUTAGE_ERROR
             )
+        if bandwidth.metered() and kwargs.get("files"):
+            # aiohttp ends a request after five minutes in total. At a low
+            # limit a part of a file may take longer; the store has a
+            # deadline of its own for those.
+            kwargs.setdefault("timeout", ATTACHMENT_TIMEOUT)
         return await send(route, **kwargs)
 
     bot.http.request = request  # type: ignore[method-assign]
@@ -619,6 +631,8 @@ async def _connect(bot: discord.Client) -> None:
     fails, so the connect task is watched as well and its error raised.
     """
     connect = asyncio.get_running_loop().create_task(_keep_connected(bot))
+    # The loop keeps only a weak reference to a task.
+    setattr(bot, "_vulquantafs_session", connect)
     ready = asyncio.ensure_future(bot.wait_until_ready())
     done, _ = await asyncio.wait({connect, ready}, return_when=asyncio.FIRST_COMPLETED)
     if connect in done and not ready.done():

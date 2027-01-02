@@ -18,8 +18,19 @@ permissions:
 jobs:
   docker:
     runs-on: ubuntu-latest
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    # Only tests of this repository's own branch: a pull request from a fork
+    # can come from a branch called master as well.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event != 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
     env:
+      # The commit that was tested. github.sha is the newest one on the
+      # branch, which after two quick pushes is another: then the first, maybe
+      # a release, never got an image.
+      COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       # The Docker Hub namespace comes from the repository's own owner, so a
       # fork that runs this workflow publishes to its own namespace, not the
       # upstream one. A fork that wants a different Docker Hub namespace can
@@ -35,6 +46,9 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
 
       # Ubuntu 26.04 runners stack the docker-default AppArmor profile
       # (docker-default//&unconfined), which denies signals between processes
@@ -62,12 +76,26 @@ jobs:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
-          tags="${GHCR_REPOSITORY}/${{ matrix.name }}:latest,${GHCR_REPOSITORY}/${{ matrix.name }}:${{ github.sha }}"
+          # "latest" never goes back to an older commit. One that only syncs
+          # the badges gets no image of its own, so it does not count.
+          # Started by hand for a tag or another branch, a commit that is not
+          # on the default branch only gets its own tag.
+          git fetch --quiet origin "refs/heads/${DEFAULT_BRANCH}"
+          newer=$(git log --format=%s "${COMMIT}..FETCH_HEAD" | grep -vcF '[skip ci]' || true)
+          names=("${COMMIT}")
+          if [ "${newer}" = 0 ] && git merge-base --is-ancestor "${COMMIT}" FETCH_HEAD; then
+            names+=(latest)
+          fi
+          repositories=("${GHCR_REPOSITORY}/${{ matrix.name }}")
           # Docker Hub publishing needs both secrets; a fork without them
           # still ships its images to GHCR.
           if [ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ]; then
-            tags="${DOCKERHUB_NAMESPACE}/${{ matrix.name }}:latest,${DOCKERHUB_NAMESPACE}/${{ matrix.name }}:${{ github.sha }},${tags}"
+            repositories+=("${DOCKERHUB_NAMESPACE}/${{ matrix.name }}")
           fi
+          tags=""
+          for repository in "${repositories[@]}"; do
+            for name in "${names[@]}"; do tags+="${tags:+,}${repository}:${name}"; done
+          done
           {
             echo "tags=${tags}"
             echo "dockerhub=$([ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ] && echo true || echo false)"
@@ -114,5 +142,5 @@ jobs:
           build-args: |
             GITHUB_REPOSITORY=${{ github.repository }}
             DOCKERHUB_NAMESPACE=${{ env.DOCKERHUB_NAMESPACE }}
-            VULQUANTAFS_COMMIT=${{ github.sha }}
+            VULQUANTAFS_COMMIT=${{ env.COMMIT }}
             VULQUANTAFS_BUILD=${{ github.run_number }}

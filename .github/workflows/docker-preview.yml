@@ -164,12 +164,19 @@ jobs:
             [ "$code" = "200" ] && break
             sleep 1
           done
+          # A page whose scripts are missing answers 200 as well.
+          script=$(curl -s http://127.0.0.1:8080/vulquantafs/ | grep -o 'src="[^"]*\.js"' | head -n 1 | cut -d '"' -f 2)
+          script_code=$(curl -s -o /dev/null -w '%{http_code} %{content_type}' "http://127.0.0.1:8080${script:-/none}")
           docker logs vulquantafs-fe-smoke
           docker rm -f vulquantafs-fe-smoke
           if [ "$code" != "200" ]; then
             echo "::error::the frontend did not serve /vulquantafs/ (last status: ${code:-none})"
             exit 1
           fi
+          case "$script_code" in
+            "200 "*javascript*) ;;
+            *) echo "::error::the script '$script' of the frontend answered $script_code"; exit 1 ;;
+          esac
 
       - name: Login to Docker Hub
         if: steps.prep.outputs.can_push == 'true'

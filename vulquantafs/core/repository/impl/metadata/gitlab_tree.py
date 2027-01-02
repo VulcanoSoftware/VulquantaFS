@@ -25,6 +25,7 @@ import hashlib
 import json
 import logging
 import os
+import secrets
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -78,6 +79,7 @@ from vulquantafs.core.repository.impl.metadata.gitlab_throttle import (
     GitlabRateLimited,
     gate_for,
 )
+from vulquantafs.core.repository.impl.metadata.gitlab_token import tokens
 from vulquantafs.crypto.metadata_blob import decrypt_metadata_blob
 from vulquantafs.errors import NoStoredMetadata, TechnicalError
 
@@ -338,7 +340,7 @@ class GitlabRepository:
         self._base_url = config.base_url.rstrip("/")
         self._project = quote(config.repo, safe="")
         self._branch = config.branch
-        self._token = config.access_token
+        self._configured_token = config.access_token
         self._blob_fetch_concurrency = config.blob_fetch_concurrency
         self._wait_on_rate_limit = wait_on_rate_limit
         self._local = threading.local()
@@ -448,15 +450,18 @@ class GitlabRepository:
         """A python-gitlab client per thread: the hand-rolled sessions
         were thread-local (see ``_fetch_blobs``) so every concurrent page
         and blob fetch kept its own connection pool, and a per-thread
-        client preserves that."""
+        client preserves that. A renewed token gets a new client."""
         api = getattr(self._local, "api", None)
-        if api is None:
+        token = tokens().current(self._configured_token)
+        if api is None or self._local.token != token:
+            if api is not None:
+                api.session.close()
             api = _GitlabApi(
                 self._base_url,
-                private_token=self._token or None,
+                private_token=token,
                 timeout=REQUEST_TIMEOUT_SECONDS,
             )
-            self._local.api = api
+            self._local.api, self._local.token = api, token
         return api
 
     def _request(
@@ -470,10 +475,13 @@ class GitlabRepository:
     ) -> requests.Response:
         wait_on_limit = retry_rate_limit and self._wait_on_rate_limit
         attempts = RATE_LIMIT_RETRIES if wait_on_limit else 1
-        for attempt in range(attempts):
+        attempt = 0
+        token_renewed = False
+        while True:
             ticket = self.gate.acquire(wait_on_cooldown=wait_on_limit)
             try:
-                response = self._api.http_request(
+                api = self._api
+                response = api.http_request(
                     method,
                     f"/projects/{self._project}{path}",
                     query_data=params,
@@ -482,15 +490,23 @@ class GitlabRepository:
                     retry_transient_errors=False,
                 )
             except (GitlabHttpError, GitlabAuthenticationError) as exc:
-                response = _failed_response(exc, self._api.take_response_headers())
+                response = _failed_response(exc, api.take_response_headers())
             except BaseException:
                 self.gate.finish(ticket, None, {})
                 raise
             limited = self.gate.finish(ticket, response.status_code, response.headers)
-            if limited is None:
-                break
-            if attempt + 1 == attempts:
-                raise limited
+            if limited is not None:
+                attempt += 1
+                if attempt == attempts:
+                    raise limited
+                continue
+            if response.status_code == 401 and not token_renewed:
+                # Renewed a moment ago? GitLab did nothing, so ask once more.
+                used = self._local.token
+                if tokens().recover(self._configured_token, used) is not None:
+                    token_renewed = True
+                    continue
+            break
         if response.status_code >= 400:
             data = _error_data(response)
             if _is_gitaly_deadline(data):
@@ -816,7 +832,9 @@ class GitlabRepository:
             params["path"] = path
         # The consumer scans at most STATS_COMMIT_SCAN_LIMIT entries for
         # the last non-stats commit; never pull more history than that.
-        items = self._paginated("/repository/commits", params)
+        params.update(page=1, per_page=min(PER_PAGE, STATS_COMMIT_SCAN_LIMIT + 1))
+        listed = self._json(self._request("GET", "/repository/commits", params=params))
+        items = listed if isinstance(listed, list) else []
         return [_CommitInfo(item) for item in items[: STATS_COMMIT_SCAN_LIMIT + 1]]
 
     def compare(self, base: str, head: str) -> _Comparison:
@@ -1142,13 +1160,35 @@ class GitlabRepository:
         # does not land leaves the store stale for the next full sync,
         # like any failed push.
         total = len(chunks)
+        previous = self._previous_revision() if total > 1 else None
         sha = ""
         for number, chunk in enumerate(chunks, start=1):
             chunk_message = f"{message} ({number}/{total})" if total > 1 else message
-            sha = self._post_commit(chunk_message, chunk)
+            # Only the last one completes the snapshot. With its date on an
+            # earlier one, a sync that is cut short would look like the newest
+            # copy after a restart, with a part of its files missing.
+            sha = self._post_commit(
+                chunk_message, chunk, revision=previous if number < total else None
+            )
             self._cache_actions(chunk, sha)
         tree.sha = sha
         return _Commit(sha)
+
+    def _previous_revision(self) -> float:
+        """The date of the snapshot the branch holds now; 0 without one."""
+        if self._branch_missing:
+            return 0.0
+        commits = self._json(
+            self._request(
+                "GET",
+                "/repository/commits",
+                params={"ref_name": self._branch, "per_page": 1},
+            )
+        )
+        if not isinstance(commits, list) or not commits:
+            return 0.0
+        date = _Commit("", commits[0]).committer.date
+        return date.timestamp() if date is not None else 0.0
 
     def commit_history(self, ref: str, max_items: int) -> List[str]:
         """The shas of the first ``max_items`` commits of ``ref``'s
@@ -1259,18 +1299,33 @@ class GitlabRepository:
             if preserve_revision
             else None
         )
-        sha = ""
-        for number, chunk in enumerate(chunks, start=1):
-            sha = self._post_commit(
-                _with_revision(
-                    message if total == 1 else f"{message} ({number}/{total})",
-                    revision.timestamp() if revision is not None else None,
-                ),
-                chunk,
-                force=number == 1,
-                start_sha=anchor if number == 1 else None,
-            )
-            self._cache_actions(chunk, sha)
+        # Built beside the branch, which is pointed at the result in one step:
+        # cut off halfway, it would hold a part of the files.
+        # Its name is new every time, so it is never somebody's own branch.
+        scratch = f"{self._branch}-compaction-{secrets.token_hex(8)}"
+        sha = anchor
+        try:
+            for number, chunk in enumerate(chunks, start=1):
+                sha = self._post_commit(
+                    _with_revision(
+                        message if total == 1 else f"{message} ({number}/{total})",
+                        revision.timestamp() if revision is not None else None,
+                    ),
+                    chunk,
+                    force=True,
+                    start_sha=sha,
+                    branch=self._branch if number == total else scratch,
+                )
+        finally:
+            # What the branch holds did not change, only what is behind it.
+            self._invalidate_tree_cache()
+            if total > 1:
+                try:
+                    self._request(
+                        "DELETE", f"/repository/branches/{quote(scratch, safe='')}"
+                    )
+                except Exception as ex:
+                    logger.warning(f"Could not remove the branch {scratch}: {ex}")
         return len(history)
 
     def _noop_commit(self) -> str:
@@ -1312,12 +1367,14 @@ class GitlabRepository:
         actions: List[dict],
         force: bool = False,
         start_sha: Optional[str] = None,
+        branch: Optional[str] = None,
+        revision: Optional[float] = None,
     ) -> str:
+        if revision is None:
+            revision = getattr(self._local, "snapshot_revision", None)
         body: Dict[str, Any] = {
-            "branch": self._branch,
-            "commit_message": _with_revision(
-                message, getattr(self._local, "snapshot_revision", None)
-            ),
+            "branch": branch or self._branch,
+            "commit_message": _with_revision(message, revision),
             "actions": actions,
         }
         if force:
@@ -1605,24 +1662,15 @@ class GitlabTreeRepoMetadataRepository(GithubRepoMetadataRepository):
             return await asyncio.to_thread(
                 self._gitlab.get_file_text, self._document_path
             )
-        except GithubException as ex:
-            if ex.status == 429:
-                # An unreadable legacy document is not an empty tree.
-                raise
-            logger.warning(
-                "Could not read GitLab metadata document %s: %s",
-                self._document_path,
-                ex,
-            )
-            return None
+        except GitlabRateLimited:
+            raise
         except Exception as ex:
-            # A document that cannot be read must not shadow a tree that
-            # simply is empty; the next push re-syncs the repo anyway.
-            logger.warning(
+            # Not an empty tree: the next push would store one and remove the
+            # document that has the files.
+            raise TechnicalError(
                 f"Could not read the metadata document {self._document_path} "
                 f"from {self._ghc.repo_name}@{self._ghc.commit}: {ex}"
-            )
-            return None
+            ) from ex
 
     async def _remove_document(self) -> None:
         if self._document_removed:

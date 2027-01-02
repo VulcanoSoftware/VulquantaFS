@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 from abc import ABCMeta, abstractmethod
 from dataclasses import dataclass
 from itertools import cycle
@@ -21,6 +22,7 @@ from vulquantafs.reqres import (
     GetMessagesRespNoNone,
     GetPinnedMessageReq,
     Message,
+    MessageResp,
     PinMessageReq,
     SaveBigFilePartReq,
     SaveFilePartReq,
@@ -30,6 +32,14 @@ from vulquantafs.reqres import (
     SendMessageResp,
     SendTextReq,
 )
+
+
+def channel_number(channel: str) -> Optional[int]:
+    """The bare number of a channel, however it is written in the config:
+    1234567890, -1234567890 or the -1001234567890 of the Bot API. ``None``
+    for the name of a public channel."""
+    found = re.fullmatch(r"(?:-100(?=\d{5})|-)?(\d+)", channel.strip())
+    return int(found[1]) if found else None
 
 
 def bounded_part(what: str, action: Awaitable):
@@ -123,6 +133,19 @@ class ITDLibClient(metaclass=ABCMeta):
     @abstractmethod
     async def search_messages(self, req: SearchMessageReq) -> GetMessagesRespNoNone:
         pass
+
+    @abstractmethod
+    async def get_latest_pinned_message(
+        self, req: GetPinnedMessageReq
+    ) -> Optional[MessageResp]:
+        """The message pinned last; ``None`` when nothing is pinned.
+
+        Unlike :meth:`get_pinned_messages`, which searches and is therefore
+        for user accounts only, a bot can call this. Whoever gets ``None``
+        may start an empty metadata document, so implementations answer it
+        only when two different questions to Telegram agree, and raise when
+        a pinned message exists but cannot be read.
+        """
 
     @abstractmethod
     async def get_pinned_messages(

@@ -1,14 +1,16 @@
 import logging
 import math
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from enum import Enum
 from typing import Dict, List, Literal, Optional, Self, TypedDict
 
 import yaml
 
 from vulquantafs.backends import BACKEND_NAMES, BACKEND_PREFIXES, make_store_key
+from vulquantafs.bandwidth import BandwidthConfig
 from vulquantafs.netproxy import NetworkConfig
+from vulquantafs.passwords import check_hash, is_hash
 from vulquantafs.utils.memlimit import MemoryConfig
 
 logger = logging.getLogger(__name__)
@@ -94,6 +96,9 @@ class ManagerConfig:
 class UserConfig:
     """One user.
 
+    ``password`` is an Argon2id hash (``python -m vulquantafs.passwords``
+    makes one) or, in older configs, the password itself.
+
     ``admin`` (default false) grants access to the administrator-only
     parts of the manager API (the ``/outage`` simulation). It is separate
     from ``readonly``: nobody is an administrator unless configured so.
@@ -113,6 +118,11 @@ class UserConfig:
             raise ValueError(
                 "users.<name>.admin needs readonly: false (administrators change state)"
             )
+        if is_hash(data["password"]):
+            try:
+                check_hash(data["password"])
+            except ValueError as ex:
+                raise ValueError(f"users.<name>.password {ex}") from None
         return cls(password=data["password"], readonly=readonly, admin=admin)
 
 
@@ -378,6 +388,65 @@ class MetadataConfig:
 
 
 @dataclass
+class TokenRotationConfig:
+    """Automatic renewal of a GitLab access token before it expires.
+
+    On by default, also for a config that does not mention it.
+    ``renew_days_before`` is how many days before the expiry date the token
+    is renewed, ``lifetime_days`` how long the new one is valid (a GitLab
+    server that allows less gets its own maximum).
+    """
+
+    enabled: bool = True
+    renew_days_before: int = 30
+    lifetime_days: int = 365
+
+    # Far beyond what any GitLab accepts; keeps the date arithmetic valid.
+    MAX_DAYS = 36500
+
+    @classmethod
+    def from_dict(cls, data: object) -> Self:
+        field_name = "metadata.gitlab_repo.token_rotation"
+        if data is None:
+            return cls()
+        if isinstance(data, bool):  # the short form: token_rotation: false
+            return cls(enabled=data)
+        if not isinstance(data, dict):
+            raise ValueError(f"{field_name} must be a mapping, true or false")
+        # A misspelled "enabled: false" must not leave the renewal on.
+        known = ("enabled", "renew_days_before", "lifetime_days")
+        if unknown := [str(key) for key in data if key not in known]:
+            raise ValueError(
+                f"{field_name} has unknown option(s) {', '.join(unknown)}; "
+                f"available: {', '.join(known)}"
+            )
+        enabled = data.get("enabled", cls.enabled)
+        if not isinstance(enabled, bool):
+            raise ValueError(f"{field_name}.enabled must be true or false")
+
+        def days(key: str, default: int) -> int:
+            value = data.get(key, default)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{field_name}.{key} must be a whole number of days")
+            if not 1 <= value <= cls.MAX_DAYS:
+                raise ValueError(
+                    f"{field_name}.{key} must be between 1 and {cls.MAX_DAYS}, "
+                    f"got {value}"
+                )
+            return value
+
+        before = days("renew_days_before", cls.renew_days_before)
+        lifetime = days("lifetime_days", cls.lifetime_days)
+        if enabled and lifetime <= before:
+            # Every new token would be due for renewal at once.
+            raise ValueError(
+                f"{field_name}.lifetime_days ({lifetime}) must be more than "
+                f"renew_days_before ({before})"
+            )
+        return cls(enabled=enabled, renew_days_before=before, lifetime_days=lifetime)
+
+
+@dataclass
 class GitlabRepoConfig:
     """A GitLab repository holding the metadata.
 
@@ -390,7 +459,7 @@ class GitlabRepoConfig:
 
     ``repo`` is ``group/project`` (URL-quoted for the API) or a numeric
     project id. ``base_url`` points at a self-hosted GitLab; it defaults
-    to gitlab.com. ``access_token`` needs ``api`` or ``write_repository``
+    to gitlab.com. ``access_token`` needs the ``api``
     scope.
     """
 
@@ -428,6 +497,9 @@ class GitlabRepoConfig:
     # squash replays the branch's whole current state as one commit
     # forced onto its oldest ancestor instead.
     squash_history_max_commits: int = 0
+    # ``access_token`` is where the chain of renewed tokens starts; what is
+    # sent to GitLab is ``gitlab_token.tokens().current(access_token)``.
+    token_rotation: TokenRotationConfig = field(default_factory=TokenRotationConfig)
 
     @classmethod
     def from_dict(cls, data: dict) -> Self:
@@ -479,6 +551,7 @@ class GitlabRepoConfig:
             layout=_parse_metadata_layout(
                 "metadata.gitlab_repo.layout", data.get("layout")
             ),
+            token_rotation=TokenRotationConfig.from_dict(data.get("token_rotation")),
         )
 
 
@@ -490,6 +563,67 @@ class ServerConfig:
     @classmethod
     def from_dict(cls, data: Dict) -> "ServerConfig":
         return cls(host=data["host"], port=data["port"])
+
+
+@dataclass
+class SFTPRateLimitConfig:
+    """Limits on wrong passwords over SFTP, see ``app/sftp/login_limit.py``.
+
+    Zero for one of the two ``max_attempts`` switches that count off.
+    """
+
+    enabled: bool = True
+    max_attempts_per_ip: int = 20
+    max_attempts_per_user: int = 10
+    initial_backoff_s: float = 1.0
+    max_backoff_s: float = 30.0
+    lockout_s: float = 900.0
+    forget_failures_after_s: float = 900.0
+    max_tracked: int = 10000
+
+    @classmethod
+    def from_dict(cls, data: object) -> "SFTPRateLimitConfig":
+        if data is None:
+            return cls()
+        if isinstance(data, bool):
+            return cls(enabled=data)
+        if not isinstance(data, dict):
+            raise ValueError("sftp.rate_limit must be a mapping, true or false")
+        known = {f.name: f.default for f in fields(cls)}
+        for name, value in data.items():
+            where = f"sftp.rate_limit.{name}"
+            if name not in known:
+                raise ValueError(f"{where} is not a known setting")
+            if name == "enabled":
+                if not isinstance(value, bool):
+                    raise ValueError(f"{where} must be true or false")
+                continue
+            whole = isinstance(known[name], int)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int if whole else (int, float))
+                or not 0 <= value < 1e9
+            ):
+                kind = "a whole number" if whole else "a number"
+                raise ValueError(f"{where} must be {kind} from 0 up to a billion")
+        config = cls(**data)
+        if config.max_tracked < 1:
+            raise ValueError("sftp.rate_limit.max_tracked must be at least 1")
+        if config.max_backoff_s < config.initial_backoff_s:
+            raise ValueError(
+                "sftp.rate_limit.max_backoff_s must not be less than initial_backoff_s"
+            )
+        return config
+
+
+def _kex_algorithms(value: object) -> List[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(
+        isinstance(name, str) and name.strip() for name in value
+    ):
+        raise ValueError("sftp.kex_algorithms must be a list of algorithm names")
+    return [name.strip() for name in value]
 
 
 @dataclass
@@ -528,6 +662,11 @@ class SFTPConfig:
     ``fast_readdir_min_files`` lets SFTP list large folders from metadata
     alone. Files without stored stats are listed without size or dates,
     which a client can still request with STAT/LSTAT. Zero disables it.
+
+    ``kex_algorithms`` are the key exchange algorithms to offer, in order
+    (empty: the post-quantum ones first, then the classical ones that
+    asyncssh offers by default). ``classical_kex_fallback: false`` leaves
+    only the post-quantum ones, which refuses clients that have none.
     """
 
     enabled: bool
@@ -546,6 +685,9 @@ class SFTPConfig:
     DEFAULT_FAST_READDIR_MIN_FILES = 256
 
     fast_readdir_min_files: int = DEFAULT_FAST_READDIR_MIN_FILES
+    kex_algorithms: List[str] = field(default_factory=list)
+    classical_kex_fallback: bool = True
+    rate_limit: SFTPRateLimitConfig = field(default_factory=SFTPRateLimitConfig)
 
     @property
     def upload_buffer_size_bytes(self) -> int:
@@ -588,6 +730,10 @@ class SFTPConfig:
                 f"got {fast_readdir_min_files}"
             )
 
+        classical_kex_fallback = data.get("classical_kex_fallback", True)
+        if not isinstance(classical_kex_fallback, bool):
+            raise ValueError("sftp.classical_kex_fallback must be true or false")
+
         return cls(
             enabled=bool(data.get("enabled", False)),
             host=str(data.get("host", "0.0.0.0")),  # noqa: S104
@@ -608,6 +754,9 @@ class SFTPConfig:
             ),
             max_ahead_gap_mb=max_ahead_gap_mb,
             fast_readdir_min_files=fast_readdir_min_files,
+            kex_algorithms=_kex_algorithms(data.get("kex_algorithms")),
+            classical_kex_fallback=classical_kex_fallback,
+            rate_limit=SFTPRateLimitConfig.from_dict(data.get("rate_limit")),
         )
 
 
@@ -965,6 +1114,7 @@ class TGFSConfig:
     cache: CacheConfig = field(default_factory=lambda: CacheConfig.disabled())
     listing: ListingConfig = field(default_factory=ListingConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
+    bandwidth: BandwidthConfig = field(default_factory=BandwidthConfig)
     # Overall budget of the graceful shutdown; keep it below the
     # container's stop grace period (docker stop waits 10 s by default).
     # Below Docker's default 10 s stop grace period, so a container stop
@@ -990,11 +1140,21 @@ class TGFSConfig:
                 "vulquantafs.shutdown_timeout_s must be a finite positive number"
             )
         metadata_config: Dict[str, MetadataConfigDict] = data.get("metadata", {})
+        names = [str(name) for name in data.get("users") or {}]
+        if double := {name for name in names if names.count(name) > 1}:
+            raise ValueError(
+                f"vulquantafs.users has {', '.join(sorted(double))} twice, with and "
+                f"without quotes"
+            )
+        for block in ("users", "jwt", "server"):
+            if block not in data:
+                raise ValueError(f"vulquantafs.{block} is missing in the config")
 
         return cls(
             users=(
                 {
-                    username: UserConfig.from_dict(user)
+                    # YAML reads an unquoted 1234 as a number.
+                    str(username): UserConfig.from_dict(user)
                     for username, user in data["users"].items()
                 }
                 if data["users"]
@@ -1011,6 +1171,7 @@ class TGFSConfig:
             cache=CacheConfig.from_dict(data.get("cache")),
             listing=ListingConfig.from_dict(data.get("listing")),
             memory=MemoryConfig.from_dict(data.get("memory")),
+            bandwidth=BandwidthConfig.from_dict(data.get("bandwidth")),
             shutdown_timeout_s=float(shutdown_timeout),
             outage_impact=outage_impact,
         )
@@ -1206,6 +1367,12 @@ class DiscordConfig:
                 raise ValueError(f"backends.discord.{key} must be at least 1")
             return value
 
+        retry_interval = float(data.get("upload_retry_interval", 5.0))
+        if not math.isfinite(retry_interval) or retry_interval < 0:
+            raise ValueError(
+                "backends.discord.upload_retry_interval must be 0 or more seconds"
+            )
+
         return cls(
             bot_tokens=[str(t) for t in tokens],
             max_file_size_bytes=max_file_size,
@@ -1213,7 +1380,7 @@ class DiscordConfig:
                 data.get("delete_messages_on_remove", False)
             ),
             upload_max_retries=positive("upload_max_retries", 10),
-            upload_retry_interval=float(data.get("upload_retry_interval", 5.0)),
+            upload_retry_interval=retry_interval,
             # Every bot busy by default: one part in flight per bot, and at
             # least three so a single bot still overlaps its requests.
             max_concurrent_uploads=positive(
@@ -1823,8 +1990,10 @@ __config: Config | None = None
 
 
 def _load_config(file_path: str) -> Config:
-    with open(file_path, "r") as file:
+    with open(file_path, "r", encoding="utf-8") as file:
         data = yaml.safe_load(file)
+        if not isinstance(data, dict):
+            raise ValueError(f"{file_path} is empty or not a VulquantaFS config")
         return Config.from_dict(data)
 
 

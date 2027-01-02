@@ -81,8 +81,44 @@ export interface MetadataEntry {
     // Tree layout only: compact the commit history once it grows past
     // this many commits; 0 keeps it forever.
     squash_history_max_commits: number;
+    token_rotation: TokenRotationConfig;
   };
 }
+
+// Automatic renewal of the GitLab access token before it expires.
+export interface TokenRotationConfig {
+  enabled: boolean;
+  renew_days_before: number;
+  lifetime_days: number;
+}
+
+// The loader's defaults; only what differs reaches the YAML.
+export const TOKEN_ROTATION_DEFAULTS: TokenRotationConfig = {
+  enabled: true,
+  renew_days_before: 30,
+  lifetime_days: 365,
+};
+
+// What the loader accepts at most, for either number of days.
+const TOKEN_ROTATION_MAX_DAYS = 36500;
+
+export const isTokenRotationDays = (days: number): boolean =>
+  Number.isInteger(days) && days >= 1 && days <= TOKEN_ROTATION_MAX_DAYS;
+
+// Why the loader would refuse these settings; null when it would not.
+export const tokenRotationError = (
+  rotation: TokenRotationConfig
+): string | null => {
+  if (!rotation.enabled) return null;
+  const days = [rotation.renew_days_before, rotation.lifetime_days];
+  if (!days.every(isTokenRotationDays)) {
+    return `token renewal needs whole numbers of days from 1 to ${TOKEN_ROTATION_MAX_DAYS}`;
+  }
+  if (rotation.lifetime_days <= rotation.renew_days_before) {
+    return "a renewed token must be valid for longer than the number of days it is renewed in advance";
+  }
+  return null;
+};
 
 // The loader's defaults; base_url and file_path are left out of the YAML
 // when they equal them.
@@ -112,6 +148,7 @@ export const newMetadataEntry = (): MetadataEntry => ({
     layout: "tree",
     blob_fetch_concurrency: GITLAB_DEFAULTS.blob_fetch_concurrency,
     squash_history_max_commits: 0,
+    token_rotation: { ...TOKEN_ROTATION_DEFAULTS },
   },
 });
 
@@ -205,6 +242,146 @@ export interface MemoryLimitConfig {
   max_mb: number;
 }
 
+// "none" writes no limit; the number is kept for when it is chosen again.
+export type BandwidthUnit = "none" | "mbps" | "percent";
+
+export interface BandwidthLimit {
+  unit: BandwidthUnit;
+  value: number;
+}
+
+export interface BandwidthConfig {
+  upload_limit: BandwidthLimit;
+  download_limit: BandwidthLimit;
+  speedtest: boolean;
+  interval_hours: number;
+}
+
+// The defaults of the server (vulquantafs/bandwidth.py).
+export const newBandwidth = (): BandwidthConfig => ({
+  upload_limit: { unit: "none", value: 20 },
+  download_limit: { unit: "none", value: 80 },
+  speedtest: true,
+  interval_hours: 12,
+});
+
+// What the server refuses, in the words of the form.
+export const bandwidthLimitError = (limit: BandwidthLimit): string | null => {
+  const { unit, value } = limit;
+  if (unit === "mbps" && !(value >= 1 && value <= 1e6)) {
+    return "A number of at least 1";
+  }
+  if (unit === "percent" && !(value >= 1 && value <= 100)) {
+    return "A number from 1 to 100";
+  }
+  return null;
+};
+
+export const intervalError = (hours: number): string | null =>
+  hours === 0 || (hours >= 0.25 && hours <= 8760)
+    ? null
+    : "0, or a number from 0.25 to 8760";
+
+export const percentWithoutTest = (bandwidth: BandwidthConfig): boolean =>
+  !bandwidth.speedtest &&
+  [bandwidth.upload_limit, bandwidth.download_limit].some(
+    (limit) => limit.unit === "percent"
+  );
+
+export const bandwidthError = (bandwidth: BandwidthConfig): string | null => {
+  const upload = bandwidthLimitError(bandwidth.upload_limit);
+  if (upload) return `Maximum upload speed: ${upload}.`;
+  const download = bandwidthLimitError(bandwidth.download_limit);
+  if (download) return `Maximum download speed: ${download}.`;
+  if (percentWithoutTest(bandwidth)) {
+    return "A limit in percent needs the speed test.";
+  }
+  const interval = bandwidth.speedtest
+    ? intervalError(bandwidth.interval_hours)
+    : null;
+  return interval ? `Hours between two speed tests: ${interval}.` : null;
+};
+
+// The ``bandwidth`` block, with only what differs from the defaults.
+export const bandwidthBlock = (bandwidth: BandwidthConfig) => {
+  const limit = (key: "upload_limit" | "download_limit") => {
+    const { unit, value } = bandwidth[key];
+    if (unit === "none") return {};
+    return { [key]: unit === "percent" ? `${value}%` : `${value} Mbps` };
+  };
+  const test = {
+    ...(bandwidth.speedtest ? {} : { enabled: false }),
+    ...(bandwidth.speedtest &&
+    bandwidth.interval_hours !== newBandwidth().interval_hours
+      ? { interval_hours: bandwidth.interval_hours }
+      : {}),
+  };
+  const block = {
+    ...limit("upload_limit"),
+    ...limit("download_limit"),
+    ...(Object.keys(test).length ? { speedtest: test } : {}),
+  };
+  return Object.keys(block).length ? { bandwidth: block } : {};
+};
+
+export interface SftpRateLimitConfig {
+  enabled: boolean;
+  max_attempts_per_ip: number;
+  max_attempts_per_user: number;
+  initial_backoff_s: number;
+  max_backoff_s: number;
+  lockout_s: number;
+  forget_failures_after_s: number;
+}
+
+// The defaults of the server (SFTPRateLimitConfig in vulquantafs/config.py).
+export const SFTP_RATE_LIMIT_FIELDS = {
+  max_attempts_per_ip: 20,
+  max_attempts_per_user: 10,
+  initial_backoff_s: 1,
+  max_backoff_s: 30,
+  lockout_s: 900,
+  forget_failures_after_s: 900,
+};
+
+export const splitAlgorithms = (text: string): string[] =>
+  text.split(/[\s,]+/).filter((name) => name !== "");
+
+// What the server would refuse to start with, or null.
+export const sftpSecurityError = (sftp: SftpConfig): string | null => {
+  if (!sftp.enabled) return null;
+  const algorithms = splitAlgorithms(sftp.kex_algorithms);
+  if (
+    !sftp.classical_kex_fallback &&
+    algorithms.length > 0 &&
+    !algorithms.some((name) => /^(mlkem|sntrup)/.test(name))
+  ) {
+    return "Without the fallback, the list needs a post-quantum key exchange algorithm.";
+  }
+  return sftp.rate_limit.enabled ? rateLimitError(sftp.rate_limit) : null;
+};
+
+// The server checks the numbers, also of a limit that is turned off.
+export const rateLimitError = (limit: SftpRateLimitConfig): string | null => {
+  const counts = [limit.max_attempts_per_ip, limit.max_attempts_per_user];
+  const seconds = [
+    limit.initial_backoff_s,
+    limit.max_backoff_s,
+    limit.lockout_s,
+    limit.forget_failures_after_s,
+  ];
+  if (
+    !counts.every((n) => Number.isInteger(n)) ||
+    ![...counts, ...seconds].every((n) => n >= 0 && n < 1e9)
+  ) {
+    return "The limits must be numbers of 0 or more, and the wrong passwords whole numbers.";
+  }
+  if (limit.max_backoff_s < limit.initial_backoff_s) {
+    return "The longest wait must not be shorter than the first wait.";
+  }
+  return null;
+};
+
 export interface SftpConfig {
   enabled: boolean;
   host: string;
@@ -212,6 +389,10 @@ export interface SftpConfig {
   host_key_file: string;
   authorized_keys_dir: string;
   upload_buffer_size_mb: number;
+  // Separated by commas; empty leaves the choice to the server.
+  kex_algorithms: string;
+  classical_kex_fallback: boolean;
+  rate_limit: SftpRateLimitConfig;
 }
 
 export interface CacheConfig {
@@ -312,6 +493,7 @@ export interface ConfigData {
     cache: CacheConfig;
     listing: ListingConfig;
     memory: MemoryLimitConfig;
+    bandwidth: BandwidthConfig;
   };
   network: NetworkConfig;
 }
@@ -385,10 +567,14 @@ export const defaultConfig = (): ConfigData => ({
       host_key_file: "sftp_host_key",
       authorized_keys_dir: "",
       upload_buffer_size_mb: 64,
+      kex_algorithms: "",
+      classical_kex_fallback: true,
+      rate_limit: { enabled: true, ...SFTP_RATE_LIMIT_FIELDS },
     },
     cache: { ...CACHE_DEFAULTS },
     listing: { ...LISTING_DEFAULTS },
     memory: { enabled: false, max_mb: 1024 },
+    bandwidth: newBandwidth(),
     transfer: {
       enabled: false,
       upload_workers_small: 3,

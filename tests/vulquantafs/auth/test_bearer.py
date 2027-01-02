@@ -144,6 +144,10 @@ class TestBearerAuth:
         token = jwt.encode(dict(payload), key="test_secret", algorithm="HS256")
 
         mocker.patch("vulquantafs.auth.bearer.jwt_config", mock_config.vulquantafs.jwt)
+        mock_config.vulquantafs.users = {
+            "admin": mocker.Mock(readonly=False, password="p")
+        }
+        mocker.patch("vulquantafs.auth.bearer.config", mock_config)
         user = authenticate(token)
 
         assert isinstance(user, AdminUser)
@@ -161,6 +165,10 @@ class TestBearerAuth:
         token = jwt.encode(dict(payload), key="test_secret", algorithm="HS256")
 
         mocker.patch("vulquantafs.auth.bearer.jwt_config", mock_config.vulquantafs.jwt)
+        mock_config.vulquantafs.users = {
+            "readonly": mocker.Mock(readonly=True, password="p")
+        }
+        mocker.patch("vulquantafs.auth.bearer.config", mock_config)
         user = authenticate(token)
 
         assert isinstance(user, ReadonlyUser)

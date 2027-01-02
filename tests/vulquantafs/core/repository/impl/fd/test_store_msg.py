@@ -566,8 +566,8 @@ class TestErrorHandling:
 
         mock_message_api.get_messages.return_value = [mock_message]
 
-        with pytest.raises(json.JSONDecodeError):
-            await repository.get(sample_file_ref)
+        # Reported as unreadable, so the rest of its folder can be listed.
+        assert (await repository.get(sample_file_ref)).unreadable is True
 
     @pytest.mark.asyncio
     async def test_validate_with_api_error(self, repository, mock_message_api):
@@ -951,3 +951,17 @@ class TestDeadPrimaryDescriptorReads:
         assert time.monotonic() - start < 3
         mirror_api.get_messages.assert_awaited_once_with([5000])
         assert fd.get_latest_version().id == "v1"
+
+
+class TestDamagedDescriptor:
+    @pytest.mark.parametrize("text", ["not json", "[]", '{"versions": [{}]}', "{}"])
+    async def test_it_is_unreadable_and_does_not_raise(
+        self, repository, mock_message_api, sample_file_ref, text
+    ):
+        mock_message_api.get_messages.return_value = [
+            Mock(message_id=999, text=text, document=None)
+        ]
+
+        fd = await repository.get(sample_file_ref)
+
+        assert fd.unreadable is True and fd.complete is False

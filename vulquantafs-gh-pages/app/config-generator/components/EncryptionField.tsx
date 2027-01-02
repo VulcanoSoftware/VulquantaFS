@@ -15,6 +15,7 @@ import {
 } from "@mui/material";
 import { useState } from "react";
 import { ConfigTextField } from "./ConfigTextField";
+import { Explained } from "./Explained";
 
 export type PassphraseSource = "passphrase" | "passphrase_env" | "passphrase_file";
 
@@ -42,183 +43,154 @@ export function EncryptionField({ config, onUpdate }: EncryptionFieldProps) {
 
   return (
     <Box>
-      <FormControlLabel
-        control={
-          <Switch
-            checked={config.enabled}
-            onChange={(e) => onUpdate("enabled", e.target.checked)}
-          />
-        }
-        label={
-          <Box>
-            <Typography variant="body1">Enable at-rest encryption</Typography>
-            <Typography variant="caption" color="text.secondary">
-              Files are encrypted client-side with AES-256-GCM before upload.
-              Telegram never sees plaintext.
-            </Typography>
-          </Box>
-        }
-        sx={{ alignItems: "flex-start", mb: 2 }}
-      />
+      <Explained id="encryptionEnabled">
+        <FormControlLabel
+          control={
+            <Switch
+              checked={config.enabled}
+              onChange={(e) => onUpdate("enabled", e.target.checked)}
+            />
+          }
+          label="Encrypt my files"
+        />
+      </Explained>
 
       {config.enabled && (
         <Box sx={{ pl: 2, borderLeft: 2, borderColor: "divider" }}>
           <Alert severity="warning" sx={{ mb: 2 }}>
-            <AlertTitle>Back up your salt and passphrase</AlertTitle>
-            Losing either makes existing encrypted files unrecoverable. There
-            is no recovery path -- by design, only someone holding the
-            passphrase plus the master salt can decrypt your files.
+            <AlertTitle>Keep a copy of your passphrase and salt file</AlertTitle>
+            If you lose one of the two, your files can never be opened again.
+            Nobody can help you then. Keep the copies somewhere else than on
+            the server.
           </Alert>
 
           <Typography variant="subtitle1" sx={{ mb: 1, fontWeight: 600 }}>
             Passphrase Source
           </Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-            Pick exactly one source. The passphrase is fed into Argon2id once at
-            startup to derive the 256-bit master key.
-          </Typography>
 
-          <FormControl size="small" fullWidth sx={{ mb: 2 }}>
-            <InputLabel>Source Type</InputLabel>
-            <Select
-              value={config.passphrase_source}
-              label="Source Type"
-              onChange={(e) =>
-                onUpdate(
-                  "passphrase_source",
-                  e.target.value as PassphraseSource
-                )
-              }
-            >
-              <MenuItem value="passphrase_env">
-                Environment Variable (recommended for containers)
-              </MenuItem>
-              <MenuItem value="passphrase_file">
-                File (recommended for systemd / LoadCredential=)
-              </MenuItem>
-              <MenuItem value="passphrase">
-                Inline string (NOT recommended outside development)
-              </MenuItem>
-            </Select>
-          </FormControl>
+          <Explained id="passphraseSource">
+            <FormControl size="small" fullWidth sx={{ mb: 2 }}>
+              <InputLabel>Source Type</InputLabel>
+              <Select
+                value={config.passphrase_source}
+                label="Source Type"
+                onChange={(e) =>
+                  onUpdate(
+                    "passphrase_source",
+                    e.target.value as PassphraseSource
+                  )
+                }
+              >
+                <MenuItem value="passphrase_env">
+                  Environment Variable (recommended for containers)
+                </MenuItem>
+                <MenuItem value="passphrase_file">
+                  File (recommended for systemd / LoadCredential=)
+                </MenuItem>
+                <MenuItem value="passphrase">
+                  Inline string (NOT recommended outside development)
+                </MenuItem>
+              </Select>
+            </FormControl>
+          </Explained>
 
           {config.passphrase_source === "passphrase" && (
             <Box sx={{ mb: 2 }}>
-              <ConfigTextField
-                label="Passphrase"
-                value={config.passphrase}
-                onChange={(e) => onUpdate("passphrase", e.target.value)}
-                type={showPassphrase ? "text" : "password"}
-                fullWidth
-                required
-                helperText="Stored in clear text inside config.yaml. Use only for testing."
-                InputProps={{
-                  endAdornment: (
-                    <InputAdornment position="end">
-                      <IconButton
-                        size="small"
-                        onClick={() => setShowPassphrase(!showPassphrase)}
-                        edge="end"
-                      >
-                        {showPassphrase ? <VisibilityOff /> : <Visibility />}
-                      </IconButton>
-                    </InputAdornment>
-                  ),
-                }}
-              />
+              <Explained id="passphrase">
+                <ConfigTextField
+                  label="Passphrase"
+                  value={config.passphrase}
+                  onChange={(e) => onUpdate("passphrase", e.target.value)}
+                  type={showPassphrase ? "text" : "password"}
+                  fullWidth
+                  required
+                  InputProps={{
+                    endAdornment: (
+                      <InputAdornment position="end">
+                        <IconButton
+                          size="small"
+                          onClick={() => setShowPassphrase(!showPassphrase)}
+                          edge="end"
+                        >
+                          {showPassphrase ? <VisibilityOff /> : <Visibility />}
+                        </IconButton>
+                      </InputAdornment>
+                    ),
+                  }}
+                />
+              </Explained>
             </Box>
           )}
 
           {config.passphrase_source === "passphrase_env" && (
             <Box sx={{ mb: 2 }}>
-              <ConfigTextField
-                label="Environment Variable Name"
-                value={config.passphrase_env}
-                onChange={(e) => onUpdate("passphrase_env", e.target.value)}
-                fullWidth
-                required
-                helperText='VulquantaFS reads this env var at startup. e.g. "VULQUANTAFS_MASTER_PASSPHRASE"'
-              />
+              <Explained id="passphraseEnv">
+                <ConfigTextField
+                  label="Environment Variable Name"
+                  value={config.passphrase_env}
+                  onChange={(e) => onUpdate("passphrase_env", e.target.value)}
+                  fullWidth
+                  required
+                />
+              </Explained>
             </Box>
           )}
 
           {config.passphrase_source === "passphrase_file" && (
             <Box sx={{ mb: 2 }}>
-              <ConfigTextField
-                label="Passphrase File Path"
-                value={config.passphrase_file}
-                onChange={(e) => onUpdate("passphrase_file", e.target.value)}
-                fullWidth
-                required
-                helperText="Path is relative to VULQUANTAFS_DATA_DIR (~/.vulquantafs by default). Trailing newline is stripped."
-              />
+              <Explained id="passphraseFile">
+                <ConfigTextField
+                  label="Passphrase File Path"
+                  value={config.passphrase_file}
+                  onChange={(e) => onUpdate("passphrase_file", e.target.value)}
+                  fullWidth
+                  required
+                />
+              </Explained>
             </Box>
           )}
 
           <Typography variant="subtitle1" sx={{ mt: 3, mb: 1, fontWeight: 600 }}>
             Master Salt
           </Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-            16 random bytes generated on first run. Not secret, but
-            <b> losing it means the master key cannot be re-derived</b>. Back
-            this file up alongside your metadata.
-          </Typography>
-          <ConfigTextField
-            label="Master Salt File"
-            value={config.master_salt_file}
-            onChange={(e) => onUpdate("master_salt_file", e.target.value)}
-            fullWidth
-            sx={{ mb: 3 }}
-            helperText="Path relative to VULQUANTAFS_DATA_DIR. Default: master.salt"
-          />
+          <Explained id="masterSalt">
+            <ConfigTextField
+              label="Master Salt File"
+              value={config.master_salt_file}
+              onChange={(e) => onUpdate("master_salt_file", e.target.value)}
+              fullWidth
+            />
+          </Explained>
 
           <Typography variant="subtitle1" sx={{ mb: 1, fontWeight: 600 }}>
             Chunk Size
           </Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-            Plaintext bytes per AES-GCM chunk. Larger chunks reduce auth-tag
-            overhead; smaller chunks improve random-access granularity. Each
-            chunk costs 28 bytes (12-byte nonce + 16-byte tag).
-          </Typography>
-          <ConfigTextField
-            label="Chunk Size (bytes)"
-            type="number"
-            value={config.chunk_size}
-            onChange={(e) =>
-              onUpdate("chunk_size", parseInt(e.target.value) || 65536)
-            }
-            width={220}
-            helperText="Default: 65536 (64 KiB). Max: 16 MiB."
-          />
+          <Explained id="chunkSize">
+            <ConfigTextField
+              label="Chunk Size (bytes)"
+              type="number"
+              value={config.chunk_size}
+              onChange={(e) =>
+                onUpdate("chunk_size", parseInt(e.target.value) || 65536)
+              }
+              width={220}
+            />
+          </Explained>
 
           <Typography variant="subtitle1" sx={{ mt: 3, mb: 1, fontWeight: 600 }}>
             Filename Encryption (Optional)
           </Typography>
-          <FormControlLabel
-            control={
-              <Switch
-                checked={config.encrypt_names}
-                onChange={(e) => onUpdate("encrypt_names", e.target.checked)}
-              />
-            }
-            label={
-              <Box>
-                <Typography variant="body1">
-                  Encrypt Telegram-visible document names
-                </Typography>
-                <Typography variant="caption" color="text.secondary">
-                  Replaces every uploaded document name -- including the
-                  pinned metadata blob -- with an AES-GCM ciphertext token
-                  (<code>TGFS1_&lt;base64url&gt;</code>). A passive observer of
-                  the channel cannot read file or directory names from the
-                  document metadata. Plaintext names remain inside the
-                  (also encrypted) metadata.json, so WebDAV and the manager
-                  UI are unaffected.
-                </Typography>
-              </Box>
-            }
-            sx={{ alignItems: "flex-start", mb: 1 }}
-          />
+          <Explained id="encryptNames">
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={config.encrypt_names}
+                  onChange={(e) => onUpdate("encrypt_names", e.target.checked)}
+                />
+              }
+              label="Also hide the names of files and folders"
+            />
+          </Explained>
           {config.encrypt_names && (
             <Alert severity="info" sx={{ mt: 1, mb: 2 }}>
               Only <b>new uploads</b> are affected. Files that were already in
@@ -228,7 +200,7 @@ export function EncryptionField({ config, onUpdate }: EncryptionFieldProps) {
           )}
 
           <Alert severity="info" sx={{ mt: 3 }}>
-            <AlertTitle>How it works</AlertTitle>
+            <AlertTitle>For experts: how it works</AlertTitle>
             <Box component="ul" sx={{ pl: 2, m: 0 }}>
               <li>
                 <b>Master key:</b> Argon2id(passphrase, master_salt) -- run once

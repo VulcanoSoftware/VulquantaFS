@@ -284,3 +284,84 @@ class TestUnknownFileSystem:
             ).status_code
             == 404
         )
+
+
+class TestOddRequests:
+    """What used to hit another file than the one in the request."""
+
+    @pytest.fixture
+    async def files(self, ops):
+        await ops.upload_from_bytes(b"aaa", "/src/a.txt")
+        await ops.upload_from_bytes(b"bbbb", "/src/b.txt")
+
+    async def test_a_missing_name_in_a_folder_is_not_the_folder(
+        self, files, http, client
+    ):
+        assert http.request("DELETE", "/test/src//nope.txt").status_code == 404
+        src = client.dir_api.root.find_dir("src")
+        assert {f.name for f in src.find_files()} == {"a.txt", "b.txt"}
+
+    @pytest.mark.parametrize("verb", ["DELETE", "PUT"])
+    async def test_something_below_a_file_is_not_the_file(self, files, http, ops, verb):
+        response = http.request(verb, "/test/src/a.txt/x")
+        assert 400 <= response.status_code < 500
+        assert (await ops.desc("/src/a.txt")).get_latest_version().size == 3
+
+    async def test_a_refused_move_leaves_the_destination(self, files, client):
+        other = FakeClient()
+        other.name = "other"
+        other_ops = Ops(cast(Client, other))
+        other.dir_api.root.create_dir("src")
+        await other_ops.upload_from_bytes(b"keep", "/src/b.txt")
+        both = cast(Dict[str, Client], {"test": client, "other": other})
+        http = TestClient(create_webdav_app(both, "/webdav"))
+
+        response = http.request(
+            "MOVE",
+            "/test/src/a.txt",
+            headers={"Destination": "http://h/webdav/other/src/b.txt"},
+        )
+
+        assert response.status_code >= 400
+        assert (await other_ops.desc("/src/b.txt")).get_latest_version().size == 4
+
+    async def test_a_semicolon_is_part_of_the_name(self, files, http, client):
+        assert move(http, "/src/a.txt", "/src/c;v=1.txt").status_code == 201
+        src = client.dir_api.root.find_dir("src")
+        assert {f.name for f in src.find_files()} == {"c;v=1.txt", "b.txt"}
+
+    async def test_a_part_of_a_file_does_not_replace_it(self, files, http, ops):
+        response = http.put(
+            "/test/src/a.txt", content=b"z", headers={"Content-Range": "bytes 2-2/3"}
+        )
+        assert response.status_code == 400
+        assert (await ops.desc("/src/a.txt")).get_latest_version().size == 3
+
+    async def test_a_control_character_does_not_break_the_listing(self, http, client):
+        client.dir_api.root.find_dir("src").create_file_ref("x\x01y", 5)
+        response = http.request("PROPFIND", "/test/src/", headers={"Depth": "1"})
+        assert response.status_code == 207
+
+    @pytest.mark.parametrize("name", ["..", "-x"])
+    async def test_an_impossible_name_is_refused(self, files, http, ops, name):
+        response = move(http, "/src/a.txt", f"/src/{name}")
+        assert 400 <= response.status_code < 500
+        assert (await ops.desc("/src/a.txt")).get_latest_version().size == 3
+
+    def test_the_root_cannot_be_deleted(self, http):
+        assert http.request("DELETE", "/").status_code == 403
+
+    def test_a_negative_depth_is_refused(self, http):
+        response = http.request("PROPFIND", "/test/", headers={"Depth": "-1"})
+        assert response.status_code == 400
+
+
+class TestVersions:
+    async def test_a_stream_without_bytes_makes_an_empty_file(self, ops):
+        async def nothing():
+            return
+            yield b""
+
+        await ops.upload_from_stream(nothing(), -1, "/src/empty.txt")
+        latest = (await ops.desc("/src/empty.txt")).get_latest_version()
+        assert latest.is_empty and latest.size == 0

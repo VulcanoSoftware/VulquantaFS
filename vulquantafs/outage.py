@@ -350,10 +350,6 @@ class OutageStore:
         # Staged: the change is computed under the reader lock, written to
         # disk outside it (a stalled disk never blocks status readers), and
         # only then made visible -- the caller hears of success only once it
-        # is durable, and a failed write changes nothing.
-        # Staged: the change is computed under the reader lock, written to
-        # disk outside it (a stalled disk never blocks status readers), and
-        # only then made visible -- the caller hears of success only once it
         # is durable. Meanwhile automatic transitions wait (see
         # _expire_due), so the state written is exactly the state published,
         # and a failed write leaves the old file and the old state in place.

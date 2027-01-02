@@ -67,10 +67,11 @@ filesystems:
 vulquantafs:
   users:
     admin:
-      password: "SuperSecretPassword123"
+      # An Argon2id hash, made with: python -m vulquantafs.passwords
+      password: '$argon2id$v=19$m=65536,t=3,p=4$<salt>$<hash>'
       readonly: false
     guest:
-      password: "GuestPassword123"
+      password: "GuestPassword123"  # plain text works too, with a warning
       readonly: true
 
   jwt:
@@ -92,6 +93,10 @@ vulquantafs:
     # upload_buffer_dir: ""
     # max_ahead_gap_mb: 1024
     # fast_readdir_min_files: 256
+    # classical_kex_fallback: true  # false: post-quantum clients only
+    # rate_limit:
+    #   max_attempts_per_ip: 20
+    #   max_attempts_per_user: 10
 
   encryption:
     enabled: true
@@ -172,6 +177,10 @@ Defines top-level virtual directories exposed via WebDAV/SFTP:
 - `allow_shared_store` *(bool, default `false`)*: Allow a store that is the primary of one file system to also be a mirror of another. A store can never be the primary of two file systems, with or without this flag.
 - `metadata` *(object)*: `type` is `pinned_message` (default) or `github_repo` (which then requires a `github_repo` block). A `github_repo` block takes `tree_fetch_concurrency` (int, default `8`), a `gitlab_repo` block `blob_fetch_concurrency` (int, default `8`): how many blobs a full-tree sync reads in parallel. A git-backed store (tree layout) also takes `squash_history_max_commits` (int, default `0`): once the branch's commit history grows past this many commits, the periodic heal rewrites it into a single commit that carries the branch's whole current state. Git backends keep every deleted blob alive for as long as a commit references it, so an unbounded history grows the repository's storage use forever; the squash drops those old references so the backend's garbage collection can reclaim them. `0` keeps every commit. Works for both a GitHub and a GitLab store, primary or mirror, and with a single primary store as only the metadata store.
 - `metadata.gitlab_repo.requests_per_second` *(number, default `1.5`)*: maximum rate at which this process starts GitLab metadata API requests for a host, including tree and document layouts, reads and writes. Multiple stores on the same host share the lowest configured rate. gitlab.com's free plan allows 100 requests a minute per user, so the default stays below that; lower it if your instance applies stricter limits. When a `429` reports a limit (`RateLimit-Limit`, per minute), the pacing slows down to stay under it. A `429` pauses requests for that host according to `Retry-After`, `RateLimit-Reset`, or exponential backoff.
+- `metadata.gitlab_repo.token_rotation` *(object, or `true` / `false`)*: automatic renewal of the store's `access_token` before it expires, for the primary metadata store and for mirrors. On by default, also for a config that does not mention it. See [GitLab access tokens](./gitlab-tokens.md).
+  - `enabled` *(bool, default `true`)*: `false` turns the renewal off. `token_rotation: false` does the same.
+  - `renew_days_before` *(int, default `30`)*: how many days before the expiry date the token is renewed.
+  - `lifetime_days` *(int, default `365`)*: how long the new token is valid; must be more than `renew_days_before`. When the GitLab server allows less, the new token gets a shorter life that it does accept.
 - **GitLab metadata mirrors:** Normal writes are grouped by the background metadata heal cycle (every 30 seconds after the previous cycle finishes). An upload does not wait for the GitLab mirror when another store has already persisted the metadata. A mirror remains eligible as an immediate fallback when no other store can save it, and journaled removals still have to reach every store before the local journal is cleared.
 - **While the primary metadata store is away**, folders can still be created, renamed, moved and removed, and so can files when that store is a repository in the `tree` layout, on GitHub or GitLab. With the other kinds a new file needs one of the stores. Files are journaled in the local data directory. A change of a folder keeps the whole tree there (`trees/`, encrypted when at-rest encryption is on), which the server goes on with after a restart. All of it is stored as soon as the store answers again, and the local copy is removed. The first change of a folder can take up to 12 seconds, because the server waits that long for an answer. Keep the data directory on a persistent volume, and use one server per file system: when another server wrote to the stores more than an hour after the last attempt of this one, the local copy is set aside as `trees/*.unused` instead of used. With `metadata_push.mode: inline` a change of a folder still fails without the store. A copy (`metadata_mirrors`) that is away holds up nothing.
 - `metadata_push` *(object)*: How a mutation reaches the metadata stores.
@@ -185,6 +194,7 @@ Defines top-level virtual directories exposed via WebDAV/SFTP:
 Main application parameters:
 - **`users`** and **`server`** are required keys (like `jwt`); `users` may be an empty mapping.
 - **`users`**: User accounts for WebDAV and SFTP authentication.
+  - `password`: An Argon2id hash, or the password as plain text. See [Logins and SFTP security](./sftp-security.md#password-hashes).
   - `readonly: true`: Users can list and download, but upload/delete operations return permission denied.
   - `admin: true`: The user may use the [`/outage` admin page](./outage.md). It requires `readonly: false`; a config that combines both is rejected at startup. Default `false`.
   - When `users` is empty, every login is served as a read-only `anonymous` user. SFTP needs no credentials then; HTTP/WebDAV still requires an `Authorization` header, but accepts any credentials in it.
@@ -195,11 +205,18 @@ Main application parameters:
 - **`server`**: Host and port of the HTTP server that serves WebDAV (`/webdav`), the Manager API (`/api`) and `POST /login`.
 - **`sftp`**: Optional SFTP interface configuration.
   - `enabled` *(bool, default `false`)*, `host` *(default `0.0.0.0`)*, `port` *(default `2222`)*, `host_key_file` *(default `sftp_host_key`; ed25519, mode `0600`, created on first start)*.
-  - `authorized_keys_dir` *(optional)*: Directory with one `<username>` file per user, in the usual `authorized_keys` format, enabling public key login. The user must still exist under `users`, so the `readonly` flag keeps applying.
+  - `authorized_keys_dir` *(optional)*: Directory with one `<username>` file per user, in the usual `authorized_keys` format, enabling [public key login](./sftp-security.md#ssh-keys). The user must still exist under `users`, so the `readonly` flag keeps applying.
   - `upload_buffer_size_mb` *(int, default `64`)*: How much of an incoming upload may sit ahead of the streamed position in memory before it spills over to `upload_buffer_dir`. Uploads stream straight into the cloud channel; the buffer only absorbs writes that run ahead.
   - `upload_buffer_dir` *(optional)*: Spill directory for the upload buffer (the system temp directory when empty).
   - `max_ahead_gap_mb` *(int, default `1024`)*: How far ahead of the streamed position a single write may jump before the upload fails. Within that bound writes may arrive in any order; a gap no write ever fills is zero-filled when the client closes the file.
   - `fast_readdir_min_files` *(int, default `256`)*: In directories with at least this many files, SFTP lists names and types without fetching each file's missing size and timestamps from storage. Known values are still sent; `STAT`/`LSTAT` can fetch the exact values. Set to `0` for clients that require exact attributes in every listing.
+  - `classical_kex_fallback` *(bool, default `true`)*: Also accept clients without [post-quantum key exchange](./sftp-security.md#post-quantum-key-exchange).
+  - `kex_algorithms` *(list, optional)*: The key exchange algorithms to offer, in order. Without it the post-quantum ones come first, then the usual classical ones.
+  - `rate_limit` *(mapping, or `false`; on by default)*: Slows down and blocks password guessing. See [Wrong passwords](./sftp-security.md#wrong-passwords) for its settings.
+- **`bandwidth`** *(optional)*: How much of the internet connection the file transfers with Telegram and Discord may use, see [Internet speed](./internet-speed.md).
+  - `upload_limit`, `download_limit` *(default: no limit)*: A speed such as `20 Mbps` (a plain number is Mbps, at least 1), or a percentage of the measured speed such as `80%`.
+  - `speedtest.enabled` *(bool, default `true`)*: Measure the connection at the start, for the startup screen and for limits in percent.
+  - `speedtest.interval_hours` *(number, default `12`)*: Hours between two tests, at least `0.25`; `0` tests only at the start.
 - **`memory`** *(optional)*: A soft RAM budget, see [Resource limits and shutdown](./resources-and-shutdown.md).
   - `max_mb` *(int, at least `64`)*: When the process uses `max_mb` or more, new uploads wait until it falls below 90% of it. Without the key there is no budget.
   - `defer_timeout_s` *(number, default `30`)*: How long an upload waits before it proceeds anyway. The process is never killed by this budget.

@@ -3,6 +3,8 @@ import os
 
 import asyncssh
 
+from vulquantafs.utils.files import write_private
+
 logger = logging.getLogger(__name__)
 
 HOST_KEY_ALGORITHM = "ssh-ed25519"
@@ -21,12 +23,7 @@ def load_or_create_host_key(path: str) -> asyncssh.SSHKey:
         logger.info("Using SFTP host key %s (%s)", path, key.get_fingerprint())
         return key
 
-    directory = os.path.dirname(path)
-    if directory:
-        os.makedirs(directory, exist_ok=True)
-
     key = asyncssh.generate_private_key(HOST_KEY_ALGORITHM)
-    key.write_private_key(path)
-    os.chmod(path, 0o600)
+    write_private(path, key.export_private_key())
     logger.info("Generated SFTP host key %s (%s)", path, key.get_fingerprint())
     return key

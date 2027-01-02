@@ -5,7 +5,7 @@ import sys
 from collections.abc import Awaitable
 from http import HTTPStatus
 from typing import AsyncIterator, Callable, Optional
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urlsplit
 from weakref import WeakValueDictionary
 
 from fastapi import FastAPI, Request, Response
@@ -37,8 +37,8 @@ def split_path(path: str) -> tuple[str, str]:
 
 def extract_path_from_destination(destination: str) -> str:
     if destination.startswith(("http://", "https://")):
-        parsed = urlparse(destination)
-        path = parsed.path
+        # Not ``urlparse``: that cuts a name off at a semicolon.
+        path = urlsplit(destination).path
     else:
         path = destination
     return unquote(path)
@@ -372,6 +372,10 @@ def create_app(
 
     @app.put("/{path:path}")
     async def put(request: Request, path: str):
+        if "Content-Range" in request.headers:
+            # RFC 9110 14.5: a part of a file (``curl -C``) must not be
+            # stored as if it were the whole one.
+            return BAD_REQUEST("Uploading a part of a file is not supported.")
         size: Optional[int] = None
         if (announced := request.headers.get("Content-Length")) is not None:
             if not announced.isdecimal():
@@ -413,7 +417,11 @@ def create_app(
     @app.delete("/{path:path}")
     async def delete(request: Request, path: str):
         if member := await get_member(path):
-            await member.remove()
+            try:
+                await member.remove()
+            except NotImplementedError as e:
+                logger.info("Cannot remove %s: %s", path, e)
+                return FORBIDDEN(f"Cannot remove {path}.")
             return NO_CONTENT
         return NOT_FOUND
 
@@ -472,6 +480,13 @@ def create_app(
         parent = await get_member(parent_path)
         if not isinstance(parent, Folder):
             return CONFLICT(f"Parent folder {parent_path} does not exist.")
+
+        try:
+            # Before anything is removed to make room for it.
+            await member.check_transfer(target)
+        except NotImplementedError as e:
+            logger.info("Cannot %s %s to %s: %s", verb, path, target, e)
+            return FORBIDDEN(f"Cannot {verb.lower()} {path} to {target}.")
 
         # An existing destination is replaced unless the client sent
         # "Overwrite: F". Clients that save by writing a temporary file and

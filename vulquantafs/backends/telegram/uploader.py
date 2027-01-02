@@ -6,6 +6,7 @@ from typing import Awaitable, List, Optional
 
 from telethon.helpers import generate_random_long
 
+from vulquantafs import bandwidth
 from vulquantafs.config import get_config
 from vulquantafs.errors import RpcTimeoutError, TechnicalError
 from vulquantafs.reqres import (
@@ -104,6 +105,11 @@ class FileUploader:
         # When the last part came back, ``None`` while none has; see
         # :meth:`_store_alive`.
         self._last_part_answered: Optional[float] = None
+        # Since then: how long parts waited for the upload limit, how many do
+        # so now, and since when.
+        self._held = 0.0
+        self._holding = 0
+        self._held_since = 0.0
         if file_msg.sent_before:
             # A later part of a file: Telegram confirmed the one before it a
             # moment ago, so a first silence is no sign of a dead store.
@@ -140,7 +146,7 @@ class FileUploader:
         When the other copies have dropped out of a large upload there is
         nothing to take over: giving up throws away everything sent so far,
         so a connection that hangs for a moment gets the time to recover."""
-        bound = get_config().vulquantafs.transfer.upload_part_timeout_s
+        bound = float(get_config().vulquantafs.transfer.upload_part_timeout_s)
         has_other_copy = self._file_msg.has_other_copy
         if (
             bound > 0
@@ -155,7 +161,33 @@ class FileUploader:
         bound = self._silence_bound()
         if bound <= 0 or self._last_part_answered is None:
             return 0.0
-        return self._last_part_answered + bound - time.monotonic()
+        now = time.monotonic()
+        held = self._held
+        if self._holding:
+            held += now - self._held_since
+        return self._last_part_answered + held + bound - now
+
+    async def _wait_for_limit(self, size: int) -> None:
+        """Wait for the upload limit, which every upload shares.
+
+        A part that waits is not being sent, so Telegram cannot prove with
+        an answer to it that it is there: the clock of
+        :meth:`_silence_remaining` stands still. A store that is really gone
+        still ends the upload, as each part has a limited number of attempts.
+        """
+        if not self._holding:
+            self._held_since = time.monotonic()
+        self._holding += 1
+        try:
+            await bandwidth.UPLOAD.take(size)
+        finally:
+            self._holding -= 1
+            if not self._holding:
+                self._held += time.monotonic() - self._held_since
+
+    def _answered(self) -> None:
+        self._last_part_answered = self._held_since = time.monotonic()
+        self._held = 0.0
 
     async def _retry_while_answering(
         self, what: str, call: Awaitable[SaveFilePartResp]
@@ -169,10 +201,11 @@ class FileUploader:
         rpc = asyncio.ensure_future(call)
         try:
             while (remaining := self._silence_remaining()) > 0:
-                done, _ = await asyncio.wait({rpc}, timeout=remaining)
+                done, _ = await asyncio.wait({rpc}, timeout=max(remaining, 0.05))
                 if done:
                     return rpc.result()
-                # Another worker may have extended the deadline.
+                # Another worker may have extended the deadline, or one may be
+                # waiting for the upload limit, which holds the clock.
             raise RpcTimeoutError(
                 f"Telegram did not answer {what} within "
                 f"{self._silence_bound()}s of its last response"
@@ -191,6 +224,8 @@ class FileUploader:
         attempt = 0
         while True:
             attempt += 1
+            # Before the bound on the part starts to run.
+            await self._wait_for_limit(len(chunk.content))
             if self._is_big:
                 call = bounded_part(
                     what,
@@ -228,7 +263,7 @@ class FileUploader:
                 if not rsp.success:
                     raise TechnicalError(f"Unexpected response: {rsp}")
 
-                self._last_part_answered = time.monotonic()
+                self._answered()
                 self._uploaded_size += len(chunk.content)
                 return
 
@@ -541,6 +576,7 @@ class FileUploader:
             id=self._file_id,
             parts=self._total_parts,
             name=self._file_name,
+            big=self._is_big,
         )
 
     async def send(self, chat_id: int, caption: str = "") -> SendMessageResp:

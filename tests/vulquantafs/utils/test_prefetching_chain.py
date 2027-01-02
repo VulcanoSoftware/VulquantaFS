@@ -3,6 +3,7 @@ from typing import AsyncIterator, List, Optional
 
 import pytest
 
+from vulquantafs.errors import TechnicalError
 from vulquantafs.utils.prefetching_chain import prefetching_chain
 
 
@@ -225,3 +226,16 @@ async def test_a_failed_source_leaves_no_cycle_behind():
             pass
         await asyncio.sleep(0.05)
     assert cycles == []
+
+
+@pytest.mark.asyncio
+async def test_a_request_the_store_cancels_ends_the_download():
+    async def source():
+        yield b"a"
+        raise asyncio.CancelledError("connection closed")
+
+    async def read():
+        return [chunk async for chunk in prefetching_chain([source()])]
+
+    with pytest.raises(TechnicalError, match="cancelled the download"):
+        await asyncio.wait_for(read(), 2)

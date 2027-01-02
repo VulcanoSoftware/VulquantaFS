@@ -17,6 +17,29 @@ DAV_NS = "DAV:"
 NS_MAP = {"D": DAV_NS}
 
 
+# The characters XML 1.0 has no way to write: control characters, halves of a
+# surrogate pair, and two that are not characters at all.
+_NOT_XML = dict.fromkeys(
+    (
+        *(code for code in range(0x20) if chr(code) not in "\t\n\r"),
+        *range(0xD800, 0xE000),
+        0xFFFE,
+        0xFFFF,
+    ),
+    "\ufffd",
+)
+
+
+def _text(value: str) -> str:
+    """``value`` with what XML cannot say replaced: one odd file name would
+    otherwise take the listing of its whole folder down."""
+    return value.translate(_NOT_XML)
+
+
+def _href(path: str) -> str:
+    return quote(path, safe="/", errors="surrogateescape")
+
+
 # Request bodies come from clients: never expand entities or read DTDs.
 _SAFE_PARSER = et.XMLParser(
     resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False
@@ -63,6 +86,8 @@ class PropfindRequest:
         if asked == "infinity":
             raise InfiniteDepth
         depth = int(asked)
+        if depth < 0:
+            raise ValueError(f"a depth of {depth}")
 
         body = await request.body()
         if not body.strip():
@@ -73,7 +98,11 @@ class PropfindRequest:
             raise ValueError(str(ex)) from ex
 
         if (elem := root.find(".//D:prop", NS_MAP)) is not None:
-            requested = frozenset(et.QName(prop).localname for prop in elem)
+            requested = frozenset(
+                et.QName(prop).localname
+                for prop in elem
+                if isinstance(prop.tag, str)  # not a comment
+            )
             return cls(depth=depth, props=tuple(requested.intersection(cls.props)))
         # Everything (``allprop``), or the names, which come with the values.
         return cls(depth=depth)
@@ -92,7 +121,7 @@ async def _propstat(member: Member, prop_names: Tuple[PropertyName, ...]) -> Ele
         if name == "resourcetype" and member.resource_type == ResourceType.COLLECTION:
             et.SubElement(prop, _tag(properties[name]))
         else:
-            prop.text = properties[name]
+            prop.text = _text(properties[name])
 
     status = et.SubElement(root, _tag("status"))
     status.text = "HTTP/1.1 200 OK"
@@ -106,7 +135,7 @@ async def _propfind_response(
     root = et.Element(_tag("response"))
 
     href = et.SubElement(root, _tag("href"))
-    href.text = quote(f"{base_path}{member.path}", safe="/")
+    href.text = _href(f"{base_path}{member.path}")
 
     propstat_elem = await _propstat(
         member=member,
@@ -301,7 +330,7 @@ async def proppatch(
     root = et.Element(_tag("multistatus"), nsmap=NS_MAP)
     response = et.SubElement(root, _tag("response"))
     href = et.SubElement(response, _tag("href"))
-    href.text = quote(f"{base_path}{member.path}", safe="/")
+    href.text = _href(f"{base_path}{member.path}")
     for status in sorted(by_status):
         propstat = et.SubElement(response, _tag("propstat"))
         prop = et.SubElement(propstat, _tag("prop"))

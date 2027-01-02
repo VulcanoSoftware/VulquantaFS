@@ -21,6 +21,10 @@ COPY vulquantafs-gh-pages/ .
 ARG GITHUB_REPOSITORY
 ARG DOCKERHUB_NAMESPACE
 
+# Where nginx serves the site (vulquantafs-fe-nginx.conf): without it the page
+# asks for its scripts under the name of the repository, capitals included.
+ENV NEXT_BASE_PATH=/vulquantafs
+
 # Build the application
 RUN npm run build
 

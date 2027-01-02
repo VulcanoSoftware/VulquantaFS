@@ -2,6 +2,9 @@ import asyncio
 from dataclasses import dataclass
 from typing import AsyncGenerator, AsyncIterable, Dict, Iterable, List, Optional
 
+from vulquantafs import bandwidth
+from vulquantafs.errors import TechnicalError
+
 # How many sources are read at once, and how many chunks may wait in front of
 # each of them. Peak memory of one stream is roughly
 # ``concurrency * queue_depth * chunk_size``, so both stay small by default.
@@ -20,6 +23,7 @@ class _End:
 class _Segment:
     queue: "asyncio.Queue"
     task: "asyncio.Task"
+    producer: bandwidth.Producer
 
 
 async def _pump(source: AsyncIterable[bytes], queue: "asyncio.Queue") -> None:
@@ -34,6 +38,13 @@ async def _pump(source: AsyncIterable[bytes], queue: "asyncio.Queue") -> None:
     try:
         async for chunk in source:
             await queue.put(chunk)
+    except asyncio.CancelledError as ex:
+        task = asyncio.current_task()
+        if task is None or task.cancelling():
+            raise
+        # A connection that closes cancels its own requests. Ending here
+        # without a word would leave the reader waiting forever.
+        error = TechnicalError(f"The store cancelled the download: {ex!r}")
     except Exception as ex:
         error = ex
     finally:
@@ -92,16 +103,18 @@ async def prefetching_chain(
         limit = min(len(ordered), current + concurrency)
         while started < limit:
             queue: asyncio.Queue = asyncio.Queue(maxsize=queue_depth)
-            segments[started] = _Segment(
-                queue=queue,
-                task=asyncio.create_task(_pump(ordered[started], queue)),
-            )
+            producer = bandwidth.Producer()
+            # The task takes over the context it is created in.
+            with producer.producing():
+                task = asyncio.create_task(_pump(ordered[started], queue))
+            segments[started] = _Segment(queue, task, producer)
             started += 1
 
     try:
         while current < len(ordered):
             start_window()
-            item = await segments[current].queue.get()
+            with segments[current].producer.awaited():
+                item = await segments[current].queue.get()
 
             if isinstance(item, _End):
                 del segments[current]

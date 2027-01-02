@@ -124,11 +124,21 @@ filesystems:
     #       # layout: 'tree'
     #       # base_url: 'https://gitlab.example.com'  # self-hosted
     #       # file_path: 'metadata.json'
+    #       # The access token is renewed automatically before it expires
+    #       # (on by default; needs the api or self_rotate scope).
+    #       # token_rotation:
+    #       #   enabled: true
+    #       #   renew_days_before: 30
+    #       #   lifetime_days: 365
     #       # Shared per GitLab host, independent of blob-fetch concurrency.
     #       # requests_per_second: 4
 
 vulquantafs:
   users:
+    # `password` is an Argon2id hash, made with
+    #   python -m vulquantafs.passwords
+    # Plain text works too, but the server warns about it.
+    #   bob: {password: '$argon2id$v=19$m=65536,t=3,p=4$<salt>$<hash>'}
     # An administrator may use the /outage page (needs readonly: false):
     #   alice: {password: change-me, admin: true}
   jwt:
@@ -159,6 +169,11 @@ vulquantafs:
   # one file <dir>/<username> per user, in the usual authorized_keys format.
   # The user must still be listed under `users` so the readonly flag applies.
   #
+  # `classical_kex_fallback: false` refuses clients without post-quantum key
+  # exchange. `rate_limit` slows down and blocks password guessing, per client
+  # address and per username (0 = no limit, `rate_limit: false` = off). Set
+  # max_attempts_per_ip to 0 when all clients seem to have the same address.
+  #
   # `upload_buffer_size_mb` (default 64) is how much of an incoming upload
   # may sit ahead of the streamed position in memory before it spills to
   # `upload_buffer_dir` (system temp when empty). Uploads stream straight
@@ -183,6 +198,15 @@ vulquantafs:
     # upload_buffer_size_mb: 64
     # upload_buffer_dir: ''
     # max_ahead_gap_mb: 1024
+    # classical_kex_fallback: true
+    # kex_algorithms: [mlkem768x25519-sha256, sntrup761x25519-sha512, curve25519-sha256]
+    # rate_limit:
+    #   max_attempts_per_ip: 20
+    #   max_attempts_per_user: 10
+    #   initial_backoff_s: 1
+    #   max_backoff_s: 30
+    #   lockout_s: 900
+    #   forget_failures_after_s: 900
   # ---------------------------------------------------------------------------
   # Optional transfer tuning.
   #

@@ -65,6 +65,11 @@ class Member(ABC):
     async def move_to(self, destination: str) -> None:
         raise NotImplementedError
 
+    async def check_transfer(self, target: str) -> None:
+        """Whether this can be copied or moved to ``target``, a path like the
+        ones ``get_member`` takes. ``NotImplementedError`` says it cannot, and
+        why; whatever is at ``target`` is still there then."""
+
     async def set_last_modified(self, timestamp: int) -> None:
         """Set the modification time to ``timestamp`` (Unix milliseconds).
 

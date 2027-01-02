@@ -1,4 +1,7 @@
+import base64
+
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from vulquantafs.app import create_app, cors, READONLY_METHODS
 from vulquantafs.config import Config
@@ -178,3 +181,34 @@ class TestCreateApp:
         # The reason is logged, not handed to the client.
         assert "Authentication failed" in response.text
         assert "Invalid credentials" not in response.text
+
+
+class TestAuthErrors:
+    @pytest.fixture
+    def http(self, mocker):
+        mocker.patch("vulquantafs.app.create_manager_app", return_value=FastAPI())
+        mocker.patch("vulquantafs.app.create_webdav_app", return_value=FastAPI())
+        mocker.patch(
+            "vulquantafs.app.auth_basic", return_value=mocker.Mock(readonly=False)
+        )
+        config = mocker.Mock(spec=Config)
+        config.outage_state_file = None
+        config.telegram = mocker.Mock(private_file_channel="1")
+        config.vulquantafs = mocker.Mock(users={"u": mocker.Mock()})
+        app = create_app({"fs": mocker.Mock(spec=Client)}, config)
+
+        # Not in a mounted app: that one answers 500 itself, before the error
+        # gets to the login check.
+        @app.get("/boom")
+        async def boom():
+            raise RuntimeError("the store is broken")
+
+        return TestClient(app, raise_server_exceptions=False)
+
+    @pytest.mark.parametrize("scheme", ["Basic", "basic", "BASIC"])
+    def test_a_broken_request_is_not_a_failed_login(self, http, scheme):
+        credentials = base64.b64encode(b"u:p").decode()
+        response = http.get(
+            "/boom", headers={"Authorization": f"{scheme} {credentials}"}
+        )
+        assert response.status_code == 500

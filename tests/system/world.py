@@ -18,7 +18,7 @@ from urllib.parse import unquote
 from aiohttp import web
 
 from tests.system.fake_github import FakeGithub
-from tests.system.fake_gitlab import FakeGitlab
+from tests.system.fake_gitlab import FakeGitlab, FakeTokens
 
 DOWN_REFUSES = "refuses"  # the connection breaks at once
 # GitLab answers, but its storage does not: an error after a while.
@@ -58,6 +58,8 @@ class World:
     def __init__(self, seed: int = 0) -> None:
         self.repos = {"me/tree": FakeGithub(), "me/document": FakeGithub()}
         self.projects = {"me/tree": FakeGitlab(), "me/document": FakeGitlab()}
+        self.tokens = FakeTokens()
+        self.tokens.add("x")  # what the servers use when a test names no other
         # Telegram counts, Discord hands out 19-digit snowflakes.
         self.channels = {
             "tg:-1001": Channel(next_id=1),
@@ -89,6 +91,9 @@ class World:
         app = web.Application(client_max_size=1 << 30)
         app.router.add_route("*", "/repos/{tail:.*}", self._on_github)
         app.router.add_route("*", "/api/v4/projects/{tail:.*}", self._on_gitlab)
+        app.router.add_route(
+            "*", "/api/v4/personal_access_tokens/{path:.*}", self._on_tokens
+        )
         app.router.add_post("/store/{key}/{op}", self._on_store)
         runner = web.AppRunner(app, access_log=None)
         self._loop.run_until_complete(runner.setup())
@@ -144,6 +149,9 @@ class World:
                 status=429,
                 headers={"Retry-After": "1"},
             )
+        token = request.headers.get("PRIVATE-TOKEN", "")
+        if problem := await asyncio.to_thread(self.tokens.refuse, token):
+            return web.json_response(problem, status=401)
         # The project and every path in it are one quoted segment each.
         project, slash, rest = request.path_qs.split("/", 4)[4].partition("/")
         status, answer, headers = await asyncio.to_thread(
@@ -152,6 +160,23 @@ class World:
         if status == 204:
             return web.Response(status=204)
         return web.json_response(answer, status=status, headers=headers)
+
+    async def _on_tokens(self, request: web.Request) -> web.Response:
+        body = await request.read()
+        await self._suffer(self.gitlab, "token", request)
+        try:
+            status, answer, _ = await asyncio.to_thread(
+                self.tokens.handle,
+                request.method,
+                request.match_info["path"],
+                request.headers.get("PRIVATE-TOKEN", ""),
+                body,
+            )
+        except ConnectionError:  # a test wants this request to go unanswered
+            if request.transport is not None:
+                request.transport.abort()
+            raise asyncio.CancelledError from None
+        return web.json_response(answer, status=status)
 
     async def _on_store(self, request: web.Request) -> web.Response:
         key, op = request.match_info["key"], request.match_info["op"]

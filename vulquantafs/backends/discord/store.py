@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from contextlib import asynccontextmanager
 from itertools import cycle
 from typing import (
     Any,
@@ -36,6 +37,7 @@ from typing import (
 
 from lru import LRU  # type: ignore
 
+from vulquantafs import bandwidth
 from vulquantafs.backends.base import IStore, StoreCapabilities, make_store_key
 from vulquantafs.errors import MessageNotFound, TechnicalError
 from vulquantafs.reqres import (
@@ -251,6 +253,7 @@ class DiscordStore(IStore):
 
     # -- text messages -----------------------------------------------------
 
+    @bandwidth.unmetered
     async def send_text(self, message: str) -> int:
         cache = channel_cache(self.channel_id).id
         if len(message) <= MAX_TEXT_CHARS:
@@ -272,6 +275,7 @@ class DiscordStore(IStore):
         )
         return sent.message_id
 
+    @bandwidth.unmetered
     async def edit_message_text(self, message_id: int, message: str) -> int:
         cache = channel_cache(self.channel_id).id
         if len(message) <= MAX_TEXT_CHARS:
@@ -295,6 +299,7 @@ class DiscordStore(IStore):
         cache[mid] = MessageResp(message_id=mid, text=message, document=None)
         return mid
 
+    @bandwidth.unmetered
     async def _resolve_overflow(self, message: MessageResp) -> MessageResp:
         """Replace the overflow marker with the descriptor text it stands for."""
         if message.text not in _OVERFLOW_CAPTIONS or message.document is None:
@@ -315,8 +320,10 @@ class DiscordStore(IStore):
 
     async def get_messages(self, ids: list[int]) -> list[Optional[MessageResp]]:
         cache = channel_cache(self.channel_id).id
-        cached = cache.gets(ids)
-        missing = [mid for mid, msg in zip(ids, cached) if msg is None]
+        # Answered from here and not from the cache, which holds a limited
+        # number of messages: a large file has more parts than that.
+        found = dict(zip(ids, cache.gets(ids)))
+        missing = [mid for mid, msg in found.items() if msg is None]
         if missing:
             fetched = await self._retry(
                 "get_messages",
@@ -324,8 +331,11 @@ class DiscordStore(IStore):
             )
             for mid, message in zip(missing, fetched):
                 if message is not None:
-                    cache[mid] = await self._resolve_overflow(message)
-        return cache.gets(ids)
+                    resolved = await self._resolve_overflow(message)
+                    # An edit in the meantime left something newer there.
+                    found[mid] = cache.get(mid) or resolved
+                    cache[mid] = found[mid]
+        return [found[mid] for mid in ids]
 
     async def search_messages(self, search: str) -> list[MessageResp]:
         # Discord offers no message search to bots; nothing above this
@@ -356,9 +366,8 @@ class DiscordStore(IStore):
             nonlocal patience
             allowed, patience = patience, patience * 2
             try:
-                return await asyncio.wait_for(
-                    bot.send_file(self.channel_id, data, name), allowed
-                )
+                async with bandwidth.timeout(allowed):
+                    return await bot.send_file(self.channel_id, data, name)
             except TimeoutError as ex:
                 raise TimeoutError(
                     str(ex) or f"no answer within {allowed:.0f}s"
@@ -420,7 +429,7 @@ class DiscordStore(IStore):
                 except BaseException:
                     self._upload_slots.release(background)
                     raise
-                if not data and index > 0:
+                if not data and (index > 0 or size < 0):
                     self._upload_slots.release(background)
                     break
                 index += 1
@@ -438,6 +447,11 @@ class DiscordStore(IStore):
                 remaining -= len(data)
                 if (size >= 0 and remaining <= 0) or len(data) < self._max_part_bytes:
                     break
+            if remaining > 0:
+                raise TechnicalError(
+                    f"Premature EOF uploading {file_name}: read "
+                    f"{size - remaining} of {size} bytes"
+                )
             if size < 0:
                 logger.info(
                     "Discord store %s reached EOF for %s: %d attachments, "
@@ -476,10 +490,19 @@ class DiscordStore(IStore):
     def read_slots(self) -> int:
         return self._max_concurrent_downloads
 
+    @asynccontextmanager
+    async def _download_slot(self) -> AsyncIterator[None]:
+        with bandwidth.awaiting_download_slot():
+            await self._download_slots.acquire()
+        try:
+            yield
+        finally:
+            self._download_slots.release()
+
     async def download_file(
         self, message_id: int, begin: int, end: int
     ) -> DownloadFileResp:
-        async with self._download_slots:
+        async with self._download_slot():
             chunks, size = await self._retry(
                 f"download of message {message_id}",
                 lambda: self.next_bot.download(self.channel_id, message_id, begin, end),
@@ -487,7 +510,7 @@ class DiscordStore(IStore):
 
         async def guarded() -> AsyncIterator[bytes]:
             try:
-                async with self._download_slots:
+                async with self._download_slot():
                     async for chunk in chunks:
                         yield chunk
             finally:
@@ -495,6 +518,7 @@ class DiscordStore(IStore):
 
         return DownloadFileResp(chunks=guarded(), size=size)
 
+    @bandwidth.unmetered
     async def replace_document(self, message_id: int, buffer: bytes, name: str) -> int:
         if len(buffer) > self._max_part_bytes:
             raise TechnicalError(
@@ -537,6 +561,10 @@ class DiscordStore(IStore):
                     stream=resp.chunks, size=size, name=f"part-{mid}"
                 )
             )
+            if len(sent) != 1:
+                raise TechnicalError(
+                    f"Re-uploading message {mid} produced {len(sent)} parts"
+                )
             res.append(sent[0].message_id)
         return res
 

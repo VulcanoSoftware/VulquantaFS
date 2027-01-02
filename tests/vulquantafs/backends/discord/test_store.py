@@ -9,6 +9,7 @@ import aiohttp
 import discord
 import pytest
 
+from vulquantafs import bandwidth
 from vulquantafs.backends.discord import store as store_module
 from vulquantafs.backends.discord.client import DiscordBotAPI, SentMessage
 from vulquantafs.backends.discord.store import (
@@ -671,6 +672,28 @@ class TestDownload:
         with pytest.raises(MessageNotFound):
             await store.download_file(1, 0, -1)
 
+    @pytest.mark.parametrize("limited", [True, False])
+    async def test_a_wait_for_a_slot_under_a_limit_is_not_silence(
+        self, store, bot, monkeypatch, limited
+    ):
+        if limited:
+            monkeypatch.setattr(bandwidth.DOWNLOAD, "_rate", 1e9)
+        mid = bot._add(data=b"abc", name="f")
+        store._download_slots = asyncio.Semaphore(1)
+        await store._download_slots.acquire()
+        asyncio.get_running_loop().call_later(0.2, store._download_slots.release)
+
+        async def read():
+            async with bandwidth.timeout(0.1):
+                resp = await store.download_file(mid, 0, -1)
+                return b"".join([c async for c in resp.chunks])
+
+        if limited:
+            assert await read() == b"abc"
+        else:
+            with pytest.raises(TimeoutError):
+                await read()
+
 
 class TestReplaceAndCopy:
     async def test_replace_document(self, store, bot):
@@ -682,6 +705,31 @@ class TestReplaceAndCopy:
         cached = channel_cache(CHANNEL).id.get(mid)
         assert cached is not None and cached.document is not None
         assert cached.document.size == 4
+
+    async def test_metadata_is_not_held_back_by_an_upload_limit(
+        self, store, bot, monkeypatch
+    ):
+        metered = []
+        for method in ("send_file", "edit_file"):
+
+            def spied(real):
+                async def call(*args, **kwargs):
+                    metered.append(bandwidth.metered())
+                    return await real(*args, **kwargs)
+
+                return call
+
+            monkeypatch.setattr(bot, method, spied(getattr(bot, method)))
+        bandwidth.UPLOAD.set_mbps(1)
+        try:
+            mid = await store.send_text("x" * (MAX_TEXT_CHARS + 1))
+            await store.edit_message_text(mid, "y" * (MAX_TEXT_CHARS + 1))
+            await store.replace_document(mid, b"{}", "metadata.json")
+            assert metered and not any(metered)
+            await store.upload(FileMessageFromBuffer.new(buffer=b"abc", name="f"))
+            assert metered[-1]
+        finally:
+            bandwidth.UPLOAD.set_mbps(None)
 
     async def test_replace_document_too_large(self, store):
         with pytest.raises(TechnicalError, match="does not fit"):
@@ -806,3 +854,23 @@ class TestEndToEnd:
 
         stream = await file_api.retrieve(fr, 100, 5000, "big")
         assert b"".join([c async for c in stream]) == data[100:5001]
+
+
+class TestIncomplete:
+    async def test_a_stream_that_ends_early_is_not_stored_as_whole(self, store):
+        async def short():
+            yield b"12345"
+
+        with pytest.raises(TechnicalError, match="Premature EOF"):
+            await store.upload(FileMessageFromStream.new(stream=short(), size=25))
+
+    async def test_more_messages_than_the_cache_holds_are_all_found(
+        self, store, bot, monkeypatch
+    ):
+        ids = [await store.send_text(str(i)) for i in range(6)]
+        small = channel_cache(CHANNEL).id
+        monkeypatch.setattr(small, "gets", lambda wanted: [None for _ in wanted])
+
+        found = await store.get_messages(ids)
+
+        assert [m.text for m in found] == [str(i) for i in range(6)]

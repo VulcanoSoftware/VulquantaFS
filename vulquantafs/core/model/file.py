@@ -261,6 +261,13 @@ class TGFSFileVersion:
         self.replicas = {}
         self._size = INVALID_FILE_SIZE
 
+    def set_empty(self) -> None:
+        """Empty on purpose, unlike a version whose parts are gone."""
+        self.set_invalid()
+        self.pending = False
+        self.is_empty = True
+        self._size = 0
+
     def has_copy_in(self, store_key: str) -> bool:
         """Whether ``store_key`` holds a complete copy of this version.
 
@@ -418,7 +425,24 @@ class TGFSFileDesc:
         version = TGFSFileVersion.empty()
         version.is_empty = True
         version._size = 0
+        self.add_newest(version)
+
+    def add_newest(self, version: TGFSFileVersion) -> None:
+        """Add what was written just now as the latest version.
+
+        The newest date decides what is served. The one that is there can lie
+        in the future (a client may set it, clocks are set back and daylight
+        saving time ends), and would then hide what is written after it."""
+        if self.latest_version_id != INVALID_VERSION_ID:
+            # Counted in time that passed: on the clock, the hour in which
+            # daylight saving time ends is there twice.
+            newest = self.versions[self.latest_version_id].updated_at_timestamp
+            if version.updated_at_timestamp <= newest:
+                version.updated_at = datetime.datetime.fromtimestamp(
+                    (newest + 1) / 1000
+                )
         self.add_version(version)
+        self.latest_version_id = version.id
 
     def set_last_modified(self, when: datetime.datetime) -> TGFSFileVersion:
         """Date the latest version ``when``, the way a client's mtime asks.
@@ -457,7 +481,7 @@ class TGFSFileDesc:
         version = TGFSFileVersion.from_sent_file_message(
             *msg, version_id=version_id, store=msg[0].store if msg else None
         )
-        self.add_version(version)
+        self.add_newest(version)
         return self.versions[self.latest_version_id]
 
     def update_version(self, version_id: str, version: TGFSFileVersion):

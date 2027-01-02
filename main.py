@@ -21,9 +21,19 @@ from vulquantafs.app.sftp import start_sftp_server
 from vulquantafs.backends.base import IStore
 from vulquantafs.backends.discord import factory as discord
 from vulquantafs.backends.telegram import factory as telegram
-from vulquantafs.config import Config, MetadataType, StoreConfig, get_config
+from vulquantafs.config import (
+    Config,
+    MetadataType,
+    StoreConfig,
+    expand_path,
+    get_config,
+)
 from vulquantafs.core import Client, Clients
 from vulquantafs.core.client import StoreFactory
+from vulquantafs.core.gitlab_token_rotation import (
+    GitlabTokenRotator,
+    GitlabTokenWorker,
+)
 from vulquantafs.core.local_cache import CacheSweeper, LocalCache
 from vulquantafs.core.metadata_healing import MetadataHealWorker
 from vulquantafs.core.replication import (
@@ -33,10 +43,15 @@ from vulquantafs.core.replication import (
     queue_descriptor_gaps,
     restore_replication_backups,
 )
+from vulquantafs.passwords import warn_about_plaintext
 from vulquantafs.shutdown import Shutdown, wait_for_transfers
+from vulquantafs.speedtest import SpeedtestWorker
 from vulquantafs.startup import print_banner
 from vulquantafs.utils import memlimit
 from vulquantafs.utils.message_cache import set_message_cache_size
+
+# In the data directory: the last result, for a start without a fresh one.
+SPEEDTEST_FILE = "speedtest.json"
 
 # Closers of everything a backend login opened, run by the graceful shutdown.
 _backend_closers: List[Callable[[], Awaitable[None]]] = []
@@ -311,10 +326,19 @@ async def main():
     config = get_config()
     # What is secret is decided in vulquantafs.redact; nothing below prints
     # configuration on its own.
-    print_banner(config)
+    speedtest = SpeedtestWorker(
+        config.vulquantafs.bandwidth, expand_path(SPEEDTEST_FILE)
+    )
+    try:
+        # The proxies first: the speed test may not leave past them.
+        await prepare_network(config)
+        await speedtest.first_look()
+    finally:
+        # Also when the network stops the start: the report helps to see why.
+        print_banner(config, internet=speedtest.rows())
+    warn_about_plaintext(config.vulquantafs.users)
     _backend_closers.clear()
     memlimit.install(memlimit.MemoryBudget(config.vulquantafs.memory))
-    await prepare_network(config)
     # Size and dates read by listings since the last write (see the
     # finally block): the watchdog reads the loop's pace off them while
     # a stall is ongoing, before any handler could log it.
@@ -330,6 +354,8 @@ async def main():
 
     replication = ReplicationQueue(config.replication_queue_file)
     cache = create_cache(config)
+    token_worker = GitlabTokenWorker(GitlabTokenRotator.from_config(config))
+    await token_worker.first_look()
     clients = await create_clients(config, replication, cache)
     workers = await start_replication_workers(clients, config, replication)
     heal_worker = start_metadata_heal_worker(clients)
@@ -358,7 +384,12 @@ async def main():
         # it is left behind and reported.
         stops = [
             asyncio.ensure_future(stop())
-            for stop in (*(w.stop for w in workers), heal_worker.stop)
+            for stop in (
+                *(w.stop for w in workers),
+                heal_worker.stop,
+                token_worker.stop,
+                speedtest.stop,
+            )
         ]
         _, late = await asyncio.wait(stops, timeout=shutdown.step_remaining() / 3)
         if late:
@@ -479,6 +510,7 @@ async def main():
     # Uploads still waiting for the memory budget must not start once the
     # shutdown has begun (they are not yet transfers it would wait for).
     shutdown.on_request(memlimit.close)
+    shutdown.on_request(token_worker.admit_no_more)
     shutdown.add_step("Waiting for active operations", wait_for_transfers)
     shutdown.add_step("Flushing pending operations", flush_pending)
     shutdown.add_step("Closing connections", close_connections)
@@ -486,6 +518,9 @@ async def main():
     # From here Ctrl+C / SIGTERM mean "shut down in order"; before this point
     # (still logging in) they keep interrupting the start as they always did.
     shutdown.install()
+    # Only now: a renewal must not be cut off by a signal half-way.
+    token_worker.start()
+    speedtest.start()
 
     try:
         await _serve_until_shutdown(app, config, shutdown)
@@ -496,6 +531,8 @@ async def main():
         await asyncio.to_thread(
             flush_logging, max(shutdown.remaining(), FINAL_FLUSH_FLOOR_S)
         )
+        # Outside the budget: what it waits for cannot be done again.
+        await token_worker.finish()
 
 
 FINAL_FLUSH_FLOOR_S = 0.5

@@ -47,6 +47,63 @@ the fact on the commits that shipped them.
   PR comment and cleanup on close.
 - The config generator writes and reads proxies, the memory budget and the
   administrator flag.
+- GitLab access tokens of `gitlab_repo` metadata stores (mirrors too) are renewed
+  automatically before they expire, without a restart. **On by default, also for
+  existing configs**: 30 days in advance, for 365 days or as long as the
+  GitLab server accepts. GitLab revokes the old token at once; the new one is kept,
+  encrypted, in `gitlab-tokens.json` in the data directory, so that directory has
+  to be on a volume. A token without an expiry date is left alone, and a new
+  token in the config takes priority over a stored one. Set
+  `token_rotation: {enabled: false}` for a token that is also used elsewhere, or
+  by several servers. The config generator has a switch for it. See the GitLab
+  access tokens guide.
+- The config generator can load an existing `docker-compose.yml`. Settings it
+  knows appear in the form; other containers, ports, networks and volumes stay
+  in the file as they are.
+- The config generator can add a log container (Vector) to the Docker Compose
+  file, which keeps log files in a directory of your choice, such as a USB
+  stick. When a new file starts, compression, how long files are kept and how
+  large they get together are all adjustable, and nothing is written while the
+  stick is not connected. See the deployment guide.
+- The commands and compose files of the config generator and the guides limit
+  what Docker or Podman keeps of the output, 3 files of 10 MB for Docker. It was
+  unlimited before: **add the `logging` lines to an existing compose file**.
+- The password of a user in the config can be an Argon2id hash.
+  `python -m vulquantafs.passwords` and the config generator make them. Plain
+  text keeps working, with a warning at startup that names the users. See the
+  Logins and SFTP security guide.
+- SFTP slows down and blocks password guessing, per client address and per
+  username. **On by default.** Behind Docker Desktop or a proxy, where all
+  clients share one address, set `max_attempts_per_ip: 0` in the
+  `rate_limit` block of `vulquantafs.sftp`.
+- SFTP prefers the post-quantum key exchange algorithms `mlkem768x25519-sha256`
+  and `sntrup761x25519-sha512`, and logs which one each connection uses. Other
+  clients keep working unless `sftp.classical_kex_fallback` is `false`. The
+  Docker image contains liboqs for this.
+- Guides for HTTPS in front of WebDAV (own domain, DuckDNS, Tailscale, or an IP
+  address at home) and an overview of what is post-quantum and what is not.
+- The config generator explains every setting and every choice in plain words,
+  with steps for the codes you need, and marks what has to be filled in and what
+  can stay as it is. It warns about the example password, about a config
+  without users, and when the first start needs a login to Telegram. The JWT
+  secret it makes now comes from the browser's secure random generator.
+- Limits for how much of the internet connection the transfers with Telegram and
+  Discord use (`vulquantafs.bandwidth`): `upload_limit` and `download_limit`, as
+  a speed (`20 Mbps`) or as a percentage of the measured speed (`80%`). No limit
+  by default. The config generator has both. See the Internet speed guide.
+- A speed test at the start, shown on the startup screen, and again every 12
+  hours or as often as `bandwidth.speedtest.interval_hours` says. **On by default,
+  also for existing configs**: the start takes about 10 seconds longer, and a test
+  uses up to about 400 MB with `speed.cloudflare.com`. Set
+  `bandwidth: {speedtest: {enabled: false}}` on a connection paid per GB.
+- A pinned metadata message in a Telegram channel no longer needs a user account:
+  the bots find it themselves. A new setup therefore starts with
+  `docker compose up -d` at once, without a phone number and a code. A config
+  with a `telegram.account` block works as before.
+- The redirect for an address with a missing or extra slash, such as `/webdav`,
+  keeps the scheme. Behind an HTTPS proxy it pointed to `http://`.
+- One damaged line in an `authorized_keys` file no longer disables the user's
+  other keys.
 
 - A memory dump now lists the largest buffers with what holds each one (and,
   while tracing, where it was allocated), so retained upload buffers can be
@@ -98,8 +155,65 @@ the fact on the commits that shipped them.
   [Bulk File Forge](https://github.com/VulcanoSoftware/bulk-file-forge) as
   the way to generate the test sets.
 
+### Security
+
+- **Anybody who could log in over SFTP, also read-only or without a password on
+  a server without users, could change the owner and the times of files on the
+  server's own disk** (the request that changes a symbolic link went to the
+  disk instead of being refused). Turn SFTP off on an older version that
+  strangers can reach.
+- A login token keeps working only while its user is in the config with the
+  same password and rights. It used to stay valid until it expired.
+
+### Changed
+
+- **The server does not start with an empty list of files when a metadata
+  store cannot be reached**, also when another one is there but empty. It used
+  to start empty, and then wrote that over the real list once the store was
+  back.
+- The WebDAV and SFTP servers refuse names that cannot be stored, such as an
+  empty one.
+- The config generator does not export a config with an empty number, a
+  port that cannot exist or is used twice, or two users with the same name.
+
 ### Fixed
 
+- SFTP: an upload that was resumed, or a change in the middle of a file, lost
+  the old part of the file. A download that stopped early looked complete.
+- Telegram and Discord: a download that ended too early counted as complete,
+  and a message that was just changed could be read back in its old form. A
+  file over 10 MB sent with Telethon is announced as the big file it is.
+- Telegram: with Pyrogram, a channel given as `-1001234567890`, as in the
+  documentation, or by its name did not work.
+- A new version of a file could become older than the one before it when the
+  clock of the client was wrong, so the old content stayed.
+- Replacing a file by an empty one of unknown size failed or kept the old
+  content.
+- One damaged file description no longer makes its whole folder unreadable.
+- GitHub: a list of files over 1 MB in the `document` layout could not be read,
+  and a repository the token cannot see counted as an empty one.
+- GitLab: a file that was missing or already there made the whole save fail, and
+  a repository with a very long history was read without end.
+- A download no longer hangs when the connection to the store is cut off, or
+  when its file leaves the local cache meanwhile.
+- Copying a file that could not be read at that moment made an empty copy. It
+  is refused now.
+- With a limit on the download speed, two Discord stores that were busy counted
+  as unreachable.
+- The list of finished uploads in memory kept growing for as long as the
+  server ran.
+- WebDAV: an error inside the server was reported as a wrong password, and
+  several malformed requests as an internal error.
+- Config: an empty file, a missing block and a password without quotes that
+  YAML reads as a number are explained. A username of digits can log in.
+- The web frontend's Docker image showed a page without working buttons: its
+  scripts were looked for in the wrong place. Its redirect also lost the port.
+- Config generator: a loaded config kept another passphrase than the server
+  uses when it had more than one, and lost the name of the account's session
+  file. A space around a pasted token or after the name of a store broke the
+  config, and the copy buttons did nothing without HTTPS.
+- Two quick pushes to `master` could leave the first commit, or its release,
+  without a Docker image.
 - FileZilla gave up after 20 seconds when the stores needed longer to confirm
   the end of a large WebDAV upload. The server now sends interim responses
   while it waits, to clients that can take them.

@@ -923,7 +923,18 @@ class StoreFDRepository(IFDRepository):
             missing.complete = False
             return missing
 
-        fd = TGFSFileDesc.from_dict(json.loads(text), name=fr.name)
+        try:
+            fd = TGFSFileDesc.from_dict(json.loads(text), name=fr.name)
+        except (ValueError, KeyError, TypeError, AttributeError) as ex:
+            # One message somebody edited must not take its folder along.
+            logger.error(
+                f"File descriptor (message_id: {fr.message_id}) for {fr.name} "
+                f"is damaged: {type(ex).__name__}: {ex}"
+            )
+            missing = TGFSFileDesc.empty(fr.name)
+            missing.complete = False
+            missing.unreadable = True
+            return missing
         for version in fd.get_versions():
             version.relocate(self.key)
         self._rehome_versions(fd)

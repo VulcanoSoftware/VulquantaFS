@@ -35,9 +35,9 @@ from asyncssh.constants import (
     FXF_WRITE,
 )
 
-from vulquantafs.auth.basic import authenticate
+from vulquantafs.auth.basic import authenticate, without_blocking
 from vulquantafs.auth.user import AdminUser, ReadonlyUser, User
-from vulquantafs.config import Config
+from vulquantafs.config import Config, SFTPRateLimitConfig
 from vulquantafs.core import Client, Clients, Ops
 from vulquantafs.core.model import FileStat, TGFSDirectory
 from vulquantafs.errors import (
@@ -50,6 +50,8 @@ from vulquantafs.errors import (
 
 from .attrs import dir_attrs, file_attrs, root_attrs
 from .handles import HandleClosedError, ReadHandle, WriteHandle
+from .kex import is_post_quantum, report_negotiated
+from .login_limit import LoginLimiter
 from .paths import ResolvedPath, normalize, resolve
 
 logger = logging.getLogger(__name__)
@@ -114,18 +116,47 @@ class TGFSSSHServer(asyncssh.SSHServer):
     listed in ``vulquantafs.users`` so the readonly flag keeps applying.
     """
 
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, limiter: Optional[LoginLimiter] = None):
         self._config = config
+        self._limiter = limiter or LoginLimiter(SFTPRateLimitConfig())
         self._conn: Optional[asyncssh.SSHServerConnection] = None
+        self._username = ""
+        self._kex_algorithm: Optional[str] = None
 
     def connection_made(self, conn: asyncssh.SSHServerConnection) -> None:
         self._conn = conn
+        report_negotiated(conn, self._key_exchange_done)
+
+    def _key_exchange_done(self, algorithm: str) -> None:
+        # Long connections change keys regularly, nearly always the same way.
+        if algorithm != self._kex_algorithm:
+            self._kex_algorithm = algorithm
+            logger.info(
+                "SFTP connection from %s: key exchange %s (%s)",
+                self._client_addr(),
+                algorithm,
+                "post-quantum" if is_post_quantum(algorithm) else "not post-quantum",
+            )
 
     def connection_lost(self, exc: Optional[Exception]) -> None:
         if exc:
-            logger.debug("SFTP connection lost: %s", exc)
+            # A client without any algorithm in common ends up here as well,
+            # and its user would like to know why.
+            level = (
+                logging.INFO
+                if isinstance(exc, asyncssh.KeyExchangeFailed)
+                else logging.DEBUG
+            )
+            # The text may repeat what the client sent, which can be anything.
+            logger.log(
+                level,
+                "SFTP connection from %s lost: %s",
+                self._client_addr(),
+                ascii(str(exc)[:500]),
+            )
 
     def begin_auth(self, username: str) -> bool:
+        self._username = username
         if not self._config.vulquantafs.users:
             # No users configured means anonymous read-only access, the same
             # deal the HTTP side offers.
@@ -136,12 +167,28 @@ class TGFSSSHServer(asyncssh.SSHServer):
     def password_auth_supported(self) -> bool:
         return True
 
-    def validate_password(self, username: str, password: str) -> bool:
-        try:
-            user = authenticate(username, password)
-        except Exception as ex:
-            logger.info("SFTP password authentication failed for %s: %s", username, ex)
-            return False
+    def auth_completed(self) -> None:
+        if self._config.vulquantafs.users:
+            self._limiter.logged_in(self._client_addr(), self._username)
+
+    async def validate_password(self, username: str, password: str) -> bool:
+        async with self._limiter.attempt(self._client_addr(), username) as attempt:
+            if attempt is None:
+                logger.debug("SFTP password of %r refused: too many failures", username)
+                return False
+            try:
+                user = await without_blocking(authenticate, username, password)
+            except Exception as ex:
+                # The name comes from the client: quoted, so it cannot fake a
+                # line of its own in the log.
+                logger.info(
+                    "SFTP password authentication failed for %r from %s (%s)",
+                    username,
+                    self._client_addr(),
+                    type(ex).__name__,
+                )
+                return False
+            attempt.succeeded = True
         self._remember(user)
         return True
 
@@ -157,8 +204,12 @@ class TGFSSSHServer(asyncssh.SSHServer):
         if authorized_keys is None:
             return False
 
+        # This runs before the client has proven that it holds the private key;
+        # asyncssh checks the signature and only then lets it in.
         client_addr = self._client_addr()
-        if authorized_keys.validate(key, "", client_addr) is None:
+        if all(
+            entry.validate(key, "", client_addr) is None for entry in authorized_keys
+        ):
             logger.info("SFTP public key rejected for %s", username)
             return False
 
@@ -183,19 +234,38 @@ class TGFSSSHServer(asyncssh.SSHServer):
 
     def _load_authorized_keys(
         self, username: str
-    ) -> Optional[asyncssh.SSHAuthorizedKeys]:
+    ) -> Optional[List[asyncssh.SSHAuthorizedKeys]]:
         directory = self._config.vulquantafs.sftp.authorized_keys_dir
         if not directory:
             return None
 
         # The username is a config key, never a client-supplied string, but
         # keep it to a bare filename anyway so no path can be traversed.
-        path = os.path.join(directory, os.path.basename(username))
+        if os.path.basename(username) != username:
+            logger.info("No authorized_keys for %r: not a file name", username)
+            return None
+        path = os.path.join(directory, username)
         try:
-            return asyncssh.read_authorized_keys(path)
-        except (OSError, ValueError) as ex:
+            with open(path, encoding="utf-8", errors="replace") as file:
+                lines = file.read().splitlines()
+        except OSError as ex:
             logger.info("No usable authorized_keys for %s (%s): %s", username, path, ex)
             return None
+
+        # One by one, as OpenSSH does: a line that is damaged or has a key
+        # type or option asyncssh does not know must not disable the others.
+        keys = []
+        for number, line in enumerate(lines, 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            try:
+                keys.append(asyncssh.import_authorized_keys(line))
+            except Exception:
+                logger.warning(
+                    "Line %d of %s is not a usable public key; skipped", number, path
+                )
+        return keys
 
 
 class TGFSSFTPServer(asyncssh.SFTPServer):
@@ -314,14 +384,56 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
             return file_attrs(file_obj.size, 0, 0, self._readonly)
         raise asyncssh.SFTPInvalidHandle("Invalid file handle")
 
-    def setstat(self, path: bytes, attrs: SFTPAttrs) -> None:
+    @translate_errors
+    async def setstat(self, path: bytes, attrs: SFTPAttrs) -> None:
         # Ownership, modes and timestamps are not stored. Refusing here would
         # abort otherwise fine transfers -- `sftp put` and rsync set them on
         # every upload -- so accept and ignore, as the WebDAV side does.
         self._require_write()
+        if attrs.size is None:
+            return
+        # A size is not decoration, though: it cuts the file off.
+        resolved = resolve(path)
+        if resolved.is_root or resolved.is_client_root or self._is_dir(resolved):
+            raise asyncssh.SFTPFailure(f"{resolved.as_global()} is a directory")
+        current = (await self._file_attrs(resolved)).size
+        if current == attrs.size:
+            return
+        if attrs.size != 0:
+            raise asyncssh.SFTPOpUnsupported("A file can only be emptied, not resized")
+        if resolved in self._active_writes:
+            raise asyncssh.SFTPFailure(
+                f"{resolved.as_global()} is already being written"
+            )
+        await self._ops(resolved).truncate(resolved.relative)
 
-    def fsetstat(self, file_obj: object, attrs: SFTPAttrs) -> None:
+    async def lsetstat(self, path: bytes, attrs: SFTPAttrs) -> None:
+        # Never leave this one to asyncssh: its own version changes the file
+        # of that name on the disk of this server. There are no symlinks here.
+        await self.setstat(path, attrs)
+
+    def map_path(self, path: bytes) -> bytes:
+        # What asyncssh calls before it touches the disk of this server, in
+        # every operation that is not replaced here. Nothing may get there.
+        raise asyncssh.SFTPOpUnsupported("Not supported")
+
+    @translate_errors
+    async def fsetstat(self, file_obj: object, attrs: SFTPAttrs) -> None:
         self._require_write()
+        if attrs.size is None:
+            return
+        if isinstance(file_obj, WriteHandle):
+            size: Optional[int] = await file_obj.size_when_closed()
+        else:
+            size = getattr(file_obj, "size", None)
+        if attrs.size != size:
+            raise asyncssh.SFTPOpUnsupported("An open file cannot be resized")
+
+    def fsync(self, file_obj: object) -> None:
+        # An upload is stored as a whole, and CLOSE is what reports whether
+        # that worked; an error here would make clients drop a good upload.
+        if not isinstance(file_obj, (ReadHandle, WriteHandle)):
+            raise asyncssh.SFTPInvalidHandle("Invalid file handle")
 
     def statvfs(self, path: bytes) -> asyncssh.SFTPVFSAttrs:
         return self._vfs_attrs()
@@ -391,7 +503,8 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
         for sub in directory.find_dirs():
             entries.append(self._name(sub.name, self._dir_entry_attrs(sub)))
 
-        file_refs = directory.find_files()
+        # A copy: the folder can change while the entries are looked up.
+        file_refs = list(directory.find_files())
         threshold = self._config.vulquantafs.sftp.fast_readdir_min_files
         if threshold and len(file_refs) >= threshold:
             client = self._client(resolved.client_name)
@@ -414,6 +527,8 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
             return_exceptions=True,
         )
         for file_ref, attr in zip(file_refs, attrs):
+            if isinstance(attr, FileOrDirectoryDoesNotExist):
+                continue  # removed in the meantime
             if isinstance(attr, BaseException):
                 # A single unreadable descriptor must not blank out the whole
                 # listing; show the entry with an unknown size instead.
@@ -422,7 +537,9 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
                     resolved.child(file_ref.name).as_global(),
                     attr,
                 )
-                attr = file_attrs(0, 0, 0, self._readonly)
+                # No size rather than zero, which would make a client that
+                # compares sizes send the file again.
+                attr = self._file_entry_attrs(None)
             entries.append(self._name(file_ref.name, cast(SFTPAttrs, attr)))
 
         return entries
@@ -459,6 +576,11 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
         return await self.open(path, _pflags_from_v56(desired_access, flags), attrs)
 
     async def _open_for_read(self, resolved: ResolvedPath) -> ReadHandle:
+        handle = await self._reader(resolved)
+        self._handles.append(handle)
+        return handle
+
+    async def _reader(self, resolved: ResolvedPath) -> ReadHandle:
         client = self._client(resolved.client_name)
         ops = Ops(client)
         fr = ops.stat_file(resolved.relative)
@@ -468,14 +590,12 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
         # outage into successful downloads of empty files.
         client.file_api.ensure_readable(fr, fd)
         size = await client.fc_repo.content_length(fd.get_latest_version())
-        handle = ReadHandle(
+        return ReadHandle(
             ops=ops,
             path=resolved.relative,
             name=resolved.basename,
             size=size,
         )
-        self._handles.append(handle)
-        return handle
 
     async def _open_for_write(self, resolved: ResolvedPath, pflags: int) -> WriteHandle:
         self._require_write()
@@ -514,6 +634,13 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
             create_empty_on_close=not exists,
             truncate_on_close=exists and bool(pflags & FXF_TRUNC),
             journal_file_ref=True,
+            # Without TRUNC the client changes a part of the file, or resumes an
+            # upload: what it does not write stays as it was.
+            original=(
+                functools.partial(self._reader, resolved)
+                if exists and not pflags & FXF_TRUNC
+                else None
+            ),
         )
         self._active_writes.add(resolved)
         self._write_paths[handle] = resolved
@@ -761,8 +888,10 @@ def make_sftp_factory(
 
 
 def make_server_factory(config: Config) -> Callable[[], TGFSSSHServer]:
+    limiter = LoginLimiter(config.vulquantafs.sftp.rate_limit)
+
     def factory() -> TGFSSSHServer:
-        return TGFSSSHServer(config)
+        return TGFSSSHServer(config, limiter)
 
     return factory
 

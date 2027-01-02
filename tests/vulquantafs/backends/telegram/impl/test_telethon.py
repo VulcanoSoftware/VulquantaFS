@@ -349,7 +349,7 @@ class TestTelethonAPI:
         telethon_api._client.edit_message.assert_called_once_with(
             entity=tlt.PeerChannel(mock_chat), message=12345, text="Updated text"
         )
-        mock_cache.__setitem__.assert_called_once_with(12345, None)
+        mock_cache.__setitem__.assert_called_with(12345, None)
         assert result.message_id == 88888
 
     @pytest.mark.asyncio
@@ -377,7 +377,7 @@ class TestTelethonAPI:
         assert call_args[1]["entity"] == tlt.PeerChannel(mock_chat)
         assert call_args[1]["message"] == 12345
         assert isinstance(call_args[1]["file"], tlt.InputFile)
-        mock_cache.__setitem__.assert_called_once_with(12345, None)
+        mock_cache.__setitem__.assert_called_with(12345, None)
         assert result.message_id == 77777
 
     @pytest.mark.asyncio

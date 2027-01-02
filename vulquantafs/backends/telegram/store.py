@@ -20,16 +20,21 @@ from typing import (
 )
 
 from pyrate_limiter import Duration, InMemoryBucket, Limiter, Rate
-from telethon.errors import MessageNotModifiedError, RPCError
+from telethon.errors import (
+    MessageIdInvalidError,
+    MessageNotModifiedError,
+    RPCError,
+)
 
+from vulquantafs import bandwidth
 from vulquantafs.backends.base import IStore, StoreCapabilities, make_store_key
 from vulquantafs.config import TransferConfig, get_config
 from vulquantafs.errors import (
     MessageNotFound,
     NoPinnedMessage,
-    PinnedMessageNotSupported,
     RpcTimeoutError,
     TechnicalError,
+    is_unreachable,
 )
 from vulquantafs.reqres import (
     DeleteMessagesReq,
@@ -56,7 +61,7 @@ from vulquantafs.utils.chunk_cache import (
     chunk_cache,
 )
 from vulquantafs.utils.message_cache import MessageCache
-from vulquantafs.utils.others import exclude_none
+from vulquantafs.utils.others import exclude_none, flood_wait_seconds
 from vulquantafs.utils.prefetching_chain import prefetching_chain
 
 from .broker import MAX_MESSAGE_ID, MessageBroker
@@ -154,6 +159,8 @@ class TelegramStore(MessageBroker, IStore):
         )
         self._premium_upload = premium_upload and tdlib.account is not None
         self.__readahead: Set[tuple[int, int, int]] = set()
+        # The loop keeps only a weak reference to a task.
+        self._readahead_tasks: Set[asyncio.Task] = set()
         # Text message id -> the overflow document it points to, as last
         # written or read here; lets an edit or a delete drop the document
         # it supersedes without reading the message first.
@@ -225,6 +232,9 @@ class TelegramStore(MessageBroker, IStore):
             ).message_id
         except MessageNotModifiedError:
             return message_id
+        except MessageIdInvalidError as e:
+            # Deleted in the meantime; callers send a fresh one.
+            raise MessageNotFound(message_id=message_id) from e
         except RPCError as e:
             if e.message == "Message to edit not found":
                 raise MessageNotFound(message_id=message_id)
@@ -232,6 +242,7 @@ class TelegramStore(MessageBroker, IStore):
                 return message_id
             raise e
 
+    @bandwidth.unmetered
     async def _send_overflow(self, message: str) -> int:
         """Upload a text too long for a message as a document; its id."""
         sent = await self.upload(
@@ -243,6 +254,7 @@ class TelegramStore(MessageBroker, IStore):
         self._overflow_text[doc_id] = message
         return doc_id
 
+    @bandwidth.unmetered
     async def _overflow_text_of(self, doc_id: int) -> Optional[str]:
         if (text := self._overflow_text.get(doc_id)) is not None:
             return text
@@ -252,6 +264,8 @@ class TelegramStore(MessageBroker, IStore):
             async for chunk in resp.chunks:
                 data.extend(chunk)
         except Exception as ex:
+            if is_unreachable(ex):
+                raise  # no answer is not the same as gone
             logger.warning(f"Could not read overflow document {doc_id}: {ex}")
             return None
         text = data.decode("utf-8")
@@ -290,16 +304,19 @@ class TelegramStore(MessageBroker, IStore):
     async def get_pinned_message(self) -> MessageRespWithDocument:
         self.__try_acquire("TelegramStore.get_pinned_message")
 
-        if not self.tdlib.account:
-            raise PinnedMessageNotSupported()
-        messages = await self.tdlib.account.get_pinned_messages(
-            GetPinnedMessageReq(chat=self.private_file_channel)
-        )
+        req = GetPinnedMessageReq(chat=self.private_file_channel)
+        message: Optional[MessageResp]
+        if self.tdlib.account:
+            messages = await self.tdlib.account.get_pinned_messages(req)
+            message = messages[0] if messages else None
+        else:
+            # Without a user account nobody has to log in at the first start.
+            message = await self.tdlib.next_bot.get_latest_pinned_message(req)
 
-        if len(messages) == 0:
+        if message is None:
             raise NoPinnedMessage()
 
-        if (message := messages[0]).document is None:
+        if message.document is None:
             raise TechnicalError("Pinned message does not contain a document")
 
         return MessageRespWithDocument(
@@ -392,7 +409,7 @@ class TelegramStore(MessageBroker, IStore):
 
     @staticmethod
     def _partition(size: int, part_size: int) -> Generator[int]:
-        parts = (size + part_size - 1) // part_size
+        parts = max(1, (size + part_size - 1) // part_size)
         for _ in range(parts - 1):
             yield part_size
         yield size - (parts - 1) * part_size
@@ -461,12 +478,17 @@ class TelegramStore(MessageBroker, IStore):
                     raise
                 except Exception as ex:
                     last = ex
+                    if attempt == MAX_SEND_ATTEMPTS:
+                        break
+                    # The wait Telegram names wins: asking sooner only makes it
+                    # longer, and giving up throws the uploaded bytes away.
+                    pause = max(SEND_RETRY_INTERVAL, flood_wait_seconds(ex) or 0)
                     logger.error(
                         f"Exception occurred when sending file {name}: {ex}. "
-                        f"Waiting {SEND_RETRY_INTERVAL} seconds before retrying "
+                        f"Waiting {pause} seconds before retrying "
                         f"(attempt {attempt}/{MAX_SEND_ATTEMPTS})."
                     )
-                    await asyncio.sleep(SEND_RETRY_INTERVAL)
+                    await asyncio.sleep(pause)
             raise TechnicalError(
                 f"Could not send the message of file {name} after "
                 f"{MAX_SEND_ATTEMPTS} attempts: {last}"
@@ -640,6 +662,7 @@ class TelegramStore(MessageBroker, IStore):
             await asyncio.gather(*sends, return_exceptions=True)
             raise
 
+    @bandwidth.unmetered
     async def replace_document(self, message_id: int, buffer: bytes, name: str) -> int:
         file_msg: FileMessageFromBuffer = FileMessageFromBuffer.new(
             buffer=buffer, name=name
@@ -885,9 +908,15 @@ class TelegramStore(MessageBroker, IStore):
             ):
                 if complete:
                     cache.put((self.private_file_channel, message_id, position), block)
+                    index = position + 1
                 yield self._slice(block, position, block_size, begin, end)
 
-            index = run_end + 1
+            if index <= run_end:
+                # Going on with the next block would close the gap silently.
+                raise TechnicalError(
+                    f"Message {message_id} ended in block {index} of "
+                    f"{(size - 1) // block_size + 1}"
+                )
 
     @staticmethod
     def _slice(
@@ -976,7 +1005,9 @@ class TelegramStore(MessageBroker, IStore):
             finally:
                 self.__readahead.discard(key)
 
-        asyncio.create_task(run())
+        task = asyncio.create_task(run())
+        self._readahead_tasks.add(task)
+        task.add_done_callback(self._readahead_tasks.discard)
 
     async def download_file(
         self, message_id: int, begin: int, end: int

@@ -1,6 +1,7 @@
 import json
 from typing import AsyncIterator, Dict, Optional
 
+from vulquantafs import bandwidth
 from vulquantafs.backends.base import IStore
 from vulquantafs.core.mirror import MirrorGroup
 from vulquantafs.core.model import TGFSDirectory, TGFSFileVersion, TGFSMetadata
@@ -56,6 +57,7 @@ class PinnedMessageMetadataRepository(IMetaDataRepository):
         # Mirror store key -> message id of the pinned metadata copy there.
         self._mirror_message_ids: Dict[str, int] = {}
 
+    @bandwidth.unmetered
     async def push(self) -> None:
         if not self.metadata:
             raise MetadataNotInitialized()
@@ -116,6 +118,7 @@ class PinnedMessageMetadataRepository(IMetaDataRepository):
         await self.push()
         return await self._message_api.get_pinned_message()
 
+    @bandwidth.unmetered
     async def get(self) -> TGFSMetadata:
         try:
             pinned_message = await self._message_api.get_pinned_message()

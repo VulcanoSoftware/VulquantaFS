@@ -31,6 +31,8 @@ import sys
 import tempfile
 
 PORT = int(os.environ.get("VULQUANTAFS_SMOKE_PORT", "22222"))
+# For a checkout on a machine without liboqs; an image must have it.
+WITHOUT_LIBOQS = os.environ.get("VULQUANTAFS_SMOKE_WITHOUT_LIBOQS") == "1"
 USERNAME = "smoke"
 # A fresh credential per run, so nothing fixed is ever written to disk.
 PASSWORD = secrets.token_urlsafe(16)
@@ -98,13 +100,14 @@ def prepare_environment() -> str:
     return data_dir
 
 
-async def connect(password: str):
+async def connect(password: str, **options):
     return await asyncssh.connect(
         host="127.0.0.1",
         port=PORT,
         username=USERNAME,
         password=password,
         known_hosts=None,
+        **options,
     )
 
 
@@ -129,6 +132,20 @@ async def check_wrong_password_is_rejected() -> None:
     raise AssertionError("a wrong password was accepted")
 
 
+async def check_key_exchange() -> None:
+    """The image has what every offered algorithm needs, liboqs included."""
+    algorithms = ["mlkem768x25519-sha256"]
+    if WITHOUT_LIBOQS:
+        logger.info("liboqs is not checked")
+    else:
+        algorithms.append("sntrup761x25519-sha512")
+    for algorithm in algorithms:
+        conn = await connect(PASSWORD, kex_algs=[algorithm])
+        conn.close()
+        await conn.wait_closed()
+        logger.info("Connected with the key exchange %s", algorithm)
+
+
 async def check_image() -> None:
     logger.info("asyncssh %s", asyncssh.__version__)
 
@@ -143,6 +160,7 @@ async def check_image() -> None:
         logger.info("Generated a host key and bound port %d", PORT)
 
         await check_listing()
+        await check_key_exchange()
         await check_wrong_password_is_rejected()
     finally:
         acceptor.close()

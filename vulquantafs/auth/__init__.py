@@ -1,4 +1,5 @@
 from .basic import authenticate as auth_basic
+from .basic import without_blocking
 from .bearer import authenticate as auth_bearer
 from .bearer import login
 from .user import User
@@ -8,4 +9,5 @@ __all__ = [
     "auth_bearer",
     "login",
     "User",
+    "without_blocking",
 ]

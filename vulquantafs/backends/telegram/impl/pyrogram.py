@@ -6,13 +6,19 @@ from typing import List, Optional, Sequence, TypeVar
 from pyrogram import Client, file_id
 from pyrogram import enums as e
 from pyrogram import types as t
+from pyrogram.errors import MessageIdInvalid, MessageIdsEmpty, MessageNotModified
 from pyrogram.raw import functions as rf
 from pyrogram.raw import types as rt
 
-from vulquantafs import faults, netproxy
-from vulquantafs.backends.telegram.interface import ITDLibClient
+from vulquantafs import bandwidth, faults, netproxy
+from vulquantafs.backends.telegram.interface import ITDLibClient, channel_number
 from vulquantafs.config import Config
-from vulquantafs.errors import RpcTimeoutError, TechnicalError, UnDownloadableMessage
+from vulquantafs.errors import (
+    MessageNotFound,
+    RpcTimeoutError,
+    TechnicalError,
+    UnDownloadableMessage,
+)
 from vulquantafs.reqres import (
     DeleteMessagesReq,
     Document,
@@ -38,6 +44,7 @@ from vulquantafs.reqres import (
     SendTextReq,
 )
 from vulquantafs.utils.chunk_cache import chunk_cache
+from vulquantafs.utils.files import write_private
 from vulquantafs.utils.message_cache import channel_cache
 from vulquantafs.utils.others import exclude_none
 
@@ -74,7 +81,8 @@ class PyrogramAPI(ITDLibClient):
         res = GetMessagesResp()
 
         for m in messages:
-            if not m:
+            # Pyrogram answers a deleted message with an empty one.
+            if not m or m.empty is True:
                 res.append(None)
                 continue
 
@@ -101,6 +109,9 @@ class PyrogramAPI(ITDLibClient):
 
     async def get_messages(self, req: GetMessagesReq) -> GetMessagesResp:
         cache = channel_cache(req.chat).id
+        # Answered from here and not from the cache, which holds a limited
+        # number of messages: of a longer list it would have lost the first.
+        found = dict(zip(req.message_ids, cache.gets(req.message_ids)))
         if message_id_to_fetch := cache.find_nonexistent(req.message_ids):
             if not (
                 fetched_messages := await self._bounded(
@@ -118,9 +129,9 @@ class PyrogramAPI(ITDLibClient):
                 fetched_messages = [fetched_messages]
 
             for message in exclude_none(self._transform_messages(fetched_messages)):
-                cache[message.message_id] = message
+                cache[message.message_id] = found[message.message_id] = message
 
-        return GetMessagesResp(cache.gets(req.message_ids))
+        return GetMessagesResp(found[mid] for mid in req.message_ids)
 
     async def send_text(self, req: SendTextReq) -> SendMessageResp:
         message = await self._bounded(
@@ -129,45 +140,66 @@ class PyrogramAPI(ITDLibClient):
         )
         return SendMessageResp(message_id=message.id)
 
+    @staticmethod
+    def _forget(chat: int, message_id: int) -> None:
+        channel_cache(chat).id[message_id] = None
+        chunk_cache().invalidate(chat, message_id)
+
     async def edit_message_text(self, req: EditMessageTextReq) -> SendMessageResp:
-        channel_cache(req.chat).id[req.message_id] = None
-        chunk_cache().invalidate(req.chat, req.message_id)
-        message = await self._bounded(
-            "edit_message_text",
-            self._client.edit_message_text(
-                chat_id=req.chat,
-                message_id=req.message_id,
-                text=req.text,
-            ),
-        )
+        self._forget(req.chat, req.message_id)
+        try:
+            message = await self._bounded(
+                "edit_message_text",
+                self._client.edit_message_text(
+                    chat_id=req.chat,
+                    message_id=req.message_id,
+                    text=req.text,
+                ),
+            )
+        except MessageNotModified:
+            return SendMessageResp(message_id=req.message_id)
+        except MessageIdInvalid as ex:
+            raise MessageNotFound(message_id=req.message_id) from ex
+        finally:
+            # Again: a read during the edit may have kept the old content.
+            self._forget(req.chat, req.message_id)
         return SendMessageResp(message_id=message.id)
 
     async def edit_message_media(self, req: EditMessageMediaReq) -> Message:
-        channel_cache(req.chat).id[req.message_id] = None
-        chunk_cache().invalidate(req.chat, req.message_id)
-
-        updates: rt.Updates = await self._bounded(
-            "edit_message_media",
-            self._client.invoke(
-                rf.messages.EditMessage(
-                    peer=await self._client.resolve_peer(req.chat),  # type: ignore
-                    id=req.message_id,
-                    media=rt.InputMediaUploadedDocument(  # type: ignore
-                        file=rt.InputFile(  # type: ignore
-                            id=req.file.id,
-                            parts=req.file.parts,
-                            name=req.file.name,
-                            md5_checksum="",
-                        ),
-                        mime_type="application/octet-stream",
-                        attributes=[],
-                    ),
-                )
-            ),
+        file = (
+            rt.InputFileBig(  # type: ignore
+                id=req.file.id, parts=req.file.parts, name=req.file.name
+            )
+            if req.file.big
+            else rt.InputFile(  # type: ignore
+                id=req.file.id,
+                parts=req.file.parts,
+                name=req.file.name,
+                md5_checksum="",
+            )
         )
+        self._forget(req.chat, req.message_id)
+        try:
+            updates: rt.Updates = await self._bounded(
+                "edit_message_media",
+                self._client.invoke(
+                    rf.messages.EditMessage(
+                        peer=await self._client.resolve_peer(req.chat),  # type: ignore
+                        id=req.message_id,
+                        media=rt.InputMediaUploadedDocument(  # type: ignore
+                            file=file,
+                            mime_type="application/octet-stream",
+                            attributes=[],
+                        ),
+                    )
+                ),
+            )
 
-        update = assert_update(updates, rt.UpdateEditChannelMessage)
-        message: t.Message = update.message  # type: ignore
+            update = assert_update(updates, rt.UpdateEditChannelMessage)
+            message: t.Message = update.message  # type: ignore
+        finally:
+            # Again: a read during the edit may have kept the old content.
+            self._forget(req.chat, req.message_id)
         return Message(message_id=message.id)
 
     async def search_messages(self, req: SearchMessageReq) -> GetMessagesRespNoNone:
@@ -189,6 +221,45 @@ class PyrogramAPI(ITDLibClient):
                     res.append(message)
                 cache[req.search] = tuple(exclude_none(self._transform_messages(res)))
         return GetMessagesRespNoNone(cache[req.search])
+
+    async def get_latest_pinned_message(
+        self, req: GetPinnedMessageReq
+    ) -> Optional[MessageResp]:
+        channel = await self._bounded(
+            "resolve_peer", self._client.resolve_peer(req.chat)
+        )
+        try:
+            answer = await self._bounded(
+                "get_messages",
+                self._client.invoke(
+                    rf.channels.GetMessages(
+                        channel=channel, id=[rt.InputMessagePinned()]
+                    )
+                ),
+            )
+            message_id = next(
+                (m.id for m in answer.messages if not isinstance(m, rt.MessageEmpty)),
+                None,
+            )
+        except MessageIdsEmpty:
+            message_id = None
+
+        if message_id is None:
+            full = await self._bounded(
+                "get_full_channel",
+                self._client.invoke(rf.channels.GetFullChannel(channel=channel)),
+            )
+            if not (message_id := full.full_chat.pinned_msg_id):
+                return None
+
+        # Not through ``get_messages``, whose cache may be out of date.
+        message = await self._bounded(
+            "get_messages",
+            self._client.get_messages(chat_id=req.chat, message_ids=message_id),
+        )
+        if not message or message.empty:
+            raise TechnicalError(f"Pinned message {message_id} could not be read")
+        return self._transform_messages([message])[0]
 
     async def get_pinned_messages(
         self, req: GetPinnedMessageReq
@@ -353,6 +424,7 @@ class PyrogramAPI(ITDLibClient):
                         )
                     except StopAsyncIteration:
                         break
+                    await bandwidth.DOWNLOAD.take(len(chunk))
                     if skip:
                         if len(chunk) <= skip:
                             skip -= len(chunk)
@@ -404,14 +476,15 @@ class PyrogramAPI(ITDLibClient):
         await delete()
 
     async def resolve_channel_id(self, channel_id: str) -> int:
-        try:
-            return int(f"-100{channel_id}")
-        except ValueError:
-            if (
-                channel := await self._client.resolve_peer(f"@{channel_id}")
-            ) and isinstance(channel, rt.InputPeerChannel):
-                return channel.channel_id
-            raise TechnicalError(f"Invalid channel id {channel_id}")
+        number = channel_number(channel_id)
+        if number is None:
+            name = channel_id.strip().lstrip("@")
+            channel = await self._client.resolve_peer(f"@{name}")
+            if not isinstance(channel, rt.InputPeerChannel):
+                raise TechnicalError(f"Invalid channel id {channel_id}")
+            number = channel.channel_id
+        # Pyrogram takes a number without this for a user.
+        return int(f"-100{number}")
 
     async def _get_me(self) -> GetMeResp:
         me = await self._client.get_me()
@@ -442,16 +515,11 @@ class Session:
                 f"{dir_} is a session file which only supports one bot session. "
                 f"Please remove the file to upgrade to multi-bot version."
             )
-        os.makedirs(dir_, exist_ok=True)
-        with open(self.session_file, "w") as f:
-            f.write(session_string)
+        self.save(session_string)
 
     def save(self, session_string: str):
-        if not os.path.exists(self.session_file):
-            dir_ = os.path.dirname(self.session_file)
-            os.makedirs(dir_, exist_ok=True)
-        with open(self.session_file, "w") as f:
-            f.write(session_string)
+        # Whoever can read this file is logged in as the account or bot.
+        write_private(self.session_file, session_string.encode())
 
 
 def _proxy() -> dict | None:

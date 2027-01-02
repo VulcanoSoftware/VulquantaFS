@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from vulquantafs import faults
-from vulquantafs.auth import auth_basic, auth_bearer
+from vulquantafs.auth import auth_basic, auth_bearer, without_blocking
 from vulquantafs.auth import login as login_bearer
 from vulquantafs.config import Config
 from vulquantafs.core.client import Clients
@@ -45,6 +45,20 @@ def cors(app: FastAPI):
 
 OUTAGE_TICK_S = 1.0
 OUTAGE_FLUSH_S = 1.0
+
+
+def _without_scheme(request: Request, location: str) -> str:
+    """The address of a redirect within this server, without scheme and host.
+
+    Starlette adds a missing slash with a redirect to the address as the server
+    sees it: behind an HTTPS proxy it would send the client to ``http://``.
+    """
+    here = f"{request.url.scheme}://{request.url.netloc}"
+    path = location.removeprefix(here)
+    # Two slashes at the start would name another host.
+    if path == location or not path.startswith("/") or path[1:2] in ("/", "\\"):
+        return location
+    return path
 
 
 def create_app(
@@ -133,7 +147,10 @@ def create_app(
         request: Request, call_next: Callable[[Any], Any]
     ) -> Any:
         uuid_context.set(str(uuid.uuid4()))
-        return await call_next(request)
+        response = await call_next(request)
+        if location := response.headers.get("location"):
+            response.headers["location"] = _without_scheme(request, location)
+        return response
 
     def UNAUTHORIZED(detail: str) -> Response:
         return Response(
@@ -163,26 +180,29 @@ def create_app(
         if not auth_header:
             return UNAUTHORIZED("Authorization header is missing")
         try:
-            if auth_header.startswith("Bearer "):
-                token = auth_header[7:]
-                user = auth_bearer(token)
-            elif auth_header.startswith("Basic "):
-                credentials = base64.b64decode(auth_header[6:]).decode("utf-8")
+            # The name of the scheme is case-insensitive (RFC 9110, 11.1).
+            scheme, _, value = auth_header.partition(" ")
+            if scheme.lower() == "bearer":
+                user = auth_bearer(value.strip())
+            elif scheme.lower() == "basic":
+                credentials = base64.b64decode(value).decode("utf-8")
                 username, password = credentials.split(":", 1)
-                user = auth_basic(username, password)
+                user = await without_blocking(auth_basic, username, password)
 
             else:
                 return UNAUTHORIZED("Unsupported authentication method")
-
-            if request.method not in READONLY_METHODS and user.readonly:
-                # reject readonly users for non-readonly methods
-                return FORBIDDEN("You do not have permission to perform this action")
-            return await call_next(request)
 
         except Exception as e:
             # The reason stays in the log; the client only learns that it failed.
             logger.info("Authentication failed: %s", e)
             return UNAUTHORIZED("Authentication failed.")
+
+        if request.method not in READONLY_METHODS and user.readonly:
+            # reject readonly users for non-readonly methods
+            return FORBIDDEN("You do not have permission to perform this action")
+        # Outside the block above: an error of the request itself is no failed
+        # login, and a client told so asks its user for the password again.
+        return await call_next(request)
 
     class LoginRequest(BaseModel):
         username: str
@@ -191,7 +211,8 @@ def create_app(
     @app.post(path="/login")
     async def login(request: Request, body: LoginRequest):
         try:
-            return {"token": login_bearer(body.username, body.password)}
+            token = await without_blocking(login_bearer, body.username, body.password)
+            return {"token": token}
         except Exception as e:
             # The reason stays in the log; the client only learns that it failed.
             logger.info("Authentication failed: %s", e)

@@ -18,6 +18,12 @@ def strip_webdav_prefix(destination: str, client_name: str) -> str:
     return destination
 
 
+def check_same_client(target: str, client_name: str) -> None:
+    """Every file system has stores of its own: nothing can be handed over."""
+    if target.strip("/").split("/", 1)[0] != client_name:
+        raise NotImplementedError("it would go to another file system")
+
+
 def split_global_path(path: str) -> Tuple[str, str]:
     """
     Split a path into the client name and the sub path.
@@ -25,7 +31,7 @@ def split_global_path(path: str) -> Tuple[str, str]:
         - Input: "notes-1/test/test.txt"
         - Output: ("notes-1", "test/test.txt")
     """
-    if not path[0] == "/":
+    if not path.startswith("/"):
         path = f"/{path}"
     parts = path.split("/", 2)
     if len(parts) < 1:

@@ -330,7 +330,6 @@ class TestTaskStore:
             task_id1, status=TaskStatus.COMPLETED
         )
         task1 = await task_store_instance.get_task(task_id1)
-        task1.updated_at = old_time.isoformat()
 
         # Create recent completed task (less than 24 hours ago)
         recent_time = current_time - datetime.timedelta(hours=1)
@@ -351,7 +350,6 @@ class TestTaskStore:
             task_id3, status=TaskStatus.FAILED
         )
         task3 = await task_store_instance.get_task(task_id3)
-        task3.updated_at = old_time.isoformat()
 
         # Create in-progress task (should not be cleaned up regardless of age)
         task_id4 = await task_store_instance.add_task(
@@ -360,6 +358,10 @@ class TestTaskStore:
         await task_store_instance.update_task_progress(
             task_id4, status=TaskStatus.IN_PROGRESS
         )
+
+        # Only now: adding a task cleans up too.
+        task1.updated_at = old_time.isoformat()
+        task3.updated_at = old_time.isoformat()
 
         # Cleanup with 24 hour threshold - should remove old completed and failed tasks
         removed_count = await task_store_instance.cleanup_completed_tasks(
@@ -380,6 +382,24 @@ class TestTaskStore:
         assert (
             await task_store_instance.get_task(task_id4) is not None
         )  # In-progress kept
+
+    @pytest.mark.asyncio
+    async def test_finished_tasks_do_not_pile_up(self, task_store_instance, mocker):
+        mocker.patch("vulquantafs.tasks.task_store.MAX_FINISHED", 3)
+
+        async def add():
+            return await task_store_instance.add_task(TaskType.UPLOAD, "/a", "a")
+
+        running = await add()
+        ids = [await add() for _ in range(6)]
+        for task_id in ids:
+            await task_store_instance.update_task_progress(
+                task_id, status=TaskStatus.COMPLETED
+            )
+        newest = await add()
+
+        left = {task.id for task in await task_store_instance.get_all_tasks()}
+        assert left == {running, *ids[3:], newest}
 
     @pytest.mark.asyncio
     async def test_cleanup_completed_tasks_no_updated_at(self, task_store_instance):

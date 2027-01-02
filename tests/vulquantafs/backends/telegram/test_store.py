@@ -6,11 +6,10 @@ import telethon.types as tlt
 from telethon.errors import MessageNotModifiedError, RPCError
 
 from vulquantafs.config import TransferConfig
-from vulquantafs.backends.telegram.store import TelegramStore
+from vulquantafs.backends.telegram.store import MAX_SEND_ATTEMPTS, TelegramStore
 from vulquantafs.errors import (
     MessageNotFound,
     NoPinnedMessage,
-    PinnedMessageNotSupported,
     TechnicalError,
 )
 from vulquantafs.reqres import (
@@ -161,12 +160,29 @@ class TestTelegramStore:
             await message_api.edit_message_text(12345, "New text")
 
     @pytest.mark.asyncio
-    async def test_get_pinned_message_no_account(self, message_api, mock_tdlib):
-        # Setup
+    async def test_get_pinned_message_no_account(
+        self, message_api, mock_tdlib, mock_private_channel
+    ):
+        """A bot finds it too, so nobody has to log in with a phone number."""
         mock_tdlib.account = None
+        document = Document(
+            id=456,
+            size=1024,
+            access_hash=789,
+            file_reference=b"test_ref",
+            mime_type="text/plain",
+        )
+        ask = mock_tdlib.next_bot.get_latest_pinned_message = AsyncMock(
+            return_value=MessageResp(message_id=123, text="", document=document)
+        )
 
-        # Execute & Assert
-        with pytest.raises(PinnedMessageNotSupported):
+        result = await message_api.get_pinned_message()
+
+        assert (result.message_id, result.document) == (123, document)
+        ask.assert_called_once_with(GetPinnedMessageReq(chat=mock_private_channel))
+
+        ask.return_value = None
+        with pytest.raises(NoPinnedMessage):
             await message_api.get_pinned_message()
 
     @pytest.mark.asyncio
@@ -633,6 +649,24 @@ class TestTelegramStore:
 
         with pytest.raises(MessageNotFound):
             await message_api._reupload_within(1)
+
+    @pytest.mark.asyncio
+    async def test_no_wait_after_the_last_attempt_to_send(self, message_api, mocker):
+        class FloodWaitError(Exception):
+            seconds = 3600
+
+        waits = []
+
+        async def sleep(seconds):
+            waits.append(seconds)
+
+        mocker.patch("vulquantafs.backends.telegram.store.asyncio.sleep", sleep)
+        uploader = Mock()
+        uploader.send = AsyncMock(side_effect=FloodWaitError())
+        with pytest.raises(TechnicalError):
+            await message_api._send_uploaded(uploader, 1, "f")
+        assert uploader.send.await_count == MAX_SEND_ATTEMPTS
+        assert waits.count(3600) == MAX_SEND_ATTEMPTS - 1
 
 
 class TestTextOverflow:

@@ -49,6 +49,7 @@ from typing import (
     Optional,
 )
 
+from vulquantafs import bandwidth
 from vulquantafs.errors import TechnicalError
 from vulquantafs.reqres import (
     FileMessageFromStream,
@@ -69,8 +70,18 @@ LIVE_FEED_CHUNK_BYTES = 64 * 1024
 STALL_LIMIT_S = 15.0
 # How often a blocked producer looks whether another store is waiting.
 STALL_CHECK_S = 0.5
+# The same while the upload limit holds the transfers back: then every store
+# is slow, and dropping one only means sending its copy again later. The client
+# keeps seeing progress meanwhile (see vulquantafs.utils.trickle).
+LIMITED_STALL_LIMIT_S = 60.0
 # What a store that was late a moment ago gets to finish the next upload.
 OVERDUE_GRACE_S = 1.0
+
+
+def _stall_limit() -> float:
+    if bandwidth.UPLOAD.saturated():
+        return max(STALL_LIMIT_S, LIMITED_STALL_LIMIT_S)
+    return STALL_LIMIT_S
 
 
 class TeeBranch:
@@ -135,7 +146,7 @@ class TeeBranch:
                         await self._changed.wait()
                 except TimeoutError:
                     idle = time.monotonic() - max(waiting_since, self._last_taken)
-                    if idle >= STALL_LIMIT_S and on_stall(self):
+                    if idle >= _stall_limit() and on_stall(self):
                         self._drop()
             if self._detached:
                 return
@@ -376,7 +387,7 @@ class TeeUpload:
                 "follows in the background",
                 branch.key,
                 self.message.file_name(),
-                STALL_LIMIT_S,
+                _stall_limit(),
                 self.message.fed,
             )
             branch.too_slow = True

@@ -1,11 +1,22 @@
 from typing import Optional
 
+from fastapi import Request, Response
+
 from asgidav.app import METHODS, create_app
 from asgidav.member import Member
 from vulquantafs.app.fs_cache import FSCache, gfc
 from vulquantafs.app.utils import split_global_path
 from vulquantafs.core import Clients
-from vulquantafs.errors import TemporaryError, is_unreachable
+from vulquantafs.errors import (
+    DirectoryIsNotEmpty,
+    FileOrDirectoryAlreadyExists,
+    FileOrDirectoryDoesNotExist,
+    InvalidName,
+    InvalidPath,
+    TechnicalError,
+    TemporaryError,
+    is_unreachable,
+)
 
 from .folder import Folder, RootFolder
 
@@ -37,11 +48,26 @@ def create_webdav_app(clients: Clients, base_path: str = ""):
         cache.set("/", Folder("/", client))
         gfc[name] = cache
 
-    return create_app(
+    app = create_app(
         get_member=lambda path: _get_member(path, clients),
         base_path=base_path,
         passing=lambda ex: isinstance(ex, TemporaryError) or is_unreachable(ex),
     )
+
+    async def refused(request: Request, ex: TechnicalError) -> Response:
+        return Response(status_code=ex.http_error, content=str(ex))
+
+    # What is wrong with the path of a request is for the client to know. Not
+    # every error that has a status: content that is lost is no "not found".
+    for error in (
+        DirectoryIsNotEmpty,
+        FileOrDirectoryAlreadyExists,
+        FileOrDirectoryDoesNotExist,
+        InvalidName,
+        InvalidPath,
+    ):
+        app.add_exception_handler(error, refused)  # type: ignore[arg-type]
+    return app
 
 
 __all__ = [

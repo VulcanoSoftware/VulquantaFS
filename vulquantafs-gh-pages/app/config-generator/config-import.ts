@@ -17,12 +17,18 @@ import {
   PassphraseSource,
 } from "./components/EncryptionField";
 import {
+  BandwidthConfig,
+  BandwidthLimit,
   CACHE_DEFAULTS,
   CacheConfig,
   ConfigData,
   DiscordConfig,
   FilesystemConfig,
   GITLAB_DEFAULTS,
+  TOKEN_ROTATION_DEFAULTS,
+  SFTP_RATE_LIMIT_FIELDS,
+  SftpRateLimitConfig,
+  TokenRotationConfig,
   LISTING_DEFAULTS,
   METADATA_PUSH_DEFAULTS,
   DOCKER_HOST_NAME,
@@ -44,7 +50,11 @@ import {
   TransferConfig,
   UserConfig,
   WriteAck,
+  bandwidthLimitError,
   defaultConfig,
+  intervalError,
+  newBandwidth,
+  percentWithoutTest,
   needsReupload,
   newFilesystem,
   newMetadataEntry,
@@ -54,6 +64,8 @@ export interface ImportedConfig {
   config: ConfigData;
   withUserAccountUpload: boolean;
   withUserAccountDownload: boolean;
+  // An account block that is used for nothing but the pinned message.
+  withUserAccountPinned: boolean;
   // What the form could not take over, one line each.
   notes: string[];
 }
@@ -103,6 +115,20 @@ const yamlInt = (value: unknown): number | null => {
     return sign * text.split(":").reduce((acc, part) => acc * 60 + parseInt(part, 10), 0);
   }
   return sign * parseInt(text, 10);
+};
+
+// A number that may have a fraction, as PyYAML reads it: "1_000.5", "0:01.5".
+const yamlNumber = (value: unknown): number | null => {
+  const raw = asString(value).trim();
+  const float =
+    /^(?:[-+]?[0-9][0-9_]*\.[0-9_]*(?:[eE][-+][0-9]+)?|\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*)$/;
+  if (!float.test(raw)) return yamlInt(raw);
+  const text = raw.replace(/_/g, "");
+  const size = text
+    .replace(/^[-+]/, "")
+    .split(":")
+    .reduce((acc, part) => acc * 60 + Number(part), 0);
+  return text[0] === "-" ? -size : size;
 };
 
 const asBoolean = (value: unknown, fallback: boolean): boolean => {
@@ -191,6 +217,24 @@ const readMetadataPush = (
   return push;
 };
 
+// Token renewal: a block, or just true or false.
+const readTokenRotation = (
+  path: string,
+  raw: unknown,
+  notes: Notes
+): TokenRotationConfig => {
+  const defaults = TOKEN_ROTATION_DEFAULTS;
+  if (!isMapping(raw)) {
+    return { ...defaults, enabled: asBoolean(raw, defaults.enabled) };
+  }
+  notes.unknownKeys(path, raw, ["enabled", "renew_days_before", "lifetime_days"]);
+  return {
+    enabled: asBoolean(raw.enabled, defaults.enabled),
+    renew_days_before: yamlInt(raw.renew_days_before) ?? defaults.renew_days_before,
+    lifetime_days: yamlInt(raw.lifetime_days) ?? defaults.lifetime_days,
+  };
+};
+
 // One metadata store, as the primary ``metadata`` block or as an entry
 // of ``metadata_mirrors``.
 const readMetadataEntry = (
@@ -246,6 +290,7 @@ const readMetadataEntry = (
     "layout",
     "blob_fetch_concurrency",
     "squash_history_max_commits",
+    "token_rotation",
   ]);
   entry.gitlab_repo = {
     repo: asString(gitlab.repo),
@@ -264,6 +309,11 @@ const readMetadataEntry = (
       GITLAB_DEFAULTS.blob_fetch_concurrency
     ),
     squash_history_max_commits: asNumber(gitlab.squash_history_max_commits, 0),
+    token_rotation: readTokenRotation(
+      `${path}.gitlab_repo.token_rotation`,
+      gitlab.token_rotation,
+      notes
+    ),
   };
   return entry;
 };
@@ -460,6 +510,28 @@ const readLegacyStoresAndFilesystems = (
   return { stores, filesystems };
 };
 
+const readSftpRateLimit = (
+  raw: unknown,
+  fallback: SftpRateLimitConfig,
+  notes: Notes
+): SftpRateLimitConfig => {
+  // `rate_limit: false` is short for `enabled: false`.
+  if (!isMapping(raw)) return { ...fallback, enabled: asBoolean(raw, true) };
+  const keys = Object.keys(SFTP_RATE_LIMIT_FIELDS) as (keyof typeof SFTP_RATE_LIMIT_FIELDS)[];
+  notes.unknownKeys("vulquantafs.sftp.rate_limit", raw, ["enabled", ...keys]);
+  const limit = { ...fallback, enabled: asBoolean(raw.enabled, true) };
+  keys.forEach((key) => {
+    if (raw[key] === undefined) return;
+    const number = yamlNumber(raw[key]);
+    if (number !== null) limit[key] = number;
+    else
+      notes.add(
+        `vulquantafs.sftp.rate_limit.${key} is not a number, so the default ${fallback[key]} was filled in`
+      );
+  });
+  return limit;
+};
+
 const readUsers = (raw: unknown, notes: Notes): UserConfig[] => {
   const users = Object.entries(asMapping(raw)).map(([username, value]) => {
     const data = asMapping(value);
@@ -522,6 +594,60 @@ const readMemory = (raw: unknown, notes: Notes): MemoryLimitConfig => {
     return { enabled: false, max_mb: 1024 };
   }
   return { enabled: true, max_mb: maxMb };
+};
+
+// The same spellings as Limit.parse in vulquantafs/bandwidth.py: 20,
+// "20 Mbps" or "80%"; nothing or 0 is no limit. An unquoted number arrives as
+// a PlainScalar and counts as YAML 1.1 reads it: 0100 is 64, "0100" is 100.
+const readLimit = (
+  raw: unknown,
+  key: string,
+  standard: BandwidthLimit,
+  notes: Notes
+): BandwidthLimit => {
+  const text = (raw instanceof PlainScalar ? serverText(raw).text ?? "" : asString(raw)).trim();
+  if (text === "") return standard;
+  const match = /^(\d+(?:\.\d+)?)\s*(%|mbps|mbit\/s)?$/i.exec(text);
+  const value = Number(match?.[1]);
+  if (match && match[2] !== "%" && value === 0) return standard;
+  const limit: BandwidthLimit = {
+    unit: match?.[2] === "%" ? "percent" : "mbps",
+    value,
+  };
+  if (!match || bandwidthLimitError(limit)) {
+    notes.add(`${key} must be a speed like "20 Mbps" or a percentage like "80%"; it was left out`);
+    return standard;
+  }
+  return limit;
+};
+
+const readBandwidth = (raw: unknown, notes: Notes, typed: unknown): BandwidthConfig => {
+  const where = "vulquantafs.bandwidth";
+  const data = asMapping(raw);
+  const limits = asMapping(typed);
+  const test = asMapping(data.speedtest);
+  notes.unknownKeys(where, data, ["upload_limit", "download_limit", "speedtest"]);
+  notes.unknownKeys(`${where}.speedtest`, test, ["enabled", "interval_hours"]);
+  const standard = newBandwidth();
+  const given = asString(test.interval_hours).trim();
+  let hours = ["", "null", "~", "Null", "NULL"].includes(given)
+    ? standard.interval_hours
+    : yamlNumber(given) ?? NaN;
+  if (intervalError(hours)) {
+    notes.add(`${where}.speedtest.interval_hours must be 0 or a number from 0.25 to 8760; the default is used`);
+    hours = standard.interval_hours;
+  }
+  const bandwidth: BandwidthConfig = {
+    upload_limit: readLimit(limits.upload_limit, `${where}.upload_limit`, standard.upload_limit, notes),
+    download_limit: readLimit(limits.download_limit, `${where}.download_limit`, standard.download_limit, notes),
+    speedtest: asBoolean(test.enabled, true),
+    interval_hours: hours,
+  };
+  if (percentWithoutTest(bandwidth)) {
+    notes.add(`${where}: a limit in percent needs the speed test, which was switched on`);
+    bandwidth.speedtest = true;
+  }
+  return bandwidth;
 };
 
 // Like Python's urllib.parse.unquote: decodes %XX (UTF-8, invalid bytes
@@ -704,10 +830,13 @@ const readEncryption = (
   const passphrase = asString(raw.passphrase);
   const passphraseEnv = asString(raw.passphrase_env);
   const passphraseFile = asString(raw.passphrase_file);
-  const source: PassphraseSource = passphrase
-    ? "passphrase"
+  // The one the server uses when the file has more than one.
+  const source: PassphraseSource = passphraseEnv
+    ? "passphrase_env"
     : passphraseFile
     ? "passphrase_file"
+    : passphrase
+    ? "passphrase"
     : "passphrase_env";
   return {
     enabled: asBoolean(raw.enabled, false),
@@ -752,19 +881,28 @@ export const importConfig = (text: string): ImportedConfig => {
   if (!isMapping(doc)) {
     throw new Error("The file does not hold a YAML mapping");
   }
+  if ("services" in doc && !["vulquantafs", "tgdcfs", "tgfs"].some((key) => key in doc)) {
+    throw new Error(
+      'this is a docker compose file. Use the button "Load Existing docker-compose.yml" for it'
+    );
+  }
   const notes = new Notes();
   const config = defaultConfig();
 
   // The application block: ``vulquantafs``, or the block name the file
   // was written under before a rename (``tgdcfs``, then ``tgfs``).
   let app: Mapping;
+  let appKey = "vulquantafs";
   if (isMapping(doc.vulquantafs)) {
     app = doc.vulquantafs;
+    appKey = "vulquantafs";
   } else if (isMapping(doc.tgdcfs)) {
     app = doc.tgdcfs;
+    appKey = "tgdcfs";
     notes.add("The top-level block 'tgdcfs' was read as 'vulquantafs'");
   } else if (isMapping(doc.tgfs)) {
     app = doc.tgfs;
+    appKey = "tgfs";
     notes.add("The top-level block 'tgfs' was read as 'vulquantafs'");
   } else {
     throw new Error(
@@ -799,6 +937,7 @@ export const importConfig = (text: string): ImportedConfig => {
     : undefined;
   let withUserAccountUpload = false;
   let withUserAccountDownload = false;
+  let withUserAccountPinned = false;
   // No Telegram block means a Discord-only deployment: the backend is off
   // in the form, as Discord is when its block is missing.
   config.telegram.enabled = telegram !== undefined;
@@ -838,11 +977,16 @@ export const importConfig = (text: string): ImportedConfig => {
         "used_to_upload",
         "used_to_download",
       ]);
+      // Another file would mean logging in again.
+      config.telegram.account.session_file =
+        asString(telegram.account.session_file).trim() ||
+        config.telegram.account.session_file;
       withUserAccountUpload = asBoolean(telegram.account.used_to_upload, false);
       withUserAccountDownload = asBoolean(
         telegram.account.used_to_download,
         false
       );
+      withUserAccountPinned = !withUserAccountUpload && !withUserAccountDownload;
     }
   }
 
@@ -867,6 +1011,7 @@ export const importConfig = (text: string): ImportedConfig => {
     "cache",
     "listing",
     "memory",
+    "bandwidth",
     ...(legacyLayout ? ["metadata"] : []),
   ]);
   config.vulquantafs.users = readUsers(app.users, notes);
@@ -895,6 +1040,9 @@ export const importConfig = (text: string): ImportedConfig => {
       "host_key_file",
       "authorized_keys_dir",
       "upload_buffer_size_mb",
+      "kex_algorithms",
+      "classical_kex_fallback",
+      "rate_limit",
     ]);
     const fallback = config.vulquantafs.sftp;
     config.vulquantafs.sftp = {
@@ -907,6 +1055,9 @@ export const importConfig = (text: string): ImportedConfig => {
         sftp.upload_buffer_size_mb,
         fallback.upload_buffer_size_mb
       ),
+      kex_algorithms: asList(sftp.kex_algorithms).join(", "),
+      classical_kex_fallback: asBoolean(sftp.classical_kex_fallback, true),
+      rate_limit: readSftpRateLimit(sftp.rate_limit, fallback.rate_limit, notes),
     };
   }
 
@@ -918,10 +1069,17 @@ export const importConfig = (text: string): ImportedConfig => {
   config.vulquantafs.cache = readCache(app.cache, notes);
   config.vulquantafs.listing = readListing(app.listing, notes);
   config.vulquantafs.memory = readMemory(app.memory, notes);
+  // The same document with its unquoted scalars marked (see yaml-scalars.ts).
+  const typed = asMapping(yaml.load(text, { schema: PLAIN_SCALAR_SCHEMA }));
+  config.vulquantafs.bandwidth = readBandwidth(
+    app.bandwidth,
+    notes,
+    asMapping(typed[appKey]).bandwidth
+  );
   config.network = readNetwork(
     doc.network,
     notes,
-    asMapping(yaml.load(text, { schema: PLAIN_SCALAR_SCHEMA })).network
+    typed.network
   );
   config.vulquantafs.encryption = readEncryption(
     app.encryption,
@@ -933,6 +1091,7 @@ export const importConfig = (text: string): ImportedConfig => {
     config,
     withUserAccountUpload,
     withUserAccountDownload,
+    withUserAccountPinned,
     notes: notes.lines,
   };
 };

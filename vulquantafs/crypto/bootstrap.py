@@ -18,6 +18,7 @@ from vulquantafs.crypto.kdf import (
     derive_master_key,
     fingerprint,
 )
+from vulquantafs.utils.files import write_private
 
 logger = logging.getLogger(__name__)
 
@@ -39,15 +40,8 @@ def _load_or_create_master_salt(path: str) -> bytes:
 
     logger.info("Generating fresh master salt at %s", path)
     salt = secrets.token_bytes(MASTER_SALT_SIZE)
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    # Write then chmod (rather than open with mode) so we work on systems
-    # whose umask is stricter than 0600.
-    with open(path, "wb") as fh:
-        fh.write(salt)
-    try:
-        os.chmod(path, 0o600)
-    except OSError as exc:  # pragma: no cover -- best effort
-        logger.warning("Could not chmod %s: %s", path, exc)
+    # Everything uploaded from here on needs this file: on the disk, and whole.
+    write_private(path, salt)
     return salt
 
 

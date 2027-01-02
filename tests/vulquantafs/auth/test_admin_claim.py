@@ -5,6 +5,7 @@ import pytest
 
 from vulquantafs.auth import basic, bearer
 from vulquantafs.config import UserConfig
+from vulquantafs.errors import LoginFailed
 
 
 @pytest.fixture
@@ -50,12 +51,26 @@ def test_demoting_or_removing_an_admin_revokes_an_unexpired_token(users):
     users["root"] = UserConfig("pw", False, False)  # demoted
     assert bearer.authenticate(token).admin is False
     del users["root"]  # removed
-    assert bearer.authenticate(token).admin is False
+    with pytest.raises(LoginFailed):
+        bearer.authenticate(token)
+
+
+def test_a_token_gives_no_more_than_the_account_does_now(users):
+    token = bearer.login("bob", "pw")
+    assert bearer.authenticate(token).readonly is False
+    users["bob"] = UserConfig("pw", True, False)
+    assert bearer.authenticate(token).readonly is True
+    users["bob"] = UserConfig("new-pw", False, False)
+    with pytest.raises(LoginFailed):
+        bearer.authenticate(token)
+    users.clear()  # anonymous, read-only access
+    assert bearer.authenticate(token).readonly is True
 
 
 def test_a_new_account_reusing_the_name_does_not_revive_an_old_token(users):
     token = bearer.login("root", "pw")
     del users["root"]
     users["root"] = UserConfig("other-pw", False, True)  # successor admin
-    assert bearer.authenticate(token).admin is False
+    with pytest.raises(LoginFailed):
+        bearer.authenticate(token)
     assert bearer.authenticate(bearer.login("root", "other-pw")).admin is True

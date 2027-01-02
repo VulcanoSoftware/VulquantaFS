@@ -542,3 +542,13 @@ class TestModel:
         assert replica_from_dict(packed) == big
 
         assert replica_from_dict({}) == Replica()
+
+
+def test_a_store_that_stays_away_for_days_does_not_overflow_the_backoff():
+    queue = ReplicationQueue(None)
+    queue.enqueue("fs", "/a.txt")
+    item = queue.item("fs", "/a.txt")
+    assert item is not None
+    item.attempts = 5000
+    queue.failed("fs", "/a.txt", "down")
+    assert item.attempts == 5001

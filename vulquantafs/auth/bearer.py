@@ -8,6 +8,7 @@ import jwt
 
 from vulquantafs.config import get_config
 from vulquantafs.errors import LoginFailed
+from vulquantafs.passwords import verify_user
 
 from .user import AdminUser, ReadonlyUser, User
 
@@ -51,7 +52,8 @@ def login(username: str, password: str) -> str:
         )
     if not username:
         raise LoginFailed("Anonymous login is disabled.")
-    if (user := config.vulquantafs.users.get(username)) and user.password == password:
+    if verify_user(config.vulquantafs.users, username, password):
+        user = config.vulquantafs.users[username]
         return jwt.encode(
             dict(
                 JWTPayload(
@@ -74,21 +76,28 @@ def authenticate(token: str) -> User:
     )
 
     username = payload["username"]
-    cls = ReadonlyUser if payload["readonly"] else AdminUser
     # The claim alone does not make an admin: the user must still be an
     # administrator in the running config, so demoting or removing one (and
     # restarting) revokes the role even for unexpired tokens, and a new
     # account under the same name with another password does not inherit
     # it. Tokens issued
     # before admins existed carry no flag: never an admin.
-    current = (config.vulquantafs.users or {}).get(username)
+    users = config.vulquantafs.users or {}
+    current = users.get(username)
+    if users and current is None:
+        raise LoginFailed(f"The user {username} no longer exists.")
+    same_account = current is not None and hmac.compare_digest(
+        str(payload.get("acct", "")), _account_tag(username, current.password)
+    )
+    if current is not None and "acct" in payload and not same_account:
+        raise LoginFailed(f"The password of {username} was changed.")
+    # Without users, everybody is an anonymous reader, old tokens included.
+    readonly = payload["readonly"] or current is None or current.readonly
     admin = (
         payload.get("admin") is True
+        and same_account
         and current is not None
         and current.admin is True
-        and not current.readonly
-        and hmac.compare_digest(
-            str(payload.get("acct", "")), _account_tag(username, current.password)
-        )
+        and not readonly
     )
-    return cls(username, admin=admin)
+    return (ReadonlyUser if readonly else AdminUser)(username, admin=admin)

@@ -6,7 +6,7 @@ from typing import AsyncIterator, Optional
 from asgidav.resource import Resource as _Resource
 from asgidav.resource import ResourceProperties
 from vulquantafs.app.fs_cache import gfc
-from vulquantafs.app.utils import strip_webdav_prefix
+from vulquantafs.app.utils import check_same_client, strip_webdav_prefix
 from vulquantafs.core import Client, Ops
 from vulquantafs.core.model import TGFSFileDesc, TGFSFileRef
 from vulquantafs.errors import TechnicalError
@@ -133,6 +133,9 @@ class Resource(_Resource):
 
     def _remove_prefix(self, destination: str) -> str:
         return strip_webdav_prefix(destination, self.__client.name)
+
+    async def check_transfer(self, target: str) -> None:
+        check_same_client(target, self.__client.name)
 
     async def copy_to(self, destination: str) -> None:
         destination = self._remove_prefix(destination)

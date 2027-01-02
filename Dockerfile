@@ -4,8 +4,12 @@ WORKDIR /app
 
 # Install system dependencies for building
 RUN apt-get update && apt-get install -y \
-    build-essential \
+    build-essential cmake ninja-build \
     && rm -rf /var/lib/apt/lists/*
+
+# For the sntrup761x25519-sha512 key exchange of the SFTP server
+COPY scripts/build_liboqs.sh ./
+RUN ./build_liboqs.sh
 
 # Install poetry
 RUN pip install poetry
@@ -32,6 +36,8 @@ RUN apt-get update && apt-get install -y \
 # Copy installed packages from builder stage
 COPY --from=builder /usr/local/lib/python3.13/site-packages /usr/local/lib/python3.13/site-packages
 COPY --from=builder /usr/local/bin /usr/local/bin
+COPY --from=builder /usr/local/lib/liboqs.so* /usr/local/lib/
+RUN ldconfig
 
 # Copy application code
 COPY vulquantafs/ ./vulquantafs/

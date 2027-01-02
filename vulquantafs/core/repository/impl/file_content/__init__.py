@@ -1,8 +1,8 @@
-import asyncio
 import logging
 from dataclasses import dataclass
 from typing import AsyncIterator, Dict, Generator, Iterable, List, Optional, Sequence
 
+from vulquantafs import bandwidth
 from vulquantafs.backends.base import IStore
 from vulquantafs.core.local_cache import (
     LocalCache,
@@ -23,7 +23,12 @@ from vulquantafs.core.multisource import (
 )
 from vulquantafs.core.repository.interface import IFileContentRepository
 from vulquantafs.core.tee import TeeUpload
-from vulquantafs.errors import TechnicalError, is_store_outage, is_unreachable
+from vulquantafs.errors import (
+    LocalReadError,
+    TechnicalError,
+    is_store_outage,
+    is_unreachable,
+)
 from vulquantafs.reqres import (
     FileContent,
     Replica,
@@ -628,11 +633,11 @@ class StoreFileContentRepository(IFileContentRepository):
                         else DEAD_STORE_READ_TIMEOUT_S
                     )
                 try:
-                    async with asyncio.timeout(deadline):
+                    async with bandwidth.timeout(deadline):
                         resp = await store.download_file(mid, begin + served, end)
                     try:
                         while True:
-                            async with asyncio.timeout(deadline):
+                            async with bandwidth.timeout(deadline):
                                 chunk = await anext(resp.chunks, None)
                             if chunk is None:
                                 break
@@ -884,6 +889,27 @@ class StoreFileContentRepository(IFileContentRepository):
             return self._stream_layouts(layouts, fv.id, begin, end, name)
         size = layouts[0].size
 
+        async def cached(first: int, last: int) -> AsyncIterator[bytes]:
+            # An entry can go while it is read: it makes room for another
+            # version, or its disk fails. The stores still have the bytes.
+            position = first
+            try:
+                async for chunk in cache.read(fv.id, first, last):
+                    yield chunk
+                    position += len(chunk)
+                return
+            except (KeyError, LocalReadError) as ex:
+                logger.info(
+                    f"{name}@{fv.id} left the cache during a read ({ex}); going "
+                    f"on from the stores at byte {position}"
+                )
+            rest = self._stream_layouts(layouts, fv.id, position, last, name)
+            try:
+                async for chunk in rest:
+                    yield chunk
+            finally:
+                await aclose_content(rest)
+
         async def stream() -> AsyncIterator[bytes]:
             entry = cache.entry(fv.id)
             if entry is None and admit:
@@ -904,7 +930,7 @@ class StoreFileContentRepository(IFileContentRepository):
                 # Whatever is on disk before this run.
                 if position < run_begin:
                     cache.hits += 1
-                    async for chunk in cache.read(fv.id, position, run_begin - 1):
+                    async for chunk in cached(position, run_begin - 1):
                         yield chunk
                     position = run_begin
                 cache.misses += 1
@@ -922,7 +948,7 @@ class StoreFileContentRepository(IFileContentRepository):
                 position = min(run_end, end) + 1
             if position <= end:
                 cache.hits += 1
-                async for chunk in cache.read(fv.id, position, end):
+                async for chunk in cached(position, end):
                     yield chunk
 
         return stream()

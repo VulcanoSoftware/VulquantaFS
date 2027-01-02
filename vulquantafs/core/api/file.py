@@ -374,6 +374,11 @@ class FileApi:
         writing to it -- or deleting it -- leaves the original alone.
         """
         fd = await self._file_desc_api.get_file_desc(fr, include_all_versions=True)
+        if fd.unreadable:
+            # The copy would be an empty file, and the original removed for it.
+            raise (TemporaryError if fd.unanswered else TechnicalError)(
+                f"Cannot copy {fr.name}: it cannot be read right now"
+            )
         copied_fd = await self._duplicate_versions(fd)
         resp: Optional[FDRepositoryResp] = None
         try:

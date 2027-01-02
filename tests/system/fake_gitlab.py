@@ -6,15 +6,142 @@ commit, listings come in pages, and most refusals are a 400 with a text.
 """
 
 import base64
+import itertools
 import json
 import re
-from typing import Any, Dict, List, Optional, Tuple
+import threading
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote
 
 from tests.system.fake_github import GitObjects, Refused
 
 NOT_ON_BRANCH = "You can only create or edit files when you are on a branch"
 Answer = Tuple[int, Any, Dict[str, str]]
+
+
+@dataclass
+class Token:
+    id: int
+    value: str
+    expires: Optional[date]
+    scopes: List[str]
+    created: date
+    previous: Optional[int] = None
+    revoked: bool = False
+
+    def describe(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": "vulquantafs",
+            "revoked": self.revoked,
+            "created_at": f"{self.created}T08:00:00.000Z",
+            "scopes": self.scopes,
+            "active": not self.revoked,
+            "expires_at": self.expires and self.expires.isoformat(),
+        }
+
+
+@dataclass
+class FakeTokens:
+    """Personal access tokens, as in GitLab's ``RotateService`` and
+    ``AuthFinders``: rotating revokes the old token at once, and a rotate
+    request with a revoked token revokes every descendant of it."""
+
+    today: Callable[[], date] = lambda: datetime.now(timezone.utc).date()
+    # The longest lifetime this server allows, and how it says so.
+    max_days: int = 400
+    refusal: str = "400 Bad request - Expiration date must be before {limit}"
+    # Answers a rotate request instead of GitLab: (status, body).
+    answer_instead: Optional[Tuple[int, Any]] = None
+    # Called with "before" and "after" the rotation; may break the connection.
+    on_rotate: Callable[[str], None] = lambda moment: None
+    tokens: Dict[str, Token] = field(default_factory=dict)
+    rotations: List[Dict[str, Any]] = field(default_factory=list)
+    families_revoked: int = 0
+    lock: Any = field(default_factory=threading.RLock)
+    _ids: Any = field(default_factory=lambda: itertools.count(1))
+
+    def add(
+        self,
+        value: str,
+        days: Optional[int] = None,
+        scopes: Tuple[str, ...] = ("api",),
+        age: int = 300,
+        previous: Optional[int] = None,
+    ) -> Token:
+        today = self.today()
+        expires = None if days is None else today + timedelta(days=days)
+        created = today - timedelta(days=age)
+        token = Token(next(self._ids), value, expires, list(scopes), created, previous)
+        self.tokens[value] = token
+        return token
+
+    @property
+    def active(self) -> List[str]:
+        with self.lock:
+            return [v for v, t in self.tokens.items() if self._problem(t) is None]
+
+    def _problem(self, token: Optional[Token]) -> Optional[dict]:
+        if token is None:
+            return {"message": "401 Unauthorized"}
+        text = None
+        if token.expires is not None and token.expires <= self.today():
+            text = (
+                "Token is expired. You can either do re-authorization or token refresh."
+            )
+        if token.revoked:
+            text = "Token was revoked. You have to re-authorize from the user."
+        if text is None:
+            return None
+        return {"error": "invalid_token", "error_description": text}
+
+    def refuse(self, value: str) -> Optional[dict]:
+        with self.lock:
+            return self._problem(self.tokens.get(value))
+
+    def handle(self, method: str, path: str, value: str, body: bytes) -> Answer:
+        with self.lock:
+            token = self.tokens.get(value)
+            problem = self._problem(token)
+            rotating = method == "POST" and path == "self/rotate"
+            if problem is not None or token is None:
+                if rotating and token is not None and token.revoked:
+                    self.families_revoked += 1
+                    self._revoke_descendants(token)
+                return 401, problem, {}
+            if method == "GET" and path == "self":
+                return 200, token.describe(), {}
+            if not rotating:
+                return 404, {"error": "404 Not Found"}, {}
+            if not {"api", "self_rotate"} & set(token.scopes):
+                return 403, {"error": "insufficient_scope"}, {}
+            self.rotations.append(json.loads(body) if body else {})
+            if self.answer_instead is not None:
+                return (*self.answer_instead, {})
+            self.on_rotate("before")
+            asked = self.rotations[-1].get("expires_at")
+            days = (date.fromisoformat(asked) - self.today()).days if asked else 7
+            if days > self.max_days:
+                limit = self.today() + timedelta(days=self.max_days)
+                return 400, {"message": self.refusal.format(limit=limit)}, {}
+            token.revoked = True
+            new = self.add(
+                f"glpat-renewed-{token.id}-secret",
+                days,
+                tuple(token.scopes),
+                age=0,
+                previous=token.id,
+            )
+            self.on_rotate("after")
+            return 200, {**new.describe(), "token": new.value}, {}
+
+    def _revoke_descendants(self, token: Token) -> None:
+        for other in self.tokens.values():
+            if other.previous == token.id:
+                other.revoked = True
+                self._revoke_descendants(other)
 
 
 class FakeGitlab(GitObjects):
@@ -55,6 +182,9 @@ class FakeGitlab(GitObjects):
         if kind == "branches":
             if name not in self.refs:
                 raise Refused(404, "404 Branch Not Found")
+            if method == "DELETE":
+                del self.refs[name]
+                return 204, None
             return 200, self._branch_json(name)
         if kind == "tree":
             return 200, self._list(args)

@@ -9,6 +9,7 @@ from vulquantafs.config import Config, SFTPConfig
 from vulquantafs.core import Clients
 
 from .host_key import load_or_create_host_key
+from .kex import select_algorithms
 from .server import (
     TGFSSFTPServer,
     TGFSSSHServer,
@@ -45,6 +46,7 @@ async def start_sftp_server(
         port=sftp_cfg.port,
         server_factory=make_server_factory(config),
         server_host_keys=[host_key],
+        kex_algs=select_algorithms(sftp_cfg),
         sftp_factory=make_sftp_factory(clients, config),
         allow_scp=True,
     )

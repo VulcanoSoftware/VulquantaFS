@@ -47,6 +47,8 @@ services:
 
 systemd needs `TimeoutStopSec=30` in the unit for the same reason.
 
+One thing may take longer than `shutdown_timeout_s`: a [GitLab access token](./gitlab-tokens.md) that is being renewed at that very moment. No renewal starts after the signal, but one already sent is waited for, because GitLab's answer holds the only copy of the new token. This normally takes a second, and longer when GitLab is slow; the log says so. The wait ends when GitLab sends nothing for a minute, so it has no fixed maximum. A longer stop grace period (such as `stop_grace_period: 90s`) makes it less likely that the token is lost, but no period rules it out.
+
 ## Startup report
 
-At start, a report in the style of fastfetch shows the version, commit, build, Python and platform, the data directory, the listening addresses, the enabled backends, stores and file systems, the proxy overview, the memory budget, and the effective configuration. Secrets (tokens, passwords, hashes, proxy credentials) are redacted centrally by key name, and known secret values are also scrubbed from text. Values that are not available, such as the commit in a build without git, show as `unknown`.
+At start, a report in the style of fastfetch shows the version, commit, build, Python and platform, the data directory, the listening addresses, the enabled backends, stores and file systems, the proxy overview, the memory budget, the measured [internet speed](./internet-speed.md) with the limits in effect, and the effective configuration. Secrets (tokens, passwords, hashes, proxy credentials) are redacted centrally by key name, and known secret values are also scrubbed from text. Values that are not available, such as the commit in a build without git, show as `unknown`.

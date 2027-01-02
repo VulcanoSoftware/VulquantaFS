@@ -46,6 +46,8 @@ class DirectoryApi:
                 # The other creation failed: try it ourselves.
 
     async def _create(self, name: str, under: TGFSDirectory) -> TGFSDirectory:
+        if under.find_files([name]):
+            raise FileOrDirectoryAlreadyExists(name)
         # A backend whose placeholder write blocks (GitHub) offers an async
         # variant that keeps its retry pauses off the event loop.
         acreate = getattr(under, "acreate_dir", None)

@@ -90,6 +90,7 @@ class ServerProcess:
         self,
         vulquantafs: Optional[dict] = None,
         metadata: str = "github",
+        gitlab_repo: Optional[dict] = None,
         **filesystem,
     ) -> dict:
         def github(repo: str, **more) -> dict:
@@ -103,6 +104,7 @@ class ServerProcess:
                 "access_token": "x",
                 "base_url": self.world.url,
                 "requests_per_second": 100,
+                **(gitlab_repo or {}),
                 **more,
             }
             return {"type": "gitlab_repo", "gitlab_repo": settings}
@@ -148,6 +150,8 @@ class ServerProcess:
                 "jwt": {"secret": "x" * 32, "algorithm": "HS256", "life": 3600},
                 "server": {"host": "127.0.0.1", "port": self.http},
                 "sftp": {"enabled": True, "host": "127.0.0.1", "port": self.sftp},
+                # The tests stay off the internet.
+                "bandwidth": {"speedtest": {"enabled": False}},
                 **(vulquantafs or {}),
             },
         }

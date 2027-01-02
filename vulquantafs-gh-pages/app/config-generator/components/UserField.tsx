@@ -1,6 +1,9 @@
 import { Delete } from "@mui/icons-material";
-import { Box, Checkbox, FormControlLabel, IconButton } from "@mui/material";
+import { Box, Button, Checkbox, FormControlLabel } from "@mui/material";
 import { ConfigTextField } from "./ConfigTextField";
+
+// The password the form opens with.
+const EXAMPLE_PASSWORD = "password";
 
 interface UserFieldProps {
   username: string;
@@ -33,15 +36,21 @@ export function UserField({
         label="Username"
         value={username}
         onChange={(e) => onUsernameChange(e.target.value)}
-        style={{ flex: 1 }}
+        style={{ flex: 1, minWidth: 200 }}
         required
       />
       <ConfigTextField
         label="Password"
         value={password}
         onChange={(e) => onPasswordChange(e.target.value)}
-        style={{ flex: 1 }}
+        style={{ flex: 1, minWidth: 200 }}
         required
+        error={password === EXAMPLE_PASSWORD}
+        helperText={
+          password === EXAMPLE_PASSWORD
+            ? "This is only an example. Choose your own."
+            : undefined
+        }
       />
       <FormControlLabel
         label="Read-only"
@@ -71,14 +80,14 @@ export function UserField({
         }
       />
       {canDelete && onDelete && (
-        <IconButton
+        <Button
           color="error"
-          onClick={onDelete}
-          sx={{ mt: 0.5 }}
           size="small"
+          startIcon={<Delete />}
+          onClick={onDelete}
         >
-          <Delete />
-        </IconButton>
+          Remove this user
+        </Button>
       )}
     </Box>
   );

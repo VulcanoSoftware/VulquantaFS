@@ -23,7 +23,6 @@ from .vulquantafs import (
     MetadataNotInitialized,
     NoPinnedMessage,
     NoStoredMetadata,
-    PinnedMessageNotSupported,
     TaskCancelled,
     UnDownloadableMessage,
 )
@@ -49,7 +48,6 @@ __all__ = [
     "NoPinnedMessage",
     "NoStoredMetadata",
     "UnDownloadableMessage",
-    "PinnedMessageNotSupported",
     "TaskCancelled",
     "LoginFailed",
     "DuplicatedChannelIdOrName",

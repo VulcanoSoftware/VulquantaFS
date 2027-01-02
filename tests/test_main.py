@@ -13,6 +13,7 @@ from main import (
     run_server,
     start_replication_workers,
 )
+from vulquantafs.bandwidth import BandwidthConfig, SpeedtestConfig
 from vulquantafs.config import Config
 from vulquantafs.core.replication import ReplicationQueue
 from vulquantafs.netproxy import NetworkConfig
@@ -259,7 +260,11 @@ class TestMain:
         mock_config.vulquantafs.server.port = 9000
         mock_config.vulquantafs.cache.enabled = False
         mock_config.vulquantafs.listing.message_cache_size = 1024
+        mock_config.vulquantafs.users = {}
         mock_config.vulquantafs.memory = MemoryConfig()
+        mock_config.vulquantafs.bandwidth = BandwidthConfig(
+            speedtest=SpeedtestConfig(enabled=False)
+        )
         mock_config.vulquantafs.shutdown_timeout_s = 5.0
         mock_config.network = NetworkConfig()
         mock_config.uses_backend = {"telegram": False, "discord": False}

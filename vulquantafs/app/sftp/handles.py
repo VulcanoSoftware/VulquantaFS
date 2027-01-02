@@ -43,6 +43,10 @@ SEEK_FORWARD_THRESHOLD = 1024 * 1024
 # zero-fill of a gap that no write ever covered goes out in pieces too.
 STAGED_CHUNK = 1024 * 1024
 
+# How much has to follow the old end of a file before the upload is taken for
+# a resumed one. More than clients have on the way at once (OpenSSH: 2 MiB).
+RESUME_AFTER = 8 * 1024 * 1024
+
 # A write this far ahead of the upload stream is treated as hostile and
 # fails the upload. Everything short of it is staged: in memory up to
 # ``upload_buffer_size_mb``, on disk beyond that. Configurable through
@@ -106,17 +110,21 @@ class ReadHandle(Handle):
             return b""
 
         async with self._lock:
-            if self._stream is None or offset < self._pos:
-                await self._reopen(offset)
-            elif offset > self._pos:
-                gap = offset - self._pos
-                if gap > SEEK_FORWARD_THRESHOLD:
+            try:
+                if self._stream is None or offset < self._pos:
                     await self._reopen(offset)
-                elif len(await self._consume(gap)) < gap:
-                    # The gap ran past the end of the file.
-                    return b""
-
-            return await self._consume(size)
+                elif offset > self._pos:
+                    gap = offset - self._pos
+                    if gap > SEEK_FORWARD_THRESHOLD:
+                        await self._reopen(offset)
+                    else:
+                        await self._consume(gap)
+                return await self._consume(min(size, self._size - offset))
+            except BaseException:
+                # A stream that failed is over. Kept, it would answer the next
+                # read as if the file ended here.
+                await self._close_stream()
+                raise
 
     async def close(self) -> None:
         async with self._lock:
@@ -142,8 +150,12 @@ class ReadHandle(Handle):
     async def _consume(self, count: int) -> bytes:
         while len(self._buffer) < count:
             chunk = await self._next_chunk()
-            if not chunk:
-                break
+            if chunk is None:
+                # Said aloud: to the client, less is the end of the file.
+                raise TechnicalError(
+                    f"The download of {self._path} ended after "
+                    f"{self._pos + len(self._buffer)} of {self._size} bytes"
+                )
             self._buffer.extend(chunk)
 
         data = bytes(self._buffer[:count])
@@ -151,13 +163,13 @@ class ReadHandle(Handle):
         self._pos += len(data)
         return data
 
-    async def _next_chunk(self) -> bytes:
+    async def _next_chunk(self) -> Optional[bytes]:
         if self._stream is None:
-            return b""
+            return None
         try:
             return await self._stream.__anext__()
         except StopAsyncIteration:
-            return b""
+            return None
 
 
 class WriteHandle(Handle):
@@ -178,7 +190,9 @@ class WriteHandle(Handle):
     from the stream's position, so the bytes always reach the stores in
     file order and the stream waits for a gap to be filled by the write
     that belongs there. A gap that is never filled is zero-filled on
-    close, exactly as a sparse write deserves.
+    close, exactly as a sparse write deserves -- unless the file existed and
+    was opened to be changed rather than replaced (``original``): then the
+    gaps, and whatever lies behind the last write, keep their old bytes.
 
     A write that lands behind the stream's position needs bytes that are
     already on the wire, so the upload fails rather than store a corrupted
@@ -201,6 +215,7 @@ class WriteHandle(Handle):
         create_empty_on_close: bool = False,
         truncate_on_close: bool = False,
         journal_file_ref: bool = False,
+        original: Optional[Callable[[], Awaitable[ReadHandle]]] = None,
     ):
         self._ops = ops
         self._path = path
@@ -212,6 +227,8 @@ class WriteHandle(Handle):
         # An upload without a single byte replaces what is there, too.
         self._truncate_on_close = truncate_on_close
         self._journal_file_ref = journal_file_ref
+        self._open_original = original
+        self._original: Optional[ReadHandle] = None
 
         self._queue: Optional[asyncio.Queue[Optional[bytes]]] = None
         self._task: Optional[asyncio.Task] = None
@@ -244,6 +261,12 @@ class WriteHandle(Handle):
     def size(self) -> int:
         return self._size
 
+    async def size_when_closed(self) -> int:
+        """The size of the file if the client writes nothing more."""
+        async with self._lock:
+            original = await self._get_original()
+            return max(self._size, original.size if original is not None else 0)
+
     async def write(self, offset: int, data: bytes) -> None:
         # The memory budget defers the upload itself, at the one boundary in
         # core.ops (_upload); admitting here as well would delay it twice.
@@ -260,6 +283,12 @@ class WriteHandle(Handle):
                         f"Write at offset {offset} of {self._path} lands behind bytes "
                         f"that were already streamed"
                     )
+                if offset > 0 and self._pos == 0:
+                    try:
+                        await self._resume(offset, offset + len(data))
+                    except Exception:
+                        await self._abort_locked()
+                        raise
                 if offset > self._pos or self._overlaps_staged(offset, len(data)):
                     try:
                         await self._stage(offset, data)
@@ -316,6 +345,10 @@ class WriteHandle(Handle):
                     await self._enqueue(None)
                     await task
                     self._raise_if_failed()
+                except Exception:
+                    # Nobody would end the upload that waits for more bytes.
+                    await self._cancel_task()
+                    raise
                 finally:
                     await self._close_staging()
         except asyncio.CancelledError:
@@ -346,6 +379,17 @@ class WriteHandle(Handle):
 
     # -- streaming ---------------------------------------------------------
 
+    async def _resume(self, offset: int, end: int) -> None:
+        """Stream the old content first when this is an upload that goes on
+        where the file ends. Not at the first write: pipelined ones may
+        arrive in another order, and the start of the file can be among them."""
+        start = min(offset, self._staged[0][0]) if self._staged else offset
+        if end - start < RESUME_AFTER and end <= self._max_gap_bytes:
+            return
+        original = await self._get_original()
+        if original is not None and start == original.size:
+            await self._fill_to(start)
+
     async def _stage(self, offset: int, data: bytes) -> None:
         span = offset + len(data) - self._pos
         if span > self._max_gap_bytes:
@@ -371,11 +415,29 @@ class WriteHandle(Handle):
         """Hand every staged write to the uploader, zero-filling the gaps."""
         while self._staged:
             start, end = self._staged.pop(0)
-            if start > self._pos:
-                await self._enqueue_zeros(start - self._pos)
-                self._advance(start)
+            await self._fill_to(start)
             await self._enqueue_staged(start, end)
             self._advance(end)
+        if (original := await self._get_original()) is not None:
+            await self._fill_to(original.size)
+
+    async def _get_original(self) -> Optional[ReadHandle]:
+        if self._original is None and self._open_original is not None:
+            self._original = await self._open_original()
+        return self._original
+
+    async def _fill_to(self, end: int) -> None:
+        """Stream what no write covers up to ``end``: the bytes the file has
+        there already, or zeros."""
+        original = await self._get_original() if self._pos < end else None
+        while self._pos < end:
+            count = min(STAGED_CHUNK, end - self._pos)
+            data = b""
+            if original is not None:
+                data = await original.read(self._pos, count)
+            data = data or b"\x00" * count
+            await self._enqueue(data)
+            self._advance(self._pos + len(data))
 
     def _advance(self, end: int) -> None:
         self._size = max(self._size, end)
@@ -448,13 +510,11 @@ class WriteHandle(Handle):
             await self._enqueue(data)
             offset += len(data)
 
-    async def _enqueue_zeros(self, count: int) -> None:
-        while count > 0:
-            size = min(STAGED_CHUNK, count)
-            await self._enqueue(b"\x00" * size)
-            count -= size
-
     async def _close_staging(self) -> None:
+        original, self._original = self._original, None
+        self._open_original = None
+        if original is not None:
+            await original.close()
         staging, self._staging = self._staging, None
         self._staged = []
         self._staging_on_disk = False

@@ -92,6 +92,12 @@ class GitlabRequestGate:
         with self._lock:
             self._spacing = max(self._spacing, 1 / requests_per_second)
 
+    @property
+    def spacing(self) -> float:
+        """Seconds between two requests."""
+        with self._lock:
+            return self._spacing
+
     def in_cooldown(self) -> bool:
         with self._lock:
             return self._probing or time.monotonic() < self._paused_until
