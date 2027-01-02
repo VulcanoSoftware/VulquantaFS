@@ -111,7 +111,8 @@ const mountLines = (kept: KeptCompose, hostPath: string, dataDir: string): strin
     [
       {
         ...kept.mount.long,
-        ...(text(hostPath) === kept.mount.long.source || kept.hostPathHasVariables
+        ...(text(hostPath) === kept.mount.long.source ||
+        (kept.hostPathHasVariables && hostPath.includes("$"))
           ? {}
           : { type: /[\\/]|^[.~]/.test(hostPath) ? "bind" : "volume" }),
         source: text(hostPath),
@@ -135,7 +136,10 @@ const moved = (entry: unknown, from: string, to: string): unknown => {
 export const composeFile = (options: ComposeOptions): string => {
   const { engine, kept, memory, log, hostPath, dataDir } = options;
   const service = kept?.service ?? options.containerName;
-  const container = kept ? (kept.container ?? service) : options.containerName;
+  // Without a name in the file, one that is different in every project.
+  const container = kept
+    ? (kept.container ?? `\${COMPOSE_PROJECT_NAME}-${service}`)
+    : options.containerName;
   const logs = `${service}-logs`;
 
   // What the file says itself goes before what the form always writes.
