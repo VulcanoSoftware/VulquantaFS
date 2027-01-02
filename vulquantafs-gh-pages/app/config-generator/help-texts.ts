@@ -1239,6 +1239,25 @@ const KNOWN = {
   },
 
   // ---------------------------------------------------------------- docker
+  composeImport: {
+    need: "choose",
+    short: "Do you already have a docker-compose.yml? Load it here, and you do not have to start over.",
+    more: [
+      "The folder, the memory limit and the settings of the log files appear in the fields below. Everything else in your file stays as it is, such as other containers, ports and networks.",
+      "**Notes you wrote behind a `#` are not kept.** So keep a copy of your old file before you replace it.",
+      "The file is read in your browser and is not sent anywhere. Passwords in it do show up in the new file on this page.",
+      "Your config.yaml is a separate file. Load that one with the button above the example.",
+    ],
+  },
+  composePorts: {
+    need: "choose",
+    short: "The server uses this port according to the form, but other devices cannot reach it with your file.",
+    more: [
+      "**Leave it off** if the server is behind Caddy or another program for HTTPS. The port is closed on purpose then.",
+      "Did you choose another port in your config.yaml? Load that file as well, so the form knows.",
+    ],
+    standard: "off",
+  },
   dockerVariant: {
     need: "choose",
     short: "Two ways to start the same server. Compose is the easiest to keep using.",
@@ -1262,6 +1281,7 @@ const KNOWN = {
     options: [
       ["Docker Hub", "The usual place."],
       ["GHCR", "The one of GitHub. Choose it when Docker Hub does not work or says you have downloaded too much."],
+      ["Your file", "Only there after you have loaded a compose file with another version. Keeps that version."],
     ],
     standard: "Docker Hub",
   },

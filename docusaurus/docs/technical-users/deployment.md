@@ -161,6 +161,16 @@ Store your passphrase in a `.env` file alongside `docker-compose.yml`:
 VULQUANTAFS_MASTER_PASSPHRASE=your-secure-random-passphrase
 ```
 
+### Changing an existing compose file
+
+Choose **Load Existing docker-compose.yml** under **Start the Server** in the [config generator](https://vulcanosoftware.github.io/VulquantaFS/config-generator/) to go on with the file you already have. The file is read in your browser and is not sent anywhere.
+
+- The folder, memory limit, image, user and the settings of the log files appear in the form.
+- Everything else stays in the file as it is: other containers such as Caddy, ports, networks, volumes and environment variables. The page lists what it kept and what it could not take over.
+- Ports that your file does not open stay closed, unless you tick the box for it. Behind a reverse proxy they are closed on purpose.
+- Docker keeps all output of a container without a limit. If your file has none for VulquantaFS, the new one gets it.
+- Comments (`#`) are lost. Keep a copy of the old file.
+
 ### Log files
 
 `docker compose logs -f vulquantafs` shows the output. Docker keeps all of it unless told otherwise, which fills the disk in the end. The `logging` lines above limit that to 3 files of 10 MB for each container; use them (or `--log-opt`) for every container you run.

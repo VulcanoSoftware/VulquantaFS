@@ -1,6 +1,7 @@
 import { ContentCopy, Download } from "@mui/icons-material";
 import {
   Alert,
+  AlertTitle,
   Box,
   Button,
   Checkbox,
@@ -12,22 +13,23 @@ import {
 import { useEffect, useState } from "react";
 import { ConfigTextField } from "./ConfigTextField";
 import { Explained } from "./Explained";
+import { closedPorts, composeFile, KeptCompose, passesVariable } from "../compose-file";
+import { importCompose, ImportedCompose } from "../compose-import";
 import {
-  composeText,
   ENGINE_LOG_FILES,
   ENGINE_LOG_MB,
-  engineLogYaml,
   LOG_DEFAULTS,
-  logContainerYaml,
   LogSettings,
   logSettingsError,
 } from "../log-container";
+import { LoadFileButton } from "./LoadFileButton";
 import { LogFilesField } from "./LogFilesField";
 import { DOCKERHUB_HAS_TAG, IMAGE_TAG, IS_PREVIEW_IMAGE } from "../../lib/coordinates";
 
 type PathStyle = "unix" | "windows";
 type Variant = "run" | "compose";
-type Registry = "dockerhub" | "ghcr";
+// "file" is the image of an imported compose file.
+type Registry = "dockerhub" | "ghcr" | "file";
 type Engine = "docker" | "podman";
 
 interface DockerRunPanelProps {
@@ -120,6 +122,11 @@ export function DockerRunPanel({
   const [memoryLimit, setMemoryLimit] = useState(DEFAULT_MEMORY_LIMIT);
   const [copied, setCopied] = useState(false);
 
+  const [imported, setImported] = useState<ImportedCompose | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [openPorts, setOpenPorts] = useState(false);
+  const kept: KeptCompose | null = imported?.kept ?? null;
+
   const engineName = engine === "podman" ? "Podman" : "Docker";
 
   // Pick the path style of the visitor's machine once, on the client.
@@ -138,8 +145,51 @@ export function DockerRunPanel({
     setLog((current) => ({ ...current, dir: defaultLogDir(style) }));
   };
 
+  const loadCompose = (text: string, name: string) => {
+    let read: ImportedCompose;
+    try {
+      read = importCompose(text, name, dataDir);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : String(err));
+      return;
+    }
+    const style: PathStyle =
+      read.hostPath === null
+        ? pathStyle
+        : /^[A-Za-z]:[\\/]/.test(read.hostPath)
+          ? "windows"
+          : "unix";
+    setImportError(null);
+    setImported(read);
+    setOpenPorts(false);
+    setVariant("compose");
+    setEngine(read.engine);
+    setRegistry(
+      read.registry === "dockerhub" && !DOCKERHUB_HAS_TAG ? "ghcr" : read.registry
+    );
+    setPathStyle(style);
+    setHostPath(read.hostPath ?? defaultHostPath(style, hostDirName));
+    setAsRoot(read.asRoot);
+    setMemoryLimit(read.memoryLimit);
+    setMemoryMonitor(read.memoryMonitor);
+    setMemoryTracing(read.memoryTracing);
+    setLogFiles(read.log !== null);
+    setLog(read.log ?? { dir: defaultLogDir(style), ...LOG_DEFAULTS });
+  };
+
+  // The settings stay; only what the form has no field for goes.
+  const forgetImport = () => {
+    // Without the file, a variable in the path would be taken literally.
+    if (kept?.hostPathHasVariables) setHostPath(defaultHostPath(pathStyle, hostDirName));
+    setImported(null);
+    if (registry === "file") setRegistry(DOCKERHUB_HAS_TAG ? "dockerhub" : "ghcr");
+  };
+
   const uniquePorts = Array.from(new Set(ports.filter((p) => p > 0)));
-  const selectedImage = registry === "ghcr" ? ghcrImage : image;
+  const ownImage = registry === "file" ? kept?.source?.image : null;
+  const selectedImage =
+    ownImage ??
+    `${registry === "dockerhub" && DOCKERHUB_HAS_TAG ? image : ghcrImage}:${IMAGE_TAG}`;
   // Empty or malformed means no limit, so a half-typed value never reaches
   // the command.
   const memory = MEMORY_LIMIT_PATTERN.test(memoryLimit.trim())
@@ -148,13 +198,27 @@ export function DockerRunPanel({
 
   // Compose only: a second container writes the log files.
   const composeLogs = variant === "compose" && engine === "docker" && logFiles;
-  const logError = composeLogs ? logSettingsError(log) : null;
+  const logError = !composeLogs
+    ? null
+    : kept && `${kept.service}-logs` in kept.services
+      ? `Your file already has another container called ${kept.service}-logs`
+      : logSettingsError(log);
+
+  // An imported file decides itself which ports are open.
+  const portsLeftClosed = kept ? closedPorts(kept, uniquePorts) : [];
+  // Variables the .env file has to have.
+  const envFileVars =
+    variant === "compose" && kept
+      ? envVars.filter((name) => !passesVariable(kept, name))
+      : envVars;
+  const serviceName = kept?.service ?? containerName;
+  const composeName = kept?.fileName ?? "docker-compose.yml";
 
   const runCommand = [
     `${engine} run`,
     detached ? "-d --restart unless-stopped" : "-it",
     "--pull=always",
-    `--name ${containerName}`,
+    `--name ${kept?.container ?? containerName}`,
     // Without a limit the engine keeps all output there ever was.
     engine === "podman"
       ? `--log-driver=k8s-file --log-opt max-size=${ENGINE_LOG_MB}m`
@@ -168,58 +232,37 @@ export function DockerRunPanel({
     ...(hostGateway ? ["--add-host=host.docker.internal:host-gateway"] : []),
     ...envVars.map((name) => `-e ${name}`),
     `-v "${hostPath}:${dataDir}"`,
-    `${selectedImage}:${IMAGE_TAG}`,
+    selectedImage,
     ...(logToFile && !detached ? [`2>&1 | tee ${LOG_FILE}`] : []),
   ].join(" ");
 
   // Compose reads the passphrase from a .env file next to it, so the
   // value never sits in the compose file itself.
-  const composeFile = [
-    "services:",
-    `  ${containerName}:`,
-    `    image: ${selectedImage}:${IMAGE_TAG}`,
-    `    container_name: ${containerName}`,
-    ...(asRoot ? ["    user: root"] : []),
-    "    pull_policy: always",
-    "    restart: unless-stopped",
-    ...(composeLogs && !logError
-      ? [
-          "    depends_on:",
-          `      ${containerName}-logs:`,
-          "        condition: service_healthy",
-        ]
-      : []),
-    ...engineLogYaml(engine),
-    ...(memory
-      ? [`    mem_limit: ${memory}`, `    memswap_limit: ${memory}`]
-      : []),
-    ...(uniquePorts.length > 0
-      ? ["    ports:", ...uniquePorts.map((p) => `      - "${p}:${p}"`)]
-      : []),
-    ...(hostGateway
-      ? ["    extra_hosts:", '      - "host.docker.internal:host-gateway"']
-      : []),
-    "    environment:",
-    '      MALLOC_ARENA_MAX: "2"',
-    ...(memoryMonitor ? ['      VULQUANTAFS_MEMORY_MONITOR: "1"'] : []),
-    ...(memoryMonitor && memoryTracing
-      ? ['      VULQUANTAFS_TRACEMALLOC: "1"']
-      : []),
-    ...envVars.map((name) => `      ${name}: \${${name}}`),
-    "    volumes:",
-    `      - ${composeText(`${hostPath}:${dataDir}`)}`,
-    ...(composeLogs && !logError ? logContainerYaml(containerName, log) : []),
-    "",
-  ].join("\n");
+  const composeYaml = composeFile({
+    engine,
+    containerName,
+    dataDir,
+    hostPath,
+    image: registry === "file" && kept?.source ? null : selectedImage,
+    asRoot,
+    memory,
+    ports: !kept ? uniquePorts : openPorts ? portsLeftClosed : [],
+    hostGateway,
+    memoryMonitor,
+    memoryTracing,
+    envVars,
+    log: composeLogs && !logError ? log : null,
+    kept,
+  });
 
   const composeUpCommand =
     engine === "podman" ? "podman-compose up -d" : "docker compose up -d";
 
   const loginCommand = `${
     engine === "podman" ? "podman-compose" : "docker compose"
-  } run --rm ${containerName}`;
+  } run --rm ${serviceName}`;
 
-  const text = variant === "run" ? runCommand : composeFile;
+  const text = variant === "run" ? runCommand : composeYaml;
 
   const copy = () => {
     navigator.clipboard.writeText(text).then(() => {
@@ -249,6 +292,69 @@ export function DockerRunPanel({
           request comment for its status).
           {!DOCKERHUB_HAS_TAG && " Preview images of this repository are only on GHCR."}
         </Alert>
+      )}
+      <Explained id="composeImport">
+        <LoadFileButton
+          label="Load Existing docker-compose.yml"
+          onLoad={loadCompose}
+          onError={setImportError}
+        />
+      </Explained>
+      {importError && (
+        <Alert severity="error" onClose={() => setImportError(null)} sx={{ mb: 2 }}>
+          The file could not be read as a compose file: {importError}.
+          {imported && " The one you loaded before is still in use."}
+        </Alert>
+      )}
+      {imported && (
+        <Alert
+          severity="success"
+          action={
+            <Button color="inherit" size="small" onClick={forgetImport}>
+              Forget
+            </Button>
+          }
+          sx={{ mb: 2 }}
+        >
+          <AlertTitle>{composeName} was loaded</AlertTitle>
+          {imported.notes.length > 0 && (
+            <Box component="ul" sx={{ m: 0, mb: 1, pl: 2.5, overflowWrap: "anywhere" }}>
+              {imported.notes.map((note) => (
+                <li key={note}>{note}</li>
+              ))}
+            </Box>
+          )}
+          {imported.unchanged.length > 0 && (
+            <>
+              Kept as it was:
+              <Box component="ul" sx={{ m: 0, pl: 2.5, overflowWrap: "anywhere" }}>
+                {imported.unchanged.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </Box>
+            </>
+          )}
+          {variant === "run" && (
+            <Box sx={{ mt: 1 }}>
+              These are only in the compose file, not in the command of{" "}
+              <b>{engine} run</b>.
+            </Box>
+          )}
+        </Alert>
+      )}
+      {variant === "compose" && portsLeftClosed.length > 0 && (
+        <Explained id="composePorts">
+          <FormControlLabel
+            label={`Also open port ${portsLeftClosed.join(" and ")}, which your file does not open`}
+            control={
+              <Checkbox
+                checked={openPorts}
+                onChange={(e) => setOpenPorts(e.target.checked)}
+                size="small"
+              />
+            }
+          />
+        </Explained>
       )}
       <Explained id="dockerVariant">
         <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 2 }}>
@@ -294,6 +400,7 @@ export function DockerRunPanel({
               Docker Hub
             </ToggleButton>
             <ToggleButton value="ghcr">GHCR</ToggleButton>
+            {kept?.source && <ToggleButton value="file">Your file</ToggleButton>}
           </ToggleButtonGroup>
         </Box>
       </Explained>
@@ -453,10 +560,10 @@ export function DockerRunPanel({
             <Button
               size="small"
               startIcon={<Download />}
-              onClick={() => saveTextFile("docker-compose.yml", composeFile)}
+              onClick={() => saveTextFile(composeName, composeYaml)}
               sx={{ color: "grey.400" }}
             >
-              Download docker-compose.yml
+              Download {composeName}
             </Button>
           )}
         </Box>
@@ -469,9 +576,11 @@ export function DockerRunPanel({
       )}
       {variant === "compose" && (
         <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-          Put config.yaml in the folder above and save this as
-          docker-compose.yml. Open a terminal in the folder of
-          docker-compose.yml and start the server with{" "}
+          {kept
+            ? `Make a copy of your old ${composeName} and replace it with this one.`
+            : `Put config.yaml in the folder above and save this as ${composeName}.`}{" "}
+          Open a terminal in the folder of {composeName} and start the server
+          with{" "}
           <code>{composeUpCommand}</code>.
         </Typography>
       )}
@@ -497,12 +606,12 @@ export function DockerRunPanel({
           off.
         </Alert>
       )}
-      {envVars.length > 0 && (
+      {envFileVars.length > 0 && (
         <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
           {variant === "run" ? (
             <>
               Export{" "}
-              {envVars.map((name, i) => (
+              {envFileVars.map((name, i) => (
                 <span key={name}>
                   {i > 0 ? " and " : ""}
                   <code>{name}</code>
@@ -514,7 +623,7 @@ export function DockerRunPanel({
           ) : (
             <>
               Put{" "}
-              {envVars.map((name, i) => (
+              {envFileVars.map((name, i) => (
                 <span key={name}>
                   {i > 0 ? " and " : ""}
                   <code>{name}=...</code>

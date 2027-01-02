@@ -233,6 +233,9 @@ const PERIODS: Record<LogSplit, string> = {
   month: "%Y-%m",
 };
 
+export const logPeriodOf = (text: string): LogSplit | null =>
+  (Object.keys(PERIODS) as LogSplit[]).find((split) => PERIODS[split] === text) ?? null;
+
 // A value as YAML text that compose takes literally.
 export const composeText = (value: string): string =>
   `'${value.replace(/'/g, "''").replace(/\$/g, "$$$$")}'`;
@@ -247,11 +250,16 @@ export const engineLogYaml = (engine: "docker" | "podman"): string[] => [
   ...(engine === "podman" ? [] : [`        max-file: "${ENGINE_LOG_FILES}"`]),
 ];
 
-export const logContainerYaml = (container: string, log: LogSettings): string[] => {
+// The service ``name`` that keeps the output of ``container``.
+export const logContainerYaml = (
+  name: string,
+  container: string,
+  log: LogSettings
+): string[] => {
   // The same path is the same text, for the check on the disk.
   const dir = log.dir.trim().replace(/(?<=[^/\\:])[/\\]+$/, "");
   return [
-    `  ${container}-logs:`,
+    `  ${name}:`,
     `    image: ${VECTOR_IMAGE}`,
     `    container_name: ${container}-logs`,
     "    restart: unless-stopped",

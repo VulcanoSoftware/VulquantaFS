@@ -878,6 +878,11 @@ export const importConfig = (text: string): ImportedConfig => {
   if (!isMapping(doc)) {
     throw new Error("The file does not hold a YAML mapping");
   }
+  if ("services" in doc && !["vulquantafs", "tgdcfs", "tgfs"].some((key) => key in doc)) {
+    throw new Error(
+      'this is a docker compose file. Use the button "Load Existing docker-compose.yml" for it'
+    );
+  }
   const notes = new Notes();
   const config = defaultConfig();
 

@@ -38,7 +38,7 @@ import { Explained, ShowAllHelp } from "./components/Explained";
 import { FieldRow } from "./components/FieldRow";
 import { FilesystemField } from "./components/FilesystemField";
 import { FormSection } from "./components/FormSection";
-import { LoadConfigButton } from "./components/LoadConfigButton";
+import { LoadFileButton } from "./components/LoadFileButton";
 import { NetworkField } from "./components/NetworkField";
 import { PYYAML_DUMP_SCHEMA } from "./yaml-scalars";
 import { SectionIntro } from "./components/SectionIntro";
@@ -2456,7 +2456,8 @@ export default function ConfigGenerator() {
               >
                 Download redacted config
               </Button>
-              <LoadConfigButton
+              <LoadFileButton
+                label="Load Existing config.yaml"
                 fullWidth
                 onLoad={loadConfig}
                 onError={(message) =>

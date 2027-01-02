@@ -57,6 +57,9 @@ the fact on the commits that shipped them.
   `token_rotation: {enabled: false}` for a token that is also used elsewhere, or
   by several servers. The config generator has a switch for it. See the GitLab
   access tokens guide.
+- The config generator can load an existing `docker-compose.yml`. Settings it
+  knows appear in the form; other containers, ports, networks and volumes stay
+  in the file as they are.
 - The config generator can add a log container (Vector) to the Docker Compose
   file, which keeps log files in a directory of your choice, such as a USB
   stick. When a new file starts, compression, how long files are kept and how
