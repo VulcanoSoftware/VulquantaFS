@@ -317,22 +317,30 @@ class TestLoad:
         assert mirror.stored is layer.metadata
         assert layer.stale_stores() == []
 
-    async def test_an_empty_store_does_not_shadow_a_failing_one(self):
-        # The primary answers "nothing here" while the mirror is down.
-        # The fresh tree wins: the mirror is marked stale and healed, the
-        # empty primary is written too -- nothing raises.
-        primary = FakeMetadataRepo("primary", empty=True)
-        mirror = FakeMetadataRepo("mirror", get_error=TechnicalError("down"))
-        layer = replicated(primary, mirror)
+    @pytest.mark.parametrize("down", ["primary", "mirror"])
+    async def test_an_empty_store_does_not_shadow_a_failing_one(self, down):
+        # One store answers "nothing here" while the other, which may hold
+        # every file, is away. Starting with a fresh tree would write that
+        # over the other one as soon as it is back.
+        stores = {
+            name: (
+                FakeMetadataRepo(
+                    name, tree("precious"), get_error=TechnicalError("away")
+                )
+                if name == down
+                else FakeMetadataRepo(name, empty=True)
+            )
+            for name in ("primary", "mirror")
+        }
+        layer = replicated(stores["primary"], stores["mirror"])
 
-        await layer.init()
-        await settled_initial_push(layer)
+        with pytest.raises(TechnicalError, match=f"{down}: away"):
+            await layer.init()
 
-        assert layer.metadata is not None
-        assert primary.stored is layer.metadata
-        # The mirror recovered on the push that follows init.
-        assert mirror.stored is layer.metadata
-        assert layer.stale_stores() == []
+        kept = stores[down].stored
+        assert kept is not None
+        assert [d.name for d in kept.dir.find_dirs()] == ["precious"]
+        assert stores[down].push_full_calls == 0
 
     async def test_every_store_failing_raises(self):
         primary = FakeMetadataRepo("primary", get_error=TechnicalError("down"))

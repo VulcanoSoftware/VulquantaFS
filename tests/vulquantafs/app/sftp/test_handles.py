@@ -408,3 +408,86 @@ class TestWriteHandleCancellation:
 
         with pytest.raises(ValueError):
             await handle.write(0, b"late")
+
+
+class TestBrokenDownload:
+    async def test_a_stream_that_stops_is_an_error_and_not_the_end(self, mocker):
+        handle = ReadHandle(make_ops(mocker), "/f", "f", len(CONTENT) + 10)
+        await handle.read(len(CONTENT) - 5, 5)
+        with pytest.raises(TechnicalError, match="ended after"):
+            await handle.read(len(CONTENT), 5)
+
+    async def test_the_read_after_an_error_opens_the_stream_again(self, mocker):
+        ops = make_ops(mocker)
+        good = ops.download.side_effect
+
+        async def failing(path, begin, end, as_name):
+            async def stream():
+                raise TechnicalError("away")
+                yield b""
+
+            return stream()
+
+        ops.download.side_effect = failing
+        handle = ReadHandle(ops, "/f", "f", len(CONTENT))
+        with pytest.raises(TechnicalError):
+            await handle.read(0, 10)
+        ops.download.side_effect = good
+
+        assert await handle.read(0, 10) == CONTENT[:10]
+
+
+class TestChangingAnExistingFile:
+    """Opened without TRUNC: a resumed upload, or a change in the middle."""
+
+    @pytest.fixture
+    def stored(self):
+        return {}
+
+    @pytest.fixture
+    def handle(self, mocker, stored):
+        ops = make_ops(mocker)
+
+        async def upload(stream, size, remote):
+            stored[remote] = b"".join([c async for c in stream])
+
+        ops.upload_from_stream = upload
+
+        async def original():
+            return ReadHandle(ops, "/f", "f", len(CONTENT))
+
+        return WriteHandle(ops, "/f", buffer_max_bytes=1024, original=original)
+
+    async def test_a_resumed_upload_keeps_what_was_there(self, handle, stored):
+        await handle.write(len(CONTENT), b"more")
+        await handle.write(len(CONTENT) + 4, b" still")
+        await handle.close()
+        assert stored["/f"] == CONTENT + b"more still"
+
+    async def test_a_change_in_the_middle_keeps_the_rest(self, handle, stored):
+        await handle.write(100, b"XYZ")
+        await handle.close()
+        assert stored["/f"] == CONTENT[:100] + b"XYZ" + CONTENT[103:]
+
+    async def test_a_change_at_the_start_keeps_the_tail(self, handle, stored):
+        await handle.write(0, b"XYZ")
+        await handle.close()
+        assert stored["/f"] == b"XYZ" + CONTENT[3:]
+
+    async def test_a_gap_past_the_old_end_is_zeros(self, handle, stored):
+        await handle.write(len(CONTENT) + 3, b"end")
+        await handle.close()
+        assert stored["/f"] == CONTENT + b"\0\0\0end"
+
+    async def test_an_old_file_that_cannot_be_read_fails_the_upload(
+        self, mocker, handle, stored
+    ):
+        async def away():
+            raise TechnicalError("away")
+
+        handle._open_original = away
+        await handle.write(0, b"XYZ")
+        with pytest.raises(TechnicalError):
+            await handle.close()
+        assert stored == {}
+        assert handle._task is None or handle._task.done()

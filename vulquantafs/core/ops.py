@@ -17,6 +17,7 @@ from vulquantafs.utils import activity, memlimit
 
 from .client import Client
 from .model import TGFSDirectory, TGFSFileDesc, TGFSFileRef
+from .model.common import validate_new_name
 
 
 class Ops:
@@ -25,8 +26,23 @@ class Ops:
 
     @staticmethod
     def _validate_path(path: str) -> None:
-        if path[-1] == "/" or path[0] != "/":
+        if not path.startswith("/") or path.endswith("/"):
             raise InvalidPath(path)
+
+    @classmethod
+    def _split_new(cls, path: str) -> tuple[str, str]:
+        """The folder and the name of something that is going to be stored."""
+        cls._validate_path(path)
+        dirname, basename = os.path.dirname(path), os.path.basename(path)
+        validate_new_name(basename)
+        return dirname, basename
+
+    @staticmethod
+    def _split_target(path: str, name: str) -> tuple[str, str]:
+        """The same for a copy or a move, which may name only the folder."""
+        dirname, basename = os.path.dirname(path), os.path.basename(path) or name
+        validate_new_name(basename)
+        return dirname, basename
 
     def cd(self, path: str) -> TGFSDirectory:
         current_dir = self._client.dir_api.root
@@ -69,16 +85,14 @@ class Ops:
         d = self.cd(dirname_from)
         dir_to_copy = d.find_dir(basename_from)
 
-        dirname_to, basename_to = os.path.dirname(path_to), os.path.basename(path_to)
+        dirname_to, name_to = self._split_target(path_to, basename_from)
         d2 = self.cd(dirname_to)
 
         if dir_to_copy.is_ancestor_of(d2):
             raise InvalidPath(f"{path_from} cannot be copied into itself")
 
         async with self._metadata_batch():
-            return await self._copy_dir_into(
-                dir_to_copy, d2, basename_to or basename_from
-            )
+            return await self._copy_dir_into(dir_to_copy, d2, name_to)
 
     def _metadata_batch(self) -> AbstractAsyncContextManager[None]:
         """Collapse the metadata writes of a bulk operation into one."""
@@ -89,9 +103,10 @@ class Ops:
         self, dir_to_copy: TGFSDirectory, under: TGFSDirectory, name: str
     ) -> TGFSDirectory:
         copied = await self._client.dir_api.create(name, under)
-        for fr in dir_to_copy.find_files():
+        # Copies of the lists: others may add and remove files meanwhile.
+        for fr in list(dir_to_copy.find_files()):
             await self._client.file_api.copy(copied, fr)
-        for child in dir_to_copy.find_dirs():
+        for child in list(dir_to_copy.find_dirs()):
             await self._copy_dir_into(child, copied, child.name)
         return copied
 
@@ -105,18 +120,15 @@ class Ops:
         d = self.cd(dirname_from)
         file_to_copy = d.find_file(basename_from)
 
-        dirname_to, basename_to = os.path.dirname(path_to), os.path.basename(path_to)
+        dirname_to, name_to = self._split_target(path_to, basename_from)
         d2 = self.cd(dirname_to)
 
-        return await self._client.file_api.copy(
-            d2, file_to_copy, basename_to or basename_from
-        )
+        return await self._client.file_api.copy(d2, file_to_copy, name_to)
 
     async def mkdir(self, path: str, parents: bool) -> TGFSDirectory:
-        self._validate_path(path)
-        dirname, basename = os.path.dirname(path), os.path.basename(path)
+        dirname, basename = self._split_new(path)
 
-        d = self.cd(dirname)
+        d = self.cd("/" if parents else dirname)
 
         if parents:
             # Create all parent directories if they do not exist
@@ -131,8 +143,7 @@ class Ops:
     async def ensure_dir(self, path: str) -> TGFSDirectory:
         """:meth:`mkdir` that accepts a directory which is there already or
         is just being created by somebody else."""
-        self._validate_path(path)
-        dirname, basename = os.path.dirname(path), os.path.basename(path)
+        dirname, basename = self._split_new(path)
         return await self._client.dir_api.ensure(basename, self.cd(dirname))
 
     async def set_last_modified(
@@ -147,8 +158,7 @@ class Ops:
         defer_file_ref: bool = False,
         journal_file_ref: bool = False,
     ) -> None:
-        self._validate_path(path)
-        dirname, basename = os.path.dirname(path), os.path.basename(path)
+        dirname, basename = self._split_new(path)
 
         d = self.cd(dirname)
 
@@ -164,8 +174,7 @@ class Ops:
 
     async def truncate(self, path: str) -> None:
         """Make ``path`` an empty file, as a new version of what is there."""
-        self._validate_path(path)
-        dirname, basename = os.path.dirname(path), os.path.basename(path)
+        dirname, basename = self._split_new(path)
         await self._client.file_api.upload(
             self.cd(dirname),
             FileMessageEmpty.new(name=basename),
@@ -180,12 +189,10 @@ class Ops:
         )
         dir_to_move = self.cd(dirname_from).find_dir(basename_from)
 
-        dirname_to, basename_to = os.path.dirname(path_to), os.path.basename(path_to)
+        dirname_to, name_to = self._split_target(path_to, basename_from)
         d2 = self.cd(dirname_to)
 
-        return await self._client.dir_api.move(
-            dir_to_move, d2, basename_to or basename_from
-        )
+        return await self._client.dir_api.move(dir_to_move, d2, name_to)
 
     async def mv_file(self, path_from: str, path_to: str) -> TGFSFileRef:
         self._validate_path(path_from)
@@ -195,12 +202,10 @@ class Ops:
         )
         file_to_move = self.cd(dirname_from).find_file(basename_from)
 
-        dirname_to, basename_to = os.path.dirname(path_to), os.path.basename(path_to)
+        dirname_to, name_to = self._split_target(path_to, basename_from)
         d2 = self.cd(dirname_to)
 
-        return await self._client.file_api.move(
-            file_to_move, d2, basename_to or basename_from
-        )
+        return await self._client.file_api.move(file_to_move, d2, name_to)
 
     async def rm_dir(self, path: str, recursive: bool) -> TGFSDirectory:
         self._validate_path(path)
@@ -276,8 +281,7 @@ class Ops:
         if not os.path.exists(local) or not os.path.isfile(local):
             raise FileOrDirectoryDoesNotExist(local)
 
-        self._validate_path(remote)
-        dirname, basename = os.path.dirname(remote), os.path.basename(remote)
+        dirname, basename = self._split_new(remote)
 
         return await self._upload(
             dirname,
@@ -288,8 +292,7 @@ class Ops:
         )
 
     async def upload_from_bytes(self, data: bytes, remote: str) -> TGFSFileDesc:
-        self._validate_path(remote)
-        dirname, basename = os.path.dirname(remote), os.path.basename(remote)
+        dirname, basename = self._split_new(remote)
 
         return await self._upload(
             dirname,
@@ -314,8 +317,7 @@ class Ops:
         own; the stores that stream (Telegram, Discord) take the bytes as
         they come and the real size is recorded once the stream ends.
         """
-        self._validate_path(remote)
-        dirname, basename = os.path.dirname(remote), os.path.basename(remote)
+        dirname, basename = self._split_new(remote)
 
         return await self._upload(
             dirname,

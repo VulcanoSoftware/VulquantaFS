@@ -73,7 +73,7 @@ class TestWedgedSenderRecovery:
         cfg = Mock()
         cfg.vulquantafs.transfer.rpc_timeout_s = 0.05
         mocker.patch(
-            "vulquantafs.backends.telegram.impl.telethon.get_config",
+            "vulquantafs.backends.telegram.interface.get_config",
             return_value=cfg,
         )
 

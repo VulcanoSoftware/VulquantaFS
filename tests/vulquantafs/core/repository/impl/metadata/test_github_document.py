@@ -5,7 +5,7 @@ at-rest encryption of the document."""
 import base64
 import json
 from typing import Any
-from unittest.mock import Mock, create_autospec, patch
+from unittest.mock import Mock, PropertyMock, create_autospec, patch
 
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -299,3 +299,27 @@ class TestReplicationBackup:
         fake.branch_exists = False
 
         assert await repository(fake).store_replication_backup(b"x") is False
+
+
+class TestLargeDocument:
+    async def test_above_one_megabyte_the_blob_is_read(self):
+        text = document(sample_tree())
+        mock_repo = Mock()
+        mock_repo.get_contents.return_value = Mock(
+            content="", encoding="none", sha="big"
+        )
+        mock_repo.get_git_blob.return_value = content_file(text)
+
+        metadata = await repository(mock_repo).get()
+
+        assert [d.name for d in metadata.dir.find_dirs()] == ["docs"]
+        mock_repo.get_git_blob.assert_called_once_with("big")
+
+    async def test_a_repository_out_of_sight_is_not_an_empty_store(self):
+        gone = GithubException(404, {"message": "Not Found"}, {})
+        mock_repo = Mock()
+        mock_repo.get_contents.side_effect = gone
+        type(mock_repo).created_at = PropertyMock(side_effect=gone)
+
+        with pytest.raises(TechnicalError, match="cannot be read"):
+            await repository(mock_repo).get()

@@ -91,6 +91,8 @@ STATS_COMMIT_ATTEMPTS = 3
 # How often the full-tree sync commit is retried when the branch moved.
 SYNC_COMMIT_ATTEMPTS = 3
 GITHUB_PAGE_SIZE = 100
+# The most entries of one folder that the contents API lists.
+CONTENTS_API_LIMIT = 1000
 
 # Root-path blob that carries the replication queue's remote snapshot.
 # ``_is_managed_blob`` does not claim it (the segment parses as neither a
@@ -1114,12 +1116,29 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
             head = await asyncio.to_thread(self._probe_head)
         except GithubException as ex:
             if ex.status in (404, 409):
+                await asyncio.to_thread(self._require_repository)
                 raise NoStoredMetadata(
                     f"The branch {self._ghc.commit} of {self._ghc.repo_name} "
                     f"does not exist yet"
                 ) from ex
             raise
         return None if head is None else head.epoch
+
+    def _require_repository(self) -> None:
+        """Raise when the repository itself cannot be seen.
+
+        A token without access gets the same 404 as a branch that does not
+        exist yet. Taken for an empty store, its tree would be replaced by an
+        empty one once the access is back."""
+        try:
+            _ = self._ghc.repo.created_at
+        except GithubException as ex:
+            if ex.status != 404:
+                raise
+            raise TechnicalError(
+                f"The repository {self._ghc.repo_name} does not exist, or the "
+                f"access token may not see it"
+            ) from ex
 
     def _probe_head(self) -> Optional[_HeadCommit]:
         """The branch head, letting a failed read raise (a swallowed one
@@ -1151,6 +1170,7 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                 self._process_contents(contents, root)
         except GithubException as ex:
             if ref is None and ex.status in (404, 409):
+                self._require_repository()
                 # An empty repository, or the branch does not exist yet:
                 # there is no tree, which is how every installation starts.
                 logger.warning(
@@ -1210,7 +1230,8 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                 f"Could not read the tree of {self._ghc.repo_name}@{self._ghc.commit}, "
                 f"falling back to a directory-by-directory walk: {ex}"
             )
-            return None
+            if getattr(ex, "status", None) in (404, 409):
+                return None
         try:
             return self._walk_tree()
         except Exception as ex:
@@ -1433,6 +1454,12 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
     ) -> None:
         if not isinstance(contents, list):
             contents = [contents]
+        if len(contents) >= CONTENTS_API_LIMIT:
+            # The contents API stops there without saying that there is more.
+            raise TechnicalError(
+                f"The folder '{parent_dir.absolute_path}' has too many entries "
+                f"for the contents API"
+            )
 
         for content in contents:
             if content.type == "dir":
@@ -1451,15 +1478,13 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                 # background instead of holding the boot for two calls each.
                 if self._ghc.timestamps is not None:
                     self._ghc.timestamps.request(content.path)
-                try:
-                    child_contents = self._ghc.repo.get_contents(
-                        content.path, ref=self._ghc.commit
-                    )
-                    self._process_contents(child_contents, child_dir)
-                except Exception as ex:
-                    logger.warning(
-                        f"Failed to construct directory {content.name}: {ex}"
-                    )
+                # A folder that cannot be read fails the load. Shown as an
+                # empty one, the next full sync would remove its files from
+                # the repository as well.
+                child_contents = self._ghc.repo.get_contents(
+                    content.path, ref=self._ghc.commit
+                )
+                self._process_contents(child_contents, child_dir)
             elif content.type == "file":
                 try:
                     if (

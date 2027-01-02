@@ -418,9 +418,12 @@ class DiscordBotAPI:
         )
         if response.status >= 400:
             response.close()
-            raise TechnicalError(
+            error = TechnicalError(
                 f"Discord CDN answered {response.status} for message {message_id}"
             )
+            # Lets ``is_transient`` tell a hiccup of the CDN from a refusal.
+            setattr(error, "status", response.status)
+            raise error
         range_honoured = not wants_range or response.status == 206
 
         async def chunks() -> AsyncIterator[bytes]:
@@ -628,6 +631,8 @@ async def _connect(bot: discord.Client) -> None:
     fails, so the connect task is watched as well and its error raised.
     """
     connect = asyncio.get_running_loop().create_task(_keep_connected(bot))
+    # The loop keeps only a weak reference to a task.
+    setattr(bot, "_vulquantafs_session", connect)
     ready = asyncio.ensure_future(bot.wait_until_ready())
     done, _ = await asyncio.wait({connect, ready}, return_when=asyncio.FIRST_COMPLETED)
     if connect in done and not ready.done():

@@ -637,16 +637,10 @@ class TestGithubRepoMetadataRepository:
         ]
 
         repository = GithubRepoMetadataRepository(mock_github_config)
-        root_dir = repository._build_directory_structure()
 
-        # Should have the directory but it will be empty
-        assert len(root_dir.children) == 1
-        assert root_dir.children[0].name == "protected_dir"
-        assert len(root_dir.children[0].files) == 0
-
-        # Should log warning
-        warnings = [call[0][0] for call in mock_logger.warning.call_args_list]
-        assert any("Failed to construct directory protected_dir" in w for w in warnings)
+        # Not an empty folder: the next full sync would remove its files.
+        with pytest.raises(Exception, match="Access denied"):
+            repository._build_directory_structure()
 
     @pytest.mark.asyncio
     async def test_push_method(self, mock_github_config):

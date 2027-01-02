@@ -831,7 +831,9 @@ class GitlabRepository:
             params["path"] = path
         # The consumer scans at most STATS_COMMIT_SCAN_LIMIT entries for
         # the last non-stats commit; never pull more history than that.
-        items = self._paginated("/repository/commits", params)
+        params.update(page=1, per_page=min(PER_PAGE, STATS_COMMIT_SCAN_LIMIT + 1))
+        listed = self._json(self._request("GET", "/repository/commits", params=params))
+        items = listed if isinstance(listed, list) else []
         return [_CommitInfo(item) for item in items[: STATS_COMMIT_SCAN_LIMIT + 1]]
 
     def compare(self, base: str, head: str) -> _Comparison:
@@ -1157,13 +1159,35 @@ class GitlabRepository:
         # does not land leaves the store stale for the next full sync,
         # like any failed push.
         total = len(chunks)
+        previous = self._previous_revision() if total > 1 else None
         sha = ""
         for number, chunk in enumerate(chunks, start=1):
             chunk_message = f"{message} ({number}/{total})" if total > 1 else message
-            sha = self._post_commit(chunk_message, chunk)
+            # Only the last one completes the snapshot. With its date on an
+            # earlier one, a sync that is cut short would look like the newest
+            # copy after a restart, with a part of its files missing.
+            sha = self._post_commit(
+                chunk_message, chunk, revision=previous if number < total else None
+            )
             self._cache_actions(chunk, sha)
         tree.sha = sha
         return _Commit(sha)
+
+    def _previous_revision(self) -> float:
+        """The date of the snapshot the branch holds now; 0 without one."""
+        if self._branch_missing:
+            return 0.0
+        commits = self._json(
+            self._request(
+                "GET",
+                "/repository/commits",
+                params={"ref_name": self._branch, "per_page": 1},
+            )
+        )
+        if not isinstance(commits, list) or not commits:
+            return 0.0
+        date = _Commit("", commits[0]).committer.date
+        return date.timestamp() if date is not None else 0.0
 
     def commit_history(self, ref: str, max_items: int) -> List[str]:
         """The shas of the first ``max_items`` commits of ``ref``'s
@@ -1274,7 +1298,10 @@ class GitlabRepository:
             if preserve_revision
             else None
         )
-        sha = ""
+        # Built beside the branch, which is pointed at the result in one step:
+        # cut off halfway, it would hold a part of the files.
+        scratch = f"{self._branch}-compaction"
+        sha = anchor
         for number, chunk in enumerate(chunks, start=1):
             sha = self._post_commit(
                 _with_revision(
@@ -1282,10 +1309,20 @@ class GitlabRepository:
                     revision.timestamp() if revision is not None else None,
                 ),
                 chunk,
-                force=number == 1,
-                start_sha=anchor if number == 1 else None,
+                force=True,
+                start_sha=sha,
+                branch=self._branch if number == total else scratch,
             )
-            self._cache_actions(chunk, sha)
+        # What the branch holds did not change, only what is behind it.
+        self._invalidate_tree_cache()
+        if total > 1:
+            try:
+                self._request(
+                    "DELETE", f"/repository/branches/{quote(scratch, safe='')}"
+                )
+            except Exception as ex:
+                # The next compaction overwrites it.
+                logger.warning(f"Could not remove the branch {scratch}: {ex}")
         return len(history)
 
     def _noop_commit(self) -> str:
@@ -1327,12 +1364,14 @@ class GitlabRepository:
         actions: List[dict],
         force: bool = False,
         start_sha: Optional[str] = None,
+        branch: Optional[str] = None,
+        revision: Optional[float] = None,
     ) -> str:
+        if revision is None:
+            revision = getattr(self._local, "snapshot_revision", None)
         body: Dict[str, Any] = {
-            "branch": self._branch,
-            "commit_message": _with_revision(
-                message, getattr(self._local, "snapshot_revision", None)
-            ),
+            "branch": branch or self._branch,
+            "commit_message": _with_revision(message, revision),
             "actions": actions,
         }
         if force:
@@ -1620,24 +1659,15 @@ class GitlabTreeRepoMetadataRepository(GithubRepoMetadataRepository):
             return await asyncio.to_thread(
                 self._gitlab.get_file_text, self._document_path
             )
-        except GithubException as ex:
-            if ex.status == 429:
-                # An unreadable legacy document is not an empty tree.
-                raise
-            logger.warning(
-                "Could not read GitLab metadata document %s: %s",
-                self._document_path,
-                ex,
-            )
-            return None
+        except GitlabRateLimited:
+            raise
         except Exception as ex:
-            # A document that cannot be read must not shadow a tree that
-            # simply is empty; the next push re-syncs the repo anyway.
-            logger.warning(
+            # Not an empty tree: the next push would store one and remove the
+            # document that has the files.
+            raise TechnicalError(
                 f"Could not read the metadata document {self._document_path} "
                 f"from {self._ghc.repo_name}@{self._ghc.commit}: {ex}"
-            )
-            return None
+            ) from ex
 
     async def _remove_document(self) -> None:
         if self._document_removed:

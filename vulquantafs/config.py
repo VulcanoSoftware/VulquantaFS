@@ -1140,11 +1140,15 @@ class TGFSConfig:
                 "vulquantafs.shutdown_timeout_s must be a finite positive number"
             )
         metadata_config: Dict[str, MetadataConfigDict] = data.get("metadata", {})
+        for block in ("users", "jwt", "server"):
+            if block not in data:
+                raise ValueError(f"vulquantafs.{block} is missing in the config")
 
         return cls(
             users=(
                 {
-                    username: UserConfig.from_dict(user)
+                    # YAML reads an unquoted 1234 as a number.
+                    str(username): UserConfig.from_dict(user)
                     for username, user in data["users"].items()
                 }
                 if data["users"]
@@ -1357,6 +1361,12 @@ class DiscordConfig:
                 raise ValueError(f"backends.discord.{key} must be at least 1")
             return value
 
+        retry_interval = float(data.get("upload_retry_interval", 5.0))
+        if not math.isfinite(retry_interval) or retry_interval < 0:
+            raise ValueError(
+                "backends.discord.upload_retry_interval must be 0 or more seconds"
+            )
+
         return cls(
             bot_tokens=[str(t) for t in tokens],
             max_file_size_bytes=max_file_size,
@@ -1364,7 +1374,7 @@ class DiscordConfig:
                 data.get("delete_messages_on_remove", False)
             ),
             upload_max_retries=positive("upload_max_retries", 10),
-            upload_retry_interval=float(data.get("upload_retry_interval", 5.0)),
+            upload_retry_interval=retry_interval,
             # Every bot busy by default: one part in flight per bot, and at
             # least three so a single bot still overlaps its requests.
             max_concurrent_uploads=positive(
@@ -1974,8 +1984,10 @@ __config: Config | None = None
 
 
 def _load_config(file_path: str) -> Config:
-    with open(file_path, "r") as file:
+    with open(file_path, "r", encoding="utf-8") as file:
         data = yaml.safe_load(file)
+        if not isinstance(data, dict):
+            raise ValueError(f"{file_path} is empty or not a VulquantaFS config")
         return Config.from_dict(data)
 
 

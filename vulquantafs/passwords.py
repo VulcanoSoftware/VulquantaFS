@@ -149,7 +149,14 @@ def plaintext_users(users: Mapping[str, _HasPassword]) -> List[str]:
 
 def warn_about_plaintext(users: Mapping[str, _HasPassword]) -> None:
     """At startup. Names the users, never the passwords."""
-    if names := plaintext_users(users):
+    unusable = [n for n, u in users.items() if not isinstance(u.password, str)]
+    if unusable:
+        logger.warning(
+            "%s cannot log in: YAML does not read the password in the config as "
+            "text. Put it between quotes.",
+            ", ".join(repr(name) for name in unusable),
+        )
+    if names := [n for n in plaintext_users(users) if n not in unusable]:
         logger.warning(
             "The config holds the password of %s as plain text. That keeps "
             "working, but whoever reads the config can log in. Replace it with "

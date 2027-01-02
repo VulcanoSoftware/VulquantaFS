@@ -576,6 +576,7 @@ class FileUploader:
             id=self._file_id,
             parts=self._total_parts,
             name=self._file_name,
+            big=self._is_big,
         )
 
     async def send(self, chat_id: int, caption: str = "") -> SendMessageResp:

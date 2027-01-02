@@ -830,10 +830,13 @@ const readEncryption = (
   const passphrase = asString(raw.passphrase);
   const passphraseEnv = asString(raw.passphrase_env);
   const passphraseFile = asString(raw.passphrase_file);
-  const source: PassphraseSource = passphrase
-    ? "passphrase"
+  // The one the server uses when the file has more than one.
+  const source: PassphraseSource = passphraseEnv
+    ? "passphrase_env"
     : passphraseFile
     ? "passphrase_file"
+    : passphrase
+    ? "passphrase"
     : "passphrase_env";
   return {
     enabled: asBoolean(raw.enabled, false),
@@ -974,6 +977,10 @@ export const importConfig = (text: string): ImportedConfig => {
         "used_to_upload",
         "used_to_download",
       ]);
+      // Another file would mean logging in again.
+      config.telegram.account.session_file =
+        asString(telegram.account.session_file).trim() ||
+        config.telegram.account.session_file;
       withUserAccountUpload = asBoolean(telegram.account.used_to_upload, false);
       withUserAccountDownload = asBoolean(
         telegram.account.used_to_download,

@@ -31,6 +31,7 @@ from vulquantafs.core.repository.interface import IFileContentRepository
 from vulquantafs.crypto.cipher import (
     CHUNK_OVERHEAD,
     ChunkedAESGCM,
+    CipherError,
     chunk_to_ciphertext_offset,
     plaintext_offset_to_chunk,
 )
@@ -84,6 +85,8 @@ class _HeaderCache:
 
     def put(self, version_id: str, entry: Optional[tuple[FileHeader, bytes]]) -> None:
         if version_id in self._store:
+            # A second attempt at writing a version has its own salt.
+            self._store[version_id] = entry
             return
         if len(self._store) >= self._capacity:
             evict = self._order.pop(0)
@@ -445,11 +448,6 @@ async def _decrypting_stream(
         return plaintext
 
     async for piece in inner_stream:
-        if emitted >= trim_total:
-            # We already have everything the caller asked for. Drain the
-            # rest of the inner stream silently so the underlying tasks can
-            # complete cleanly.
-            continue
         buf += piece
         # Decrypt all full non-last chunks we can. The very last expected
         # chunk is deferred until the stream is fully consumed, because we
@@ -474,3 +472,8 @@ async def _decrypting_stream(
         out = _trim_and_count(plaintext)
         if out:
             yield out
+    if emitted < trim_total:
+        # Said aloud: a short answer without an error looks like a whole file.
+        raise CipherError(
+            f"the stored file ends {trim_total - emitted} bytes too early"
+        )

@@ -284,7 +284,10 @@ class ReplicationQueue:
         item.attempts += 1
         item.last_error = error
         item.not_before = time.time() + min(
-            RETRY_BASE_SECONDS * 2 ** (item.attempts - 1), RETRY_MAX_SECONDS
+            # Bounded: a store that stays away for days gets past the 1024
+            # attempts at which the float overflows.
+            RETRY_BASE_SECONDS * 2 ** min(item.attempts - 1, 30),
+            RETRY_MAX_SECONDS,
         )
         self._save_soon()
         self._request_backup(fs_name)

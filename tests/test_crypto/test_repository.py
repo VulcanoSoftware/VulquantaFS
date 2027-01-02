@@ -20,7 +20,7 @@ from typing import List, Optional
 import pytest
 
 from vulquantafs.core.repository.interface import IFileContentRepository
-from vulquantafs.crypto.cipher import CHUNK_OVERHEAD
+from vulquantafs.crypto.cipher import CHUNK_OVERHEAD, CipherError
 from vulquantafs.crypto.header import HEADER_SIZE, InvalidHeaderError
 from vulquantafs.crypto.repository import EncryptingFileContentRepository
 from vulquantafs.reqres import (
@@ -644,3 +644,27 @@ async def test_a_file_just_written_needs_no_header_probe() -> None:
 
     out = await _collect(await repo.get(fv, 0, -1, "test.bin"))
     assert out == plaintext
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_ends_too_early_is_an_error() -> None:
+    repo = _make_repo()
+    data = os.urandom(200_000)
+    fv = await _save_and_get_fv(repo, data)
+    files = repo._inner._files
+    (message_id,) = fv.message_ids
+    # Exactly after the first chunk: what is left decrypts fine.
+    files[message_id] = files[message_id][: HEADER_SIZE + 4096 + CHUNK_OVERHEAD]
+
+    with pytest.raises(CipherError):
+        await _collect(await repo.get(fv, 0, -1, "x"))
+
+
+def test_a_second_attempt_replaces_the_cached_header() -> None:
+    from vulquantafs.crypto.repository import _HeaderCache
+
+    cache = _HeaderCache(4)
+    first, second = ("h1", b"1"), ("h2", b"2")
+    cache.put("v", first)  # type: ignore[arg-type]
+    cache.put("v", second)  # type: ignore[arg-type]
+    assert cache._store["v"] == second

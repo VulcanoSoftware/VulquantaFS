@@ -24,6 +24,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { vscDarkPlus } from "react-syntax-highlighter/dist/esm/styles/prism";
 import { DOCKERHUB_IMAGE, GHCR_IMAGE } from "../lib/coordinates";
+import { copyText } from "../lib/copy-text";
 import { ColumnResizeHandle } from "../appearance/ColumnResizeHandle";
 import { CustomizePanel } from "../appearance/CustomizePanel";
 import { DEFAULT_SETTINGS, useAppearance } from "../appearance/AppearanceProvider";
@@ -186,9 +187,9 @@ const metadataEntryYaml = (entry: MetadataEntry): MetadataEntryYaml => {
   if (entry.type === "github_repo") {
     const filePath = entry.github_repo.file_path.trim();
     yaml.github_repo = {
-      repo: entry.github_repo.repo,
-      commit: entry.github_repo.commit,
-      access_token: entry.github_repo.access_token,
+      repo: entry.github_repo.repo.trim(),
+      commit: entry.github_repo.commit.trim(),
+      access_token: entry.github_repo.access_token.trim(),
       // The tree layout is the loader's default; only the document
       // layout has to be spelled out.
       ...(entry.github_repo.layout === "document"
@@ -210,9 +211,9 @@ const metadataEntryYaml = (entry: MetadataEntry): MetadataEntryYaml => {
     const baseUrl = entry.gitlab_repo.base_url.trim();
     const filePath = entry.gitlab_repo.file_path.trim();
     yaml.gitlab_repo = {
-      repo: entry.gitlab_repo.repo,
-      branch: entry.gitlab_repo.branch,
-      access_token: entry.gitlab_repo.access_token,
+      repo: entry.gitlab_repo.repo.trim(),
+      branch: entry.gitlab_repo.branch.trim(),
+      access_token: entry.gitlab_repo.access_token.trim(),
       ...(baseUrl !== "" && baseUrl !== GITLAB_DEFAULTS.base_url
         ? { base_url: baseUrl }
         : {}),
@@ -238,6 +239,17 @@ const metadataEntryYaml = (entry: MetadataEntry): MetadataEntryYaml => {
     };
   }
   return yaml;
+};
+
+// What was pasted often has a space or a line break around it.
+const filledIn = (tokens: string[]): string[] =>
+  tokens.map((token) => token.trim()).filter((token) => token !== "");
+
+// Names of the number fields that are empty: those are NaN.
+const emptyNumbers = (value: unknown, key = ""): string[] => {
+  if (typeof value === "number") return Number.isNaN(value) ? [key] : [];
+  if (typeof value !== "object" || value === null) return [];
+  return Object.entries(value).flatMap(([name, item]) => emptyNumbers(item, name));
 };
 
 // Signs the logins, so it has to be impossible to guess. 64 characters to
@@ -430,8 +442,10 @@ export default function ConfigGenerator() {
   const updateStore = (
     index: number,
     field: keyof StoreConfig,
-    value: string
+    text: string
   ) => {
+    // The file systems find a store by its exact name.
+    const value = field === "name" ? text.trim() : text;
     const stores = [...config.stores];
     const oldName = stores[index].name;
     stores[index] = { ...stores[index], [field]: value };
@@ -834,15 +848,15 @@ export default function ConfigGenerator() {
         ...(config.telegram.enabled && telegramUsed
           ? {
               telegram: {
-                api_id: config.telegram.api_id,
-                api_hash: config.telegram.api_hash,
+                api_id: config.telegram.api_id.trim(),
+                api_hash: config.telegram.api_hash.trim(),
                 lib: config.telegram.lib,
                 ...(withUserAccountUpload ||
                 withUserAccountDownload ||
                 withUserAccountPinned
                   ? {
                       account: {
-                        session_file: "account.session",
+                        session_file: config.telegram.account.session_file,
                         used_to_upload: withUserAccountUpload,
                         used_to_download: withUserAccountDownload,
                       },
@@ -850,9 +864,7 @@ export default function ConfigGenerator() {
                   : {}),
                 bot: {
                   session_file: config.telegram.bot.session_file,
-                  tokens: config.telegram.bot.tokens.filter(
-                    (token) => token.trim() !== ""
-                  ),
+                  tokens: filledIn(config.telegram.bot.tokens),
                 },
               },
             }
@@ -860,9 +872,7 @@ export default function ConfigGenerator() {
         ...(config.discord.enabled
           ? {
               discord: {
-                bot_tokens: config.discord.bot_tokens.filter(
-                  (token) => token.trim() !== ""
-                ),
+                bot_tokens: filledIn(config.discord.bot_tokens),
                 max_file_size_bytes: config.discord.max_file_size_bytes,
                 delete_messages_on_remove:
                   config.discord.delete_messages_on_remove,
@@ -1047,7 +1057,23 @@ export default function ConfigGenerator() {
         .filter((error) => error !== null)
     )
   );
+  const missingNumbers = Array.from(new Set(emptyNumbers(buildConfigForYaml())));
+  const { server, sftp } = config.vulquantafs;
+  const ports = [server.port, ...(sftp.enabled ? [sftp.port] : [])];
+  const portError = ports.some((port) => port < 1 || port > 65535)
+    ? "A port is a number from 1 to 65535."
+    : new Set(ports).size < ports.length
+      ? "The server and SFTP need a port of their own."
+      : null;
+  // The config can hold a name once, so one of them would be lost.
+  const usernames = config.vulquantafs.users
+    .map((user) => user.username)
+    .filter((name) => name.trim() !== "");
+  const doubleUser = usernames.find((name, i) => usernames.indexOf(name) !== i);
   const exportInvalid =
+    missingNumbers.length > 0 ||
+    portError !== null ||
+    doubleUser !== undefined ||
     renewalErrors.length > 0 ||
     incompleteProxies.length > 0 ||
     !memoryBudgetValid ||
@@ -1084,7 +1110,7 @@ export default function ConfigGenerator() {
 
   const copyToClipboard = () => {
     const yamlContent = generateYaml();
-    navigator.clipboard.writeText(yamlContent);
+    copyText(yamlContent);
   };
 
   const regenerateJwtSecret = () => {
@@ -1524,6 +1550,14 @@ export default function ConfigGenerator() {
                           <MenuItem value={100000000}>
                             100 MB (boost level 3)
                           </MenuItem>
+                          {![1e7, 2e7, 5e7, 1e8].includes(
+                            config.discord.max_file_size_bytes
+                          ) && (
+                            <MenuItem value={config.discord.max_file_size_bytes}>
+                              {config.discord.max_file_size_bytes / 1e6} MB (from
+                              your config)
+                            </MenuItem>
+                          )}
                         </Select>
                       </FormControl>
                     </Explained>
@@ -2411,6 +2445,13 @@ export default function ConfigGenerator() {
                       The memory budget must be a whole number of at least 64
                       MB, or turn the limit off.{" "}
                     </>
+                  )}
+                  {missingNumbers.length > 0 && (
+                    <>Fill in a number for {missingNumbers.join(", ")}. </>
+                  )}
+                  {portError && <>{portError} </>}
+                  {doubleUser !== undefined && (
+                    <>There are two users called {doubleUser}. </>
                   )}
                   {sftpError && <>SFTP: {sftpError} </>}
                   {internetError && <>Internet speed: {internetError} </>}

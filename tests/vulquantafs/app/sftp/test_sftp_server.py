@@ -207,7 +207,8 @@ class TestScandir:
         entries = await collect(admin.scandir(b"/notes"))
 
         assert names(entries) == [".", "..", "sub", "note.txt"]
-        assert next(e for e in entries if e.filename == b"note.txt").attrs.size == 0
+        # Left out: zero would make a client that compares sizes send it again.
+        assert next(e for e in entries if e.filename == b"note.txt").attrs.size is None
 
 
 class TestStat:
@@ -414,7 +415,63 @@ class TestReadonlyUser:
 
     async def test_may_not_setstat(self, viewer):
         with pytest.raises(asyncssh.SFTPPermissionDenied):
-            viewer.setstat(b"/notes/note.txt", asyncssh.SFTPAttrs())
+            await viewer.setstat(b"/notes/note.txt", asyncssh.SFTPAttrs())
+
+    async def test_lsetstat_is_checked_like_setstat(self, viewer, admin, tmp_path):
+        # asyncssh's own version works on the disk of the server.
+        outside = tmp_path / "outside"
+        outside.write_text("x")
+        before = outside.stat()
+        attrs = asyncssh.SFTPAttrs(
+            uid=before.st_uid, gid=before.st_gid, atime=1, mtime=1
+        )
+
+        with pytest.raises(asyncssh.SFTPPermissionDenied):
+            await viewer.lsetstat(str(outside).encode(), attrs)
+        await admin.lsetstat(str(outside).encode(), attrs)
+
+        assert outside.stat().st_mtime == before.st_mtime
+
+    def test_nothing_reaches_the_disk_of_the_server(self, admin):
+        # Operations asyncssh may add later end here instead of on the disk.
+        with pytest.raises(asyncssh.SFTPOpUnsupported):
+            admin.map_path(b"/etc/passwd")
+        # Every operation that exists is replaced, except what is harmless.
+        inherited = {
+            name
+            for name, value in vars(asyncssh.SFTPServer).items()
+            if callable(value)
+            and not name.startswith("_")
+            and name not in vars(TGFSSFTPServer)
+        }
+        assert inherited <= {
+            "convert_attrs",
+            "format_user",
+            "format_group",
+            "format_longname",
+            "reverse_map_path",
+            "lock",
+            "unlock",
+        }
+
+
+class TestSize:
+    async def test_setstat_empties_a_file(self, admin, mocker):
+        truncate = mocker.patch("vulquantafs.core.ops.Ops.truncate")
+
+        await admin.setstat(b"/notes/note.txt", asyncssh.SFTPAttrs(size=FILE_SIZE))
+        truncate.assert_not_called()
+        await admin.setstat(b"/notes/note.txt", asyncssh.SFTPAttrs(size=0))
+
+        truncate.assert_awaited_once_with("/note.txt")
+
+    async def test_another_size_is_refused_not_ignored(self, admin):
+        with pytest.raises(asyncssh.SFTPOpUnsupported):
+            await admin.setstat(b"/notes/note.txt", asyncssh.SFTPAttrs(size=7))
+
+    async def test_fsync_does_not_fail_an_upload(self, admin):
+        handle = await admin.open(b"/notes/new.txt", 0x02 | 0x08, asyncssh.SFTPAttrs())
+        assert admin.fsync(handle) is None
 
 
 class TestUnsupportedOperations:

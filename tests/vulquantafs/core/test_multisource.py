@@ -1,6 +1,7 @@
 """Multi-source reads: several stores share one download (plan, 4.11)."""
 
 import asyncio
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
@@ -467,3 +468,35 @@ class TestThroughTheRepository:
         primary.fail.add("download_file")
 
         assert await stack.read("a.bin") == DATA
+
+
+class TestStrandedPiece:
+    async def test_benching_the_last_store_for_a_piece_ends_the_read(self):
+        """A piece that failed on one store waits for the other; when that one
+        is benched for failures of its own, nobody is left to fetch it."""
+
+        class Scripted:
+            def __init__(self, key, plan):
+                self.key, self.plan = key, plan
+
+            async def download_file(self, message_id, begin, end):
+                delay, fails = self.plan.get(begin // 10, (0.001, False))
+                await asyncio.sleep(delay)
+                if fails:
+                    raise RuntimeError(f"{self.key} cannot serve {begin}")
+
+                async def chunks():
+                    yield b"x" * (end - begin + 1)
+
+                return SimpleNamespace(chunks=chunks(), size=end - begin + 1)
+
+        b = Scripted("B", {0: (0.03, True)})
+        a = Scripted("A", {1: (0.015, True), 2: (0.045, True), 3: (0.15, False)})
+        views = [
+            StoreView(cast(IStore, b), [1], [100], slots=1),
+            StoreView(cast(IStore, a), [1], [100], slots=2),
+        ]
+        stream = read(views, 0, 99, piece=10, window=8, size=100).stream()
+
+        with pytest.raises(TechnicalError):
+            await asyncio.wait_for(collect(stream), 3)

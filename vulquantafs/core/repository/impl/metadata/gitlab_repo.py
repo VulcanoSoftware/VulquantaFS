@@ -194,6 +194,14 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
         params = f"?ref={quote(self._config.branch, safe='')}"
         data = await self._request("GET", self._file_url + params)
         if data is None:
+            # A token without access gets the same 404 as a document that does
+            # not exist yet.
+            project = f"{self._config.base_url}/api/v4/projects/{self._project_id}"
+            if await self._request("GET", project) is None:
+                raise TechnicalError(
+                    f"The GitLab project {self._config.repo} does not exist, or "
+                    f"the access token may not see it"
+                )
             self._exists = False
             raise NoStoredMetadata(
                 f"{self._config.repo}@{self._config.branch}:{self._config.file_path}"
@@ -234,7 +242,15 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
         # fresh repo. Both directions fall back once, so a race with
         # another writer or a stale ``_exists`` heals itself.
         if self._exists is False:
-            await self._create(payload_base)
+            try:
+                await self._create(payload_base)
+            except TechnicalError as ex:
+                # An earlier create may have landed although its answer got
+                # lost; asking for the same create forever would fail forever.
+                if "already exists" not in str(ex):
+                    raise
+                if not await self._update(payload_base):
+                    raise
         else:
             updated = await self._update(payload_base)
             if not updated:
@@ -283,7 +299,11 @@ class GitlabRepoMetadataRepository(IMetaDataRepository):
             "commit_message": "Back up the replication queue",
         }
         if self._backup_exists is False:
-            return await self._create_backup(payload)
+            try:
+                return await self._create_backup(payload)
+            except TechnicalError as ex:
+                if "already exists" not in str(ex):
+                    raise
         updated = await self._request("PUT", self._backup_file_url, json_body=payload)
         if updated is None:
             return await self._create_backup(payload)

@@ -665,7 +665,10 @@ class TestStreamedUpload:
             SendFileReq(
                 chat=12345,
                 file=UploadedFile(
-                    id=uploader.get_uploaded_file().id, parts=2, name="unnamed"
+                    id=uploader.get_uploaded_file().id,
+                    parts=2,
+                    name="unnamed",
+                    big=True,
                 ),
                 name="unnamed",
                 caption="",

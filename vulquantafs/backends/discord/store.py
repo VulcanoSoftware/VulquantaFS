@@ -319,8 +319,10 @@ class DiscordStore(IStore):
 
     async def get_messages(self, ids: list[int]) -> list[Optional[MessageResp]]:
         cache = channel_cache(self.channel_id).id
-        cached = cache.gets(ids)
-        missing = [mid for mid, msg in zip(ids, cached) if msg is None]
+        # Answered from here and not from the cache, which holds a limited
+        # number of messages: a large file has more parts than that.
+        found = dict(zip(ids, cache.gets(ids)))
+        missing = [mid for mid, msg in found.items() if msg is None]
         if missing:
             fetched = await self._retry(
                 "get_messages",
@@ -328,8 +330,11 @@ class DiscordStore(IStore):
             )
             for mid, message in zip(missing, fetched):
                 if message is not None:
-                    cache[mid] = await self._resolve_overflow(message)
-        return cache.gets(ids)
+                    resolved = await self._resolve_overflow(message)
+                    # An edit in the meantime left something newer there.
+                    found[mid] = cache.get(mid) or resolved
+                    cache[mid] = found[mid]
+        return [found[mid] for mid in ids]
 
     async def search_messages(self, search: str) -> list[MessageResp]:
         # Discord offers no message search to bots; nothing above this
@@ -423,7 +428,7 @@ class DiscordStore(IStore):
                 except BaseException:
                     self._upload_slots.release(background)
                     raise
-                if not data and index > 0:
+                if not data and (index > 0 or size < 0):
                     self._upload_slots.release(background)
                     break
                 index += 1
@@ -441,6 +446,11 @@ class DiscordStore(IStore):
                 remaining -= len(data)
                 if (size >= 0 and remaining <= 0) or len(data) < self._max_part_bytes:
                     break
+            if remaining > 0:
+                raise TechnicalError(
+                    f"Premature EOF uploading {file_name}: read "
+                    f"{size - remaining} of {size} bytes"
+                )
             if size < 0:
                 logger.info(
                     "Discord store %s reached EOF for %s: %d attachments, "
@@ -541,6 +551,10 @@ class DiscordStore(IStore):
                     stream=resp.chunks, size=size, name=f"part-{mid}"
                 )
             )
+            if len(sent) != 1:
+                raise TechnicalError(
+                    f"Re-uploading message {mid} produced {len(sent)} parts"
+                )
             res.append(sent[0].message_id)
         return res
 

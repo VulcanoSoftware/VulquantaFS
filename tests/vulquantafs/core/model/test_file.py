@@ -608,3 +608,17 @@ class TestSetLastModified:
     def test_a_file_without_versions_cannot_be_dated(self):
         with pytest.raises(ValueError, match="no version"):
             TGFSFileDesc.empty("a.txt").set_last_modified(datetime.datetime(2000, 1, 1))
+
+
+class TestWrittenNow:
+    def test_a_date_in_the_future_does_not_hide_what_is_written_later(self):
+        fd = TGFSFileDesc(name="a")
+        ahead = datetime.datetime.now() + datetime.timedelta(hours=1)
+        fd.add_version(
+            TGFSFileVersion(id="old", updated_at=ahead, _size=1, message_ids=[1])
+        )
+
+        fd.add_empty_version()
+
+        assert fd.latest_version_id != "old"
+        assert fd.get_latest_version().updated_at > ahead

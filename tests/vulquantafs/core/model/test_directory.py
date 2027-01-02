@@ -584,7 +584,7 @@ class TestTGFSDirectory:
         root = TGFSDirectory.root_dir()
 
         # Empty names are not allowed, so this should raise an exception
-        with pytest.raises(IndexError):
+        with pytest.raises(InvalidName):
             TGFSDirectory(name="", parent=root)
 
     def test_absolute_path_complex_hierarchy(self):

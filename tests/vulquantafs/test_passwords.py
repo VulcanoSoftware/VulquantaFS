@@ -96,6 +96,12 @@ class TestPlaintext:
         assert "'alice'" in caplog.text and "bob" not in caplog.text
         assert SECRET not in caplog.text
 
+    def test_a_number_as_the_password_is_explained(self, caplog):
+        passwords.warn_about_plaintext(users(alice=987654))
+
+        assert "'alice' cannot log in" in caplog.text
+        assert "987654" not in caplog.text
+
     def test_no_warning_when_everything_is_hashed(self, caplog):
         passwords.warn_about_plaintext(users(a=passwords.hash_password("x", QUICK)))
         assert not caplog.records

@@ -165,7 +165,7 @@ class TestFailoverAtBoot:
             "github_repo@vectrastack/vulquantafs_metadata@main"
         ]
 
-    async def test_an_unreachable_gitlab_mirror_leaves_the_primary_in_charge(
+    async def test_an_empty_primary_does_not_replace_an_unreachable_mirror(
         self, monkeypatch
     ):
         monkeypatch.setattr(
@@ -175,6 +175,8 @@ class TestFailoverAtBoot:
         )
 
         def empty_repo(self, method, url, *args, **kwargs):
+            if url.endswith("/repos/vectrastack/vulquantafs_metadata"):
+                return {}, {"created_at": "2026-01-01T00:00:00Z"}
             raise GithubException(404, {"message": "Not Found"}, None)
 
         monkeypatch.setattr(
@@ -195,12 +197,9 @@ class TestFailoverAtBoot:
             ]
         )
 
-        await layer.init()
-        await settled_initial_push(layer)
-
-        assert layer.metadata is not None
-        assert layer.metadata.dir.find_files() == []
-        assert layer.stale_stores() == ["gitlab_repo@group/project@main"]
+        # It may hold every file; an empty tree would be written over them.
+        with pytest.raises(TechnicalError, match="gitlab.com timed out"):
+            await layer.init()
 
 
 class TestOutageStaysUsable:

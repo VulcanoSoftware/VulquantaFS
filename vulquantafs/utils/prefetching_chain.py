@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import AsyncGenerator, AsyncIterable, Dict, Iterable, List, Optional
 
 from vulquantafs import bandwidth
+from vulquantafs.errors import TechnicalError
 
 # How many sources are read at once, and how many chunks may wait in front of
 # each of them. Peak memory of one stream is roughly
@@ -37,6 +38,13 @@ async def _pump(source: AsyncIterable[bytes], queue: "asyncio.Queue") -> None:
     try:
         async for chunk in source:
             await queue.put(chunk)
+    except asyncio.CancelledError as ex:
+        task = asyncio.current_task()
+        if task is None or task.cancelling():
+            raise
+        # A connection that closes cancels its own requests. Ending here
+        # without a word would leave the reader waiting forever.
+        error = TechnicalError(f"The store cancelled the download: {ex!r}")
     except Exception as ex:
         error = ex
     finally:

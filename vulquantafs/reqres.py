@@ -132,6 +132,9 @@ class UploadedFile:
     id: int
     parts: int
     name: str
+    # Whether the parts went up as those of a big file (over 10 MB), which
+    # Telegram wants to hear again when the file is used.
+    big: bool = False
 
 
 @dataclass

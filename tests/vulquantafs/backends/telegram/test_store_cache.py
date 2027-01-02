@@ -8,6 +8,7 @@ import pytest
 from vulquantafs.config import TransferConfig
 from vulquantafs.backends.telegram.store import TelegramStore
 from vulquantafs.backends.telegram import broker as mb
+from vulquantafs.errors import TechnicalError
 from vulquantafs.reqres import (
     Document,
     DownloadFileReq,
@@ -183,9 +184,22 @@ class TestSafety:
         """A short read must never be served later as a whole block."""
         bot.truncate_after = 100
 
-        await read(api, 0, BLOCK - 1)
+        with pytest.raises(TechnicalError, match="ended in block 0"):
+            await read(api, 0, BLOCK - 1)
 
         assert not cache.contains((CHANNEL, MESSAGE, 0))
+
+    @pytest.mark.asyncio
+    async def test_a_truncated_run_is_not_glued_to_the_next_block(
+        self, api, bot, cache
+    ):
+        """The block after it is cached: going on with that one would hand out
+        a file with a piece missing in the middle."""
+        await read(api, BLOCK, 2 * BLOCK - 1)
+        bot.truncate_after = 100
+
+        with pytest.raises(TechnicalError):
+            await read(api, 0, 2 * BLOCK - 1)
 
     @pytest.mark.asyncio
     async def test_the_short_final_block_is_cached(self, api, bot, cache):

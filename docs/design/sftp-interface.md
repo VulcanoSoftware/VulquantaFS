@@ -178,10 +178,17 @@ clients refuse to connect.
 All of these are shared with WebDAV and documented in the README:
 
 * uploads need scratch space the size of the file;
-* no append and no partial update — every write stores a new version;
+* no append; a resumed upload and a change in the middle of a file read the
+  old content back first, because every write stores a whole new version;
 * moving between two clients is refused;
 * no symlinks and no real permissions; `setstat` accepts and ignores, since
-  refusing would abort otherwise fine `rsync` and `sftp put` transfers.
+  refusing would abort otherwise fine `rsync` and `sftp put` transfers. Only
+  a size counts: 0 empties the file, the size it has changes nothing, and any
+  other one is refused.
+
+asyncssh's `SFTPServer` serves the disk of the machine it runs on for every
+method that is not overridden. `map_path` therefore raises, so that a method
+that a new asyncssh adds fails instead of reaching that disk.
 
 ## Tests
 

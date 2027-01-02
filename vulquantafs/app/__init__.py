@@ -180,26 +180,29 @@ def create_app(
         if not auth_header:
             return UNAUTHORIZED("Authorization header is missing")
         try:
-            if auth_header.startswith("Bearer "):
-                token = auth_header[7:]
-                user = auth_bearer(token)
-            elif auth_header.startswith("Basic "):
-                credentials = base64.b64decode(auth_header[6:]).decode("utf-8")
+            # The name of the scheme is case-insensitive (RFC 9110, 11.1).
+            scheme, _, value = auth_header.partition(" ")
+            if scheme.lower() == "bearer":
+                user = auth_bearer(value.strip())
+            elif scheme.lower() == "basic":
+                credentials = base64.b64decode(value).decode("utf-8")
                 username, password = credentials.split(":", 1)
                 user = await without_blocking(auth_basic, username, password)
 
             else:
                 return UNAUTHORIZED("Unsupported authentication method")
 
-            if request.method not in READONLY_METHODS and user.readonly:
-                # reject readonly users for non-readonly methods
-                return FORBIDDEN("You do not have permission to perform this action")
-            return await call_next(request)
-
         except Exception as e:
             # The reason stays in the log; the client only learns that it failed.
             logger.info("Authentication failed: %s", e)
             return UNAUTHORIZED("Authentication failed.")
+
+        if request.method not in READONLY_METHODS and user.readonly:
+            # reject readonly users for non-readonly methods
+            return FORBIDDEN("You do not have permission to perform this action")
+        # Outside the block above: an error of the request itself is no failed
+        # login, and a client told so asks its user for the password again.
+        return await call_next(request)
 
     class LoginRequest(BaseModel):
         username: str

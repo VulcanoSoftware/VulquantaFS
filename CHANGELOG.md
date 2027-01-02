@@ -155,8 +155,61 @@ the fact on the commits that shipped them.
   [Bulk File Forge](https://github.com/VulcanoSoftware/bulk-file-forge) as
   the way to generate the test sets.
 
+### Security
+
+- **Anybody who could log in over SFTP, also read-only or without a password on
+  a server without users, could change the owner and the times of files on the
+  server's own disk** (the request that changes a symbolic link went to the
+  disk instead of being refused). Turn SFTP off on an older version that
+  strangers can reach.
+- A login token keeps working only while its user is in the config with the
+  same password and rights. It used to stay valid until it expired.
+
+### Changed
+
+- **The server does not start with an empty list of files when a metadata
+  store cannot be reached**, also when another one is there but empty. It used
+  to start empty, and then wrote that over the real list once the store was
+  back.
+- The WebDAV and SFTP servers refuse names that cannot be stored, such as an
+  empty one.
+- The config generator does not export a config with an empty number, a
+  port that cannot exist or is used twice, or two users with the same name.
+
 ### Fixed
 
+- SFTP: an upload that was resumed, or a change in the middle of a file, lost
+  the old part of the file. A download that stopped early looked complete.
+- Telegram and Discord: a download that ended too early counted as complete,
+  and a message that was just changed could be read back in its old form. A
+  file over 10 MB sent with Telethon is announced as the big file it is.
+- Telegram: with Pyrogram, a channel given as `-1001234567890`, as in the
+  documentation, or by its name did not work.
+- A new version of a file could become older than the one before it when the
+  clock of the client was wrong, so the old content stayed.
+- Replacing a file by an empty one of unknown size failed or kept the old
+  content.
+- One damaged file description no longer makes its whole folder unreadable.
+- GitHub: a list of files over 1 MB in the `document` layout could not be read,
+  and a repository the token cannot see counted as an empty one.
+- GitLab: a file that was missing or already there made the whole save fail, and
+  a repository with a very long history was read without end.
+- A download no longer hangs when the connection to the store is cut off, or
+  when its file leaves the local cache meanwhile.
+- The list of finished uploads in memory kept growing for as long as the
+  server ran.
+- WebDAV: an error inside the server was reported as a wrong password, and
+  several malformed requests as an internal error.
+- Config: an empty file, a missing block and a password without quotes that
+  YAML reads as a number are explained. A username of digits can log in.
+- The web frontend's Docker image showed a page without working buttons: its
+  scripts were looked for in the wrong place. Its redirect also lost the port.
+- Config generator: a loaded config kept another passphrase than the server
+  uses when it had more than one, and lost the name of the account's session
+  file. A space around a pasted token or after the name of a store broke the
+  config, and the copy buttons did nothing without HTTPS.
+- Two quick pushes to `master` could leave the first commit, or its release,
+  without a Docker image.
 - FileZilla gave up after 20 seconds when the stores needed longer to confirm
   the end of a large WebDAV upload. The server now sends interim responses
   while it waits, to clients that can take them.

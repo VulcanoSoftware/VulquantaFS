@@ -832,3 +832,23 @@ class TestEndToEnd:
 
         stream = await file_api.retrieve(fr, 100, 5000, "big")
         assert b"".join([c async for c in stream]) == data[100:5001]
+
+
+class TestIncomplete:
+    async def test_a_stream_that_ends_early_is_not_stored_as_whole(self, store):
+        async def short():
+            yield b"12345"
+
+        with pytest.raises(TechnicalError, match="Premature EOF"):
+            await store.upload(FileMessageFromStream.new(stream=short(), size=25))
+
+    async def test_more_messages_than_the_cache_holds_are_all_found(
+        self, store, bot, monkeypatch
+    ):
+        ids = [await store.send_text(str(i)) for i in range(6)]
+        small = channel_cache(CHANNEL).id
+        monkeypatch.setattr(small, "gets", lambda wanted: [None for _ in wanted])
+
+        found = await store.get_messages(ids)
+
+        assert [m.text for m in found] == [str(i) for i in range(6)]

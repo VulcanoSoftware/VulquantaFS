@@ -28,7 +28,11 @@ class FileOrDirectoryDoesNotExist(BusinessError):
 
 class InvalidName(BusinessError):
     def __init__(self, name: str):
-        message = f"Invalid name: '{name}'. Name cannot begin with - or contain /"
+        shown = name.encode("utf-8", "backslashreplace").decode("utf-8")
+        message = (
+            f"Invalid name: '{shown}'. Name cannot begin with - or contain /, "
+            "cannot be empty, . or .., and has to be UTF-8"
+        )
         super().__init__(
             message=message,
             code=ErrorCode.INVALID_NAME,

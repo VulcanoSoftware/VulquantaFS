@@ -166,7 +166,7 @@ VulquantaFS uses 6 GitHub Actions workflows in `.github/workflows/`: the five de
 
 ### 3. Docker Publish on Master (`.github/workflows/docker-publish.yml`)
 - **Triggers**: Automatically runs via `workflow_run` when `Test and Coverage` workflow successfully completes on branch `master`.
-- **Builds & Pushes**: Multi-architecture (`linux/amd64`, `linux/arm64`) images tagged `:latest` and `:<commit_hash>` for both `<namespace>/vulquantafs` and `<namespace>/vulquantafs-fe`, where `<namespace>` is the repository's own publishing namespace (see above).
+- **Builds & Pushes**: Multi-architecture (`linux/amd64`, `linux/arm64`) images of the tested commit, tagged `:<commit_hash>` and, when no newer commit is waiting, `:latest`, for both `<namespace>/vulquantafs` and `<namespace>/vulquantafs-fe`, where `<namespace>` is the repository's own publishing namespace (see above).
 
 ### 4. Release Automation (`.github/workflows/release.yml`)
 - **Triggers**: On push of git tag `vX.Y.Z` or when a commit on `master` bumps the `version` in `pyproject.toml`.

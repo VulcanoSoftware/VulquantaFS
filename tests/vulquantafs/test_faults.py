@@ -324,6 +324,7 @@ async def test_a_drop_for_a_replaced_connection_leaves_the_new_one(store):
     client = object.__new__(impl.TelethonAPI)
     client._reconnect_locks = {}  # type: ignore[assignment]
     client._generations = {}
+    client._drops = set()
 
     class Sender:
         disconnected = False

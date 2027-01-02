@@ -271,7 +271,6 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
                 if is_loaded:
                     loaded.add(store.key)
 
-        failed_dated_read = False
         selected: Optional[tuple[MetadataStore, TGFSMetadata]] = None
         async for candidate, loaded_tree in self._read_candidates(candidates, loaded):
             if isinstance(loaded_tree, EMPTY_METADATA_ERRORS):
@@ -279,25 +278,27 @@ class ReplicatedMetadataRepository(IMetaDataRepository):
                 empty_store = empty_store or candidate
             elif isinstance(loaded_tree, Exception):
                 failed(candidate, loaded_tree)
-                failed_dated_read = True
             else:
                 selected = candidate, loaded_tree
 
         if selected is None:
-            if empty_store is not None and not failed_dated_read:
-                if failures:
-                    logger.warning(
-                        f"No metadata store could serve a tree "
-                        f"({'; '.join(failures)}); starting from the "
-                        f"empty tree of {empty_store.key}"
-                    )
+            # Only when every store says that it holds nothing. A store that
+            # did not answer may hold the whole tree, and an empty one would be
+            # written over it as soon as it is back.
+            if empty_store is not None and not failures:
                 # The selected empty store is the bootstrap source, not
                 # a stale copy that needs a full remote reconciliation.
                 self._stale.discard(empty_store.key)
                 self._loaded_from_mirror = not empty_store.primary
                 return TGFSMetadata(dir=TGFSDirectory.root_dir())
+            empty_note = (
+                f" ({empty_store.key} is empty, but that says nothing about "
+                f"what the others hold)"
+                if empty_store is not None
+                else ""
+            )
             raise TechnicalError(
-                "No metadata store could be read: " + "; ".join(failures)
+                "No metadata store could be read: " + "; ".join(failures) + empty_note
             ) from first_error
 
         winner, tree = selected

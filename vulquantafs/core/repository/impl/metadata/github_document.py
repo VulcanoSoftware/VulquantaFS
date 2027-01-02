@@ -100,6 +100,7 @@ class GithubDocumentMetadataRepository(IMetaDataRepository):
             )
         except GithubException as ex:
             if ex.status == 404:
+                await self._require_repository()
                 self._exists = False
                 raise NoStoredMetadata(
                     f"{self._config.repo}@{self._config.commit}:"
@@ -117,8 +118,9 @@ class GithubDocumentMetadataRepository(IMetaDataRepository):
                 f"{self._config.file_path}: {ex}"
             ) from ex
         self._exists = True
+        encoded = await self._encoded(content)
         try:
-            text = base64.b64decode(content.content).decode()
+            text = base64.b64decode(encoded).decode()
             if self._blob_key is not None:
                 text = decrypt_metadata_blob(
                     self._blob_key, text, legacy_key=self._legacy_blob_key
@@ -131,6 +133,30 @@ class GithubDocumentMetadataRepository(IMetaDataRepository):
                 f"Could not parse the metadata document of "
                 f"{self._config.repo}@{self._config.commit}:"
                 f"{self._config.file_path}: {ex}"
+            ) from ex
+
+    async def _encoded(self, content: ContentFile) -> str:
+        """The file's content in base64. The contents API leaves it out above
+        1 MB (``encoding: none``); the blob has it then."""
+        if content.encoding != "none":
+            return content.content
+        try:
+            blob = await asyncio.to_thread(self._repo.get_git_blob, content.sha)
+        except Exception as ex:
+            raise TechnicalError(
+                f"Could not read {content.sha} from {self._config.repo}: {ex}"
+            ) from ex
+        return blob.content
+
+    async def _require_repository(self) -> None:
+        """Raise when the repository itself cannot be seen: a token without
+        access gets the same 404 as a document that does not exist yet."""
+        try:
+            await asyncio.to_thread(lambda: self._repo.created_at)
+        except GithubException as ex:
+            raise TechnicalError(
+                f"The repository {self._config.repo} cannot be read; does it "
+                f"exist, and may the access token see it? ({ex})"
             ) from ex
 
     async def push(self) -> None:
@@ -291,7 +317,7 @@ class GithubDocumentMetadataRepository(IMetaDataRepository):
             if ex.status == 404:
                 return None
             raise
-        committed = base64.b64decode(content.content).decode("ascii")
+        committed = base64.b64decode(await self._encoded(content)).decode("ascii")
         if self._blob_key is not None and is_encrypted_metadata_blob(committed):
             return decrypt_metadata_blob(
                 self._blob_key, committed, legacy_key=self._legacy_blob_key

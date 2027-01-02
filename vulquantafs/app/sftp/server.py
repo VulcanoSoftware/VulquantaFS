@@ -384,14 +384,50 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
             return file_attrs(file_obj.size, 0, 0, self._readonly)
         raise asyncssh.SFTPInvalidHandle("Invalid file handle")
 
-    def setstat(self, path: bytes, attrs: SFTPAttrs) -> None:
+    @translate_errors
+    async def setstat(self, path: bytes, attrs: SFTPAttrs) -> None:
         # Ownership, modes and timestamps are not stored. Refusing here would
         # abort otherwise fine transfers -- `sftp put` and rsync set them on
         # every upload -- so accept and ignore, as the WebDAV side does.
         self._require_write()
+        if attrs.size is None:
+            return
+        # A size is not decoration, though: it cuts the file off.
+        resolved = resolve(path)
+        if resolved.is_root or resolved.is_client_root or self._is_dir(resolved):
+            raise asyncssh.SFTPFailure(f"{resolved.as_global()} is a directory")
+        current = (await self._file_attrs(resolved)).size
+        if current == attrs.size:
+            return
+        if attrs.size != 0:
+            raise asyncssh.SFTPOpUnsupported("A file can only be emptied, not resized")
+        if resolved in self._active_writes:
+            raise asyncssh.SFTPFailure(
+                f"{resolved.as_global()} is already being written"
+            )
+        await self._ops(resolved).truncate(resolved.relative)
+
+    async def lsetstat(self, path: bytes, attrs: SFTPAttrs) -> None:
+        # Never leave this one to asyncssh: its own version changes the file
+        # of that name on the disk of this server. There are no symlinks here.
+        await self.setstat(path, attrs)
+
+    def map_path(self, path: bytes) -> bytes:
+        # What asyncssh calls before it touches the disk of this server, in
+        # every operation that is not replaced here. Nothing may get there.
+        raise asyncssh.SFTPOpUnsupported("Not supported")
 
     def fsetstat(self, file_obj: object, attrs: SFTPAttrs) -> None:
         self._require_write()
+        size = getattr(file_obj, "size", None)
+        if attrs.size is not None and attrs.size != size:
+            raise asyncssh.SFTPOpUnsupported("An open file cannot be resized")
+
+    def fsync(self, file_obj: object) -> None:
+        # An upload is stored as a whole, and CLOSE is what reports whether
+        # that worked; an error here would make clients drop a good upload.
+        if not isinstance(file_obj, (ReadHandle, WriteHandle)):
+            raise asyncssh.SFTPInvalidHandle("Invalid file handle")
 
     def statvfs(self, path: bytes) -> asyncssh.SFTPVFSAttrs:
         return self._vfs_attrs()
@@ -461,7 +497,8 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
         for sub in directory.find_dirs():
             entries.append(self._name(sub.name, self._dir_entry_attrs(sub)))
 
-        file_refs = directory.find_files()
+        # A copy: the folder can change while the entries are looked up.
+        file_refs = list(directory.find_files())
         threshold = self._config.vulquantafs.sftp.fast_readdir_min_files
         if threshold and len(file_refs) >= threshold:
             client = self._client(resolved.client_name)
@@ -484,6 +521,8 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
             return_exceptions=True,
         )
         for file_ref, attr in zip(file_refs, attrs):
+            if isinstance(attr, FileOrDirectoryDoesNotExist):
+                continue  # removed in the meantime
             if isinstance(attr, BaseException):
                 # A single unreadable descriptor must not blank out the whole
                 # listing; show the entry with an unknown size instead.
@@ -492,7 +531,9 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
                     resolved.child(file_ref.name).as_global(),
                     attr,
                 )
-                attr = file_attrs(0, 0, 0, self._readonly)
+                # No size rather than zero, which would make a client that
+                # compares sizes send the file again.
+                attr = self._file_entry_attrs(None)
             entries.append(self._name(file_ref.name, cast(SFTPAttrs, attr)))
 
         return entries
@@ -529,6 +570,11 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
         return await self.open(path, _pflags_from_v56(desired_access, flags), attrs)
 
     async def _open_for_read(self, resolved: ResolvedPath) -> ReadHandle:
+        handle = await self._reader(resolved)
+        self._handles.append(handle)
+        return handle
+
+    async def _reader(self, resolved: ResolvedPath) -> ReadHandle:
         client = self._client(resolved.client_name)
         ops = Ops(client)
         fr = ops.stat_file(resolved.relative)
@@ -538,14 +584,12 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
         # outage into successful downloads of empty files.
         client.file_api.ensure_readable(fr, fd)
         size = await client.fc_repo.content_length(fd.get_latest_version())
-        handle = ReadHandle(
+        return ReadHandle(
             ops=ops,
             path=resolved.relative,
             name=resolved.basename,
             size=size,
         )
-        self._handles.append(handle)
-        return handle
 
     async def _open_for_write(self, resolved: ResolvedPath, pflags: int) -> WriteHandle:
         self._require_write()
@@ -584,6 +628,13 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
             create_empty_on_close=not exists,
             truncate_on_close=exists and bool(pflags & FXF_TRUNC),
             journal_file_ref=True,
+            # Without TRUNC the client changes a part of the file, or resumes an
+            # upload: what it does not write stays as it was.
+            original=(
+                functools.partial(self._reader, resolved)
+                if exists and not pflags & FXF_TRUNC
+                else None
+            ),
         )
         self._active_writes.add(resolved)
         self._write_paths[handle] = resolved

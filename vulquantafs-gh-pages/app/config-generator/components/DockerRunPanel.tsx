@@ -24,6 +24,7 @@ import {
 } from "../log-container";
 import { LoadFileButton } from "./LoadFileButton";
 import { LogFilesField } from "./LogFilesField";
+import { copyText } from "../../lib/copy-text";
 import { DOCKERHUB_HAS_TAG, IMAGE_TAG, IS_PREVIEW_IMAGE } from "../../lib/coordinates";
 
 type PathStyle = "unix" | "windows";
@@ -280,7 +281,7 @@ export function DockerRunPanel({
   const text = variant === "run" ? runCommand : composeYaml;
 
   const copy = () => {
-    navigator.clipboard.writeText(text).then(() => {
+    copyText(text).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     });

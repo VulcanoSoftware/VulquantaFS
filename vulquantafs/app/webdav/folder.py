@@ -2,11 +2,15 @@ from typing import AsyncIterator, Mapping, Optional, Tuple
 
 from asgidav.folder import Folder as _Folder
 from vulquantafs.app.fs_cache import FSCache, gfc
-from vulquantafs.app.utils import strip_webdav_prefix
+from vulquantafs.app.utils import check_same_client, strip_webdav_prefix
 from vulquantafs.core import Client, Ops
 from vulquantafs.utils.time import FIRST_DAY_OF_EPOCH, ts
 
 from .resource import Resource, store_upload
+
+# The top level is the list of configured file systems, not a writable
+# directory.
+_NO_NEW_MEMBERS = "the top level only holds the configured file systems"
 
 
 class Folder(_Folder):
@@ -31,11 +35,14 @@ class Folder(_Folder):
         return self.__sub_folders.union(self.__sub_files)
 
     async def member(self, path: str):
-        path_parts = path.split("/", 1)
+        # Slashes too many change nothing; "a//b" is not "a" itself.
+        path_parts = path.strip("/").split("/", 1)
         if path_parts[0] == "":
             return self
 
         if path_parts[0] in self.__sub_files:
+            if len(path_parts) > 1:
+                return None  # a file has nothing below it
             return Resource(self._sub_path(path_parts[0]), self.__client)
 
         if path_parts[0] in self.__sub_folders:
@@ -71,7 +78,14 @@ class Folder(_Folder):
     async def last_modified(self) -> int:
         return self.__folder.modified_at_timestamp
 
+    async def check_transfer(self, target: str) -> None:
+        if self.__relative_path == "/":
+            raise NotImplementedError(_NO_NEW_MEMBERS)
+        check_same_client(target, self.__client.name)
+
     async def remove(self) -> None:
+        if self.__relative_path == "/":
+            raise NotImplementedError(_NO_NEW_MEMBERS)
         self.fs_cache.reset_parent(self.__relative_path)
         await self.__ops.rm_dir(self.__relative_path.rstrip("/"), True)
 
@@ -92,11 +106,6 @@ class Folder(_Folder):
         await self.__ops.mv_dir(
             self.__relative_path.rstrip("/"), destination.rstrip("/")
         )
-
-
-# The top level is the list of configured file systems, not a writable
-# directory.
-_NO_NEW_MEMBERS = "the top level only holds the configured file systems"
 
 
 class RootFolder(_Folder):
@@ -147,6 +156,9 @@ class RootFolder(_Folder):
 
     async def last_modified(self) -> int:
         return ts(FIRST_DAY_OF_EPOCH)
+
+    async def check_transfer(self, target: str) -> None:
+        raise NotImplementedError(_NO_NEW_MEMBERS)
 
     async def remove(self) -> None:
         raise NotImplementedError("RootFolder does not support removal")

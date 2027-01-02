@@ -52,6 +52,11 @@ class FakeGitlabSession:
         self.closed = True
 
 
+def no_document(method, url, body):
+    """A project that exists, without the document."""
+    return (404, "") if "/repository/" in url else (200, "{}")
+
+
 def gitlab_config(**overrides) -> GitlabRepoConfig:
     data = {
         "repo": "group/project",
@@ -83,7 +88,7 @@ def repository(session: FakeGitlabSession, config=None, blob_key=None):
 
 class TestGet:
     async def test_a_missing_document_is_no_stored_metadata(self):
-        session = FakeGitlabSession(lambda m, u, j: (404, ""))
+        session = FakeGitlabSession(no_document)
         repo = repository(session)
 
         with pytest.raises(NoStoredMetadata, match="group/project@main:metadata.json"):
@@ -100,7 +105,7 @@ class TestGet:
         assert [d.name for d in result.dir.find_dirs()] == ["docs"]
 
     async def test_the_url_targets_the_project_file_and_branch(self):
-        session = FakeGitlabSession(lambda m, u, j: (404, ""))
+        session = FakeGitlabSession(no_document)
         repo = repository(session, gitlab_config(file_path="backups/meta.json"))
 
         with pytest.raises(NoStoredMetadata):
@@ -114,7 +119,7 @@ class TestGet:
         )
 
     async def test_a_self_hosted_base_url_is_used(self):
-        session = FakeGitlabSession(lambda m, u, j: (404, ""))
+        session = FakeGitlabSession(no_document)
         repo = repository(
             session, gitlab_config(base_url="https://gitlab.example.com/")
         )
@@ -125,6 +130,12 @@ class TestGet:
         assert session.requests[0][1].startswith(
             "https://gitlab.example.com/api/v4/projects/"
         )
+
+    async def test_an_invisible_project_is_not_an_empty_store(self):
+        session = FakeGitlabSession(lambda m, u, j: (404, ""))
+
+        with pytest.raises(TechnicalError, match="may not see it"):
+            await repository(session).get()
 
     async def test_an_api_error_raises_technical(self):
         session = FakeGitlabSession(lambda m, u, j: (500, '{"message": "boom"}'))

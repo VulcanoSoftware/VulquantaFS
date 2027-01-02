@@ -1615,7 +1615,7 @@ class TestChunkedCommits:
         assert changed == set(names)
         for i, name in enumerate(names):
             assert fake.file_content("main", name) == str(i)
-        assert [body["commit_message"] for body in posts] == [
+        assert [body["commit_message"].split("\n")[0] for body in posts] == [
             "initial sync (1/3)",
             "initial sync (2/3)",
             "initial sync (3/3)",
@@ -1935,3 +1935,42 @@ class TestSharedBackoff:
         ]
         assert pages.count(1) == 1
         assert set(pages) == {1, 2, 3}
+
+
+class TestManyCommits:
+    def actions(self, count):
+        return [
+            {
+                "action": "create",
+                "file_path": f"f{i}",
+                "content": str(i),
+                "encoding": "text",
+            }
+            for i in range(count)
+        ]
+
+    async def test_a_sync_that_is_cut_short_does_not_look_complete(
+        self, gitlab, monkeypatch
+    ):
+        monkeypatch.setattr(gitlab_tree_mod, "GITLAB_COMMIT_ACTION_LIMIT", 2)
+        gitlab.commit(
+            "main", "old\n\n" + gitlab_tree_mod.REVISION_TRAILER + "100.0", []
+        )
+        facade = GitlabRepository(gitlab_config())
+        facade._local.snapshot_revision = 900.0
+
+        facade.create_git_commit(
+            "sync", gitlab_tree_mod._PendingTree(self.actions(5)), []
+        )
+
+        dates = [gitlab_tree_mod._metadata_revision(c) for c in gitlab.commits.values()]
+        revisions = [date.timestamp() for date in dates if date is not None]
+        assert revisions == [100.0, 100.0, 100.0, 900.0]
+
+    async def test_an_unreadable_document_is_not_an_empty_tree(self, gitlab):
+        gitlab.commit("main", "first", [])
+        store = TestGitlabTreeStore().repository(gitlab)
+        store._gitlab.get_file_text = Mock(side_effect=GithubException(500, {}, {}))
+
+        with pytest.raises(TechnicalError, match="metadata document"):
+            await store._read_document()

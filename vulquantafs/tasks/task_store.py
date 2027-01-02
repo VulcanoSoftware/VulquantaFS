@@ -11,6 +11,12 @@ def utcnow() -> datetime.datetime:
     return datetime.datetime.now(datetime.UTC)
 
 
+# Finished tasks are kept this long, and never more than this many: the
+# records live in memory, and every upload adds one.
+MAX_AGE_HOURS = 24
+MAX_FINISHED = 1000
+
+
 class TaskStore:
     def __init__(self):
         self._tasks: Dict[str, Task] = {}
@@ -23,6 +29,7 @@ class TaskStore:
         filename: str,
         size_total: Optional[int] = None,
     ) -> str:
+        await self.cleanup_completed_tasks()
         async with self._lock:
             task_id = str(uuid4())
             now = utcnow().isoformat()
@@ -127,16 +134,21 @@ class TaskStore:
                 return True
             return False
 
-    async def cleanup_completed_tasks(self, max_age_hours: int = 24) -> int:
+    async def cleanup_completed_tasks(self, max_age_hours: int = MAX_AGE_HOURS) -> int:
         async with self._lock:
             cutoff_time = datetime.datetime.now(datetime.UTC).timestamp() - (
                 max_age_hours * 3600
             )
             to_remove = []
+            finished = 0
 
-            for task_id, task in self._tasks.items():
+            # Newest first, so what is over the maximum is the oldest.
+            for task_id, task in reversed(self._tasks.items()):
                 if task.status in [TaskStatus.COMPLETED, TaskStatus.FAILED]:
-                    if task.updated_at:
+                    finished += 1
+                    if finished > MAX_FINISHED:
+                        to_remove.append(task_id)
+                    elif task.updated_at:
                         task_time = datetime.datetime.fromisoformat(
                             task.updated_at
                         ).timestamp()

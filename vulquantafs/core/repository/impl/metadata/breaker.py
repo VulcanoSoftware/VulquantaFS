@@ -164,7 +164,8 @@ class StoreCircuitBreaker:
         """The probe interval after ``self._trips_in_a_row`` consecutive
         unreachable results: the base cooldown, doubled per further trip
         until the multiplier above caps it."""
-        growth = 2.0 ** max(self._trips_in_a_row - 1, 0)
+        # Bounded: the float overflows at 2 ** 1024.
+        growth = 2.0 ** min(max(self._trips_in_a_row - 1, 0), 30)
         return self._cooldown * min(PROBE_COOLDOWN_MAX_MULTIPLIER, growth)
 
     def _start_prober_locked(self) -> None:

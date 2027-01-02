@@ -130,8 +130,7 @@ class TestPartition:
     def test_partition_edge_cases(self):
         part_size = 1024 * 1024 * 1024  # 1GB
 
-        # Zero size: the last-part calculation yields a full part.
-        assert list(TelegramStore._partition(0, part_size)) == [part_size]
+        assert list(TelegramStore._partition(0, part_size)) == [0]
         assert list(TelegramStore._partition(1, part_size)) == [1]
         assert list(TelegramStore._partition(part_size, part_size)) == [part_size]
 

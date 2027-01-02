@@ -300,6 +300,8 @@ def create_manager_app(
             for name, client in clients.items()
         }
 
+    backfills: set[asyncio.Task] = set()
+
     @app.post("/redundancy/backfill/{client_name}")
     async def start_backfill(client_name: str, verify: bool = Query(False)):
         """Mirror all pre-existing, unmirrored data of one client.
@@ -325,7 +327,10 @@ def create_manager_app(
             except Exception:
                 logger.exception(f"Mirror backfill for '{client_name}' crashed")
 
-        asyncio.get_running_loop().create_task(run())
+        task = asyncio.get_running_loop().create_task(run())
+        # The loop keeps only a weak reference to a task.
+        backfills.add(task)
+        task.add_done_callback(backfills.discard)
         return {"task_id": task_id}
 
     return app

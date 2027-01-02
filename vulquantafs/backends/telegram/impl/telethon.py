@@ -12,6 +12,7 @@ from typing import (
     List,
     Optional,
     Sequence,
+    Set,
     Tuple,
     TypeVar,
 )
@@ -31,6 +32,7 @@ from vulquantafs import bandwidth, faults, netproxy
 from vulquantafs.backends.telegram.interface import (
     ITDLibClient,
     TransportCancelledError,
+    channel_number,
 )
 from vulquantafs.config import Config, get_config
 from vulquantafs.errors import RpcTimeoutError, TechnicalError, UnDownloadableMessage
@@ -60,6 +62,7 @@ from vulquantafs.reqres import (
     aclose_content,
 )
 from vulquantafs.utils.chunk_cache import chunk_cache
+from vulquantafs.utils.files import write_private
 from vulquantafs.utils.message_cache import channel_cache
 from vulquantafs.utils.others import exclude_none
 
@@ -167,6 +170,7 @@ class TelethonAPI(ITDLibClient):
         # Counts the connects this client made per sender, so a drop that
         # was scheduled for one connection never disconnects a newer one.
         self._generations: Dict[int, int] = {}
+        self._drops: Set[asyncio.Task] = set()
 
     @property
     def _transfer_client(self) -> TelegramClient:
@@ -212,7 +216,10 @@ class TelethonAPI(ITDLibClient):
             except Exception:
                 logger.exception("Dropping a Telegram sender that went silent failed")
 
-        asyncio.get_running_loop().create_task(drop())
+        task = asyncio.get_running_loop().create_task(drop())
+        # The loop keeps only a weak reference to a task.
+        self._drops.add(task)
+        task.add_done_callback(self._drops.discard)
 
     async def _connected_rpc(
         self,
@@ -326,15 +333,18 @@ class TelethonAPI(ITDLibClient):
 
     async def get_messages(self, req: GetMessagesReq) -> GetMessagesResp:
         cache = channel_cache(req.chat).id
+        # Answered from here and not from the cache, which holds a limited
+        # number of messages: of a longer list it would have lost the first.
+        found = dict(zip(req.message_ids, cache.gets(req.message_ids)))
         if message_id_to_fetch := cache.find_nonexistent(req.message_ids):
             fetched_messages = await self.__get_messages(
                 entity=PeerChannel(channel_id=req.chat), ids=message_id_to_fetch
             )
 
             for message in exclude_none(self._transform_messages(fetched_messages)):
-                cache[message.message_id] = message
+                cache[message.message_id] = found[message.message_id] = message
 
-        return GetMessagesResp(cache.gets(req.message_ids))
+        return GetMessagesResp(found[mid] for mid in req.message_ids)
 
     async def send_text(self, req: SendTextReq) -> SendMessageResp:
         message = await self._connected_rpc(
@@ -346,36 +356,52 @@ class TelethonAPI(ITDLibClient):
         )
         return SendMessageResp(message_id=message.id)
 
+    @staticmethod
+    def _forget(chat: int, message_id: int) -> None:
+        channel_cache(chat).id[message_id] = None
+        chunk_cache().invalidate(chat, message_id)
+
     async def edit_message_text(self, req: EditMessageTextReq) -> SendMessageResp:
-        channel_cache(req.chat).id[req.message_id] = None
-        chunk_cache().invalidate(req.chat, req.message_id)
-        message = await self._connected_rpc(
-            "edit_message_text",
-            self._client,
-            lambda: self._client.edit_message(
-                entity=PeerChannel(channel_id=req.chat),
-                message=req.message_id,
-                text=req.text,
-            ),
-        )
+        self._forget(req.chat, req.message_id)
+        try:
+            message = await self._connected_rpc(
+                "edit_message_text",
+                self._client,
+                lambda: self._client.edit_message(
+                    entity=PeerChannel(channel_id=req.chat),
+                    message=req.message_id,
+                    text=req.text,
+                ),
+            )
+        finally:
+            # Again: a read during the edit may have kept the old content.
+            self._forget(req.chat, req.message_id)
         return SendMessageResp(message_id=message.id)
 
     async def edit_message_media(self, req: EditMessageMediaReq) -> Message:
-        channel_cache(req.chat).id[req.message_id] = None
-        chunk_cache().invalidate(req.chat, req.message_id)
-        message = await self._bounded(
-            "edit_message_media",
-            self._client.edit_message(
-                entity=PeerChannel(channel_id=req.chat),
-                message=req.message_id,
-                file=tlt.InputFile(
-                    id=req.file.id,
-                    parts=req.file.parts,
-                    name=req.file.name,
-                    md5_checksum="",
-                ),
-            ),
+        file = (
+            tlt.InputFileBig(id=req.file.id, parts=req.file.parts, name=req.file.name)
+            if req.file.big
+            else tlt.InputFile(
+                id=req.file.id,
+                parts=req.file.parts,
+                name=req.file.name,
+                md5_checksum="",
+            )
         )
+        self._forget(req.chat, req.message_id)
+        try:
+            message = await self._bounded(
+                "edit_message_media",
+                self._client.edit_message(
+                    entity=PeerChannel(channel_id=req.chat),
+                    message=req.message_id,
+                    file=file,
+                ),
+            )
+        finally:
+            # Again: a read during the edit may have kept the old content.
+            self._forget(req.chat, req.message_id)
         return Message(message_id=message.id)
 
     async def search_messages(self, req: SearchMessageReq) -> GetMessagesRespNoNone:
@@ -685,13 +711,12 @@ class TelethonAPI(ITDLibClient):
         await delete()
 
     async def resolve_channel_id(self, channel_id: str) -> int:
-        try:
-            return int(channel_id)
-        except ValueError:
-            entity = await self._client.get_entity(f"@{channel_id}")
-            if not isinstance(entity, tlt.Channel):
-                raise TechnicalError("Expected a Telegram channel")
-            return entity.id
+        if (number := channel_number(channel_id)) is not None:
+            return number
+        entity = await self._client.get_entity(f"@{channel_id.strip().lstrip('@')}")
+        if not isinstance(entity, tlt.Channel):
+            raise TechnicalError("Expected a Telegram channel")
+        return entity.id
 
     async def _get_me(self) -> GetMeResp:
         me = await self._client.get_me()
@@ -724,16 +749,11 @@ class Session:
                 f"{dir_} is a session file which only supports one bot session. "
                 f"Please remove the file to upgrade to multi-bot version."
             )
-        os.makedirs(dir_, exist_ok=True)
-        with open(self.session_file, "w") as f:
-            f.write(session_string)
+        self.save(session_string)
 
     def save(self, session_string: str):
-        if not os.path.exists(self.session_file):
-            dir_ = os.path.dirname(self.session_file)
-            os.makedirs(dir_, exist_ok=True)
-        with open(self.session_file, "w") as f:
-            f.write(session_string)
+        # Whoever can read this file is logged in as the account or bot.
+        write_private(self.session_file, session_string.encode())
 
 
 def _is_transient_telegram_login_error(ex: BaseException) -> bool:
