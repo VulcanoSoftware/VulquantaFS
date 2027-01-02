@@ -1,9 +1,12 @@
 import asyncio
+import json
 import time
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import aiohttp
+import discord
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer as Server
@@ -12,6 +15,7 @@ from telethon import TelegramClient
 
 from vulquantafs import bandwidth
 from vulquantafs.backends.discord.client import DiscordBotAPI, _gate_requests
+from vulquantafs.backends.discord.store import MAX_TEXT_CHARS, DiscordStore
 from vulquantafs.backends.telegram.impl.telethon import TelethonAPI
 from vulquantafs.backends.telegram.interface import ITDLibClient
 from vulquantafs.backends.telegram.uploader import FileUploader, WorkersConfig
@@ -377,9 +381,9 @@ class TestStores:
             return SaveFilePartResp(success=True)
 
         bandwidth.UPLOAD.set_mbps(self.PART * 8 / 0.3 / MB)  # a part in 0.3 s
-        uploader = self._small_upload(mocker, save, parts=6)
-        assert await asyncio.wait_for(uploader.upload(), 20) == 6 * self.PART
-        assert sent.count(1) == 2 and sorted(set(sent)) == list(range(6))
+        uploader = self._small_upload(mocker, save, parts=3)
+        assert await asyncio.wait_for(uploader.upload(), 20) == 3 * self.PART
+        assert sorted(sent) == [0, 1, 1, 2]
         await asyncio.gather(*others)
 
     async def test_a_store_that_falls_silent_is_still_given_up(self, mocker):
@@ -458,6 +462,73 @@ class TestStores:
         await bandwidth.unmetered(bot.http.request)(route, files=["f"])
         assert ("timeout" in seen[0]) is longer
         assert "timeout" not in seen[1] and "timeout" not in seen[2]
+
+    async def test_discord_metadata_without_an_answer_is_sent_again(self, monkeypatch):
+        """The real library and a server that takes an attachment and is silent."""
+        attempts: list = []
+
+        def reply(data):
+            # The library compares the content type literally.
+            return web.Response(
+                body=json.dumps(data).encode(), content_type="application/json"
+            )
+
+        def message(mid):
+            user = {"id": "1", "username": "b", "discriminator": "0", "avatar": None}
+            return reply(
+                {
+                    "id": str(mid),
+                    "channel_id": "5",
+                    "author": user,
+                    "content": "",
+                    "timestamp": "2026-01-01T00:00:00+00:00",
+                    "edited_timestamp": None,
+                    "tts": False,
+                    "mention_everyone": False,
+                    "mentions": [],
+                    "mention_roles": [],
+                    "attachments": [],
+                    "embeds": [],
+                    "pinned": False,
+                    "type": 0,
+                }
+            )
+
+        async def answer(request):
+            if request.method == "GET":
+                if request.path.endswith("@me"):
+                    return reply({"id": "1", "username": "b"})
+                return message(7)
+            await request.read()
+            attempts.append(request.method)
+            if attempts.count(request.method) == 1:
+                await asyncio.sleep(2)
+            return message(7)
+
+        app = web.Application()
+        app.router.add_route("*", "/{path:.*}", answer)
+        # The library leaves the time to aiohttp: five minutes in all.
+        monkeypatch.setattr(
+            aiohttp.client, "DEFAULT_TIMEOUT", aiohttp.ClientTimeout(total=0.3)
+        )
+        bot = discord.Client(intents=discord.Intents.none())
+        _gate_requests(bot)
+        api = DiscordBotAPI(bot)
+        monkeypatch.setattr(
+            api, "_channel", AsyncMock(return_value=bot.get_partial_messageable(5))
+        )
+        store = DiscordStore([api], 5, retry_interval=0.01)
+        bandwidth.UPLOAD.set_mbps(1)
+        async with Server(app) as server:
+            monkeypatch.setattr(discord.http.Route, "BASE", str(server.make_url("")))
+            await bot.http.static_login("token")
+            try:
+                async with asyncio.timeout(5):
+                    assert await store.send_text("x" * (MAX_TEXT_CHARS + 1)) == 7
+                    assert await store.replace_document(7, b"{}", "m.json") == 7
+            finally:
+                await bot.http.close()
+        assert attempts == ["POST", "POST", "PATCH", "PATCH"]
 
     async def test_a_store_is_not_called_slow_for_waiting_its_turn(self, monkeypatch):
         monkeypatch.setattr(tee, "STALL_LIMIT_S", 0.1)
