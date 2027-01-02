@@ -284,6 +284,7 @@ export const importCompose = (
   // A volume without a name or folder in the same place, which Docker does not
   // accept next to the folder in the form.
   const isNameless = (entry: unknown) =>
+    !(isMapping(entry) && entry.source) &&
     dataDirs.includes(
       textOf(isMapping(entry) ? entry.target : entry).replace(/(?<=.)\/+$/, "")
     );

@@ -23,6 +23,7 @@ from vulquantafs.core.repository.interface import IFileContentRepository
 from vulquantafs.crypto.cipher import CHUNK_OVERHEAD, CipherError
 from vulquantafs.crypto.header import HEADER_SIZE, InvalidHeaderError
 from vulquantafs.crypto.repository import EncryptingFileContentRepository
+from vulquantafs.errors import TechnicalError
 from vulquantafs.reqres import (
     FileContent,
     FileMessageFromBuffer,
@@ -668,3 +669,21 @@ def test_a_second_attempt_replaces_the_cached_header() -> None:
     cache.put("v", first)  # type: ignore[arg-type]
     cache.put("v", second)  # type: ignore[arg-type]
     assert cache._store["v"] == second
+
+
+@pytest.mark.asyncio
+async def test_a_failed_overwrite_leaves_the_old_bytes_readable() -> None:
+    repo = _make_repo()
+    data = os.urandom(10_000)
+    fv = await _save_and_get_fv(repo, data)
+    assert await _collect(await repo.get(fv, 0, -1, "x")) == data
+
+    async def refuse(_message):
+        raise TechnicalError("away")
+
+    repo._inner.save = refuse  # type: ignore[method-assign]
+    message = FileMessageFromBuffer.new(buffer=b"new", name="x")
+    message.version_id = fv.id
+    with pytest.raises(TechnicalError):
+        await repo.save(message)
+    assert await _collect(await repo.get(fv, 0, -1, "x")) == data

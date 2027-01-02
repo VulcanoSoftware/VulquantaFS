@@ -1481,9 +1481,16 @@ class GithubRepoMetadataRepository(IMetaDataRepository):
                 # A folder that cannot be read fails the load. Shown as an
                 # empty one, the next full sync would remove its files from
                 # the repository as well.
-                child_contents = self._ghc.repo.get_contents(
-                    content.path, ref=self._ghc.commit
-                )
+                try:
+                    child_contents = self._ghc.repo.get_contents(
+                        content.path, ref=self._ghc.commit
+                    )
+                except GithubException as ex:
+                    # Not as it is: a 404 would say that the repository is empty.
+                    raise TechnicalError(
+                        f"Could not read the folder '{child_dir.absolute_path}' "
+                        f"from {self._ghc.repo_name}@{self._ghc.commit}: {ex}"
+                    ) from ex
                 self._process_contents(child_contents, child_dir)
             elif content.type == "file":
                 try:

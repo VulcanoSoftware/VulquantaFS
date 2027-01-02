@@ -36,11 +36,11 @@ Telegram and Discord then only get encrypted files, so the connection to them ma
 
 Turning encryption on changes nothing about files that are already there; they stay readable for Telegram or Discord, and so do their names.
 
-**Do you still need older versions of a file? Download them first.** They are in the old messages, and a new upload starts without them, so removing those messages or the old folders destroys them for good. Upload the versions of a file again from oldest to newest, with the current one last: what you upload last is what everybody gets.
+**Do you still need older versions of a file? Download them first.** They are in the old messages, and a new upload starts without them, so removing those messages or the old folders destroys them for good. When you upload a file again, as described below, upload its versions from oldest to newest, with the current one last: what you upload last is what everybody gets. Do you have to make new folders? Then make those first, and upload every version there.
 
 To protect those too, upload them again with encryption on, check that they open, **and** remove their old messages from the channel and from the channel of every [mirror](./redundancy-and-mirroring.md): overwriting a file leaves the old version there.
 
-Folders you made before also keep their readable name in a GitHub or GitLab metadata store with `layout: tree`, the default. Make new folders, upload the files there, check that they open and have the right content, and only then remove the old folders. With `layout: document` this is not needed, because the next change encrypts the whole tree, names included. In both cases the history of that repository still has the old names.
+Folders you made before also keep their readable name in a GitHub or GitLab metadata store with `layout: tree`, the default. Make new folders, upload the files there with the older versions you want to keep, check that they open and have the right content, and only then remove the old folders. With `layout: document` this is not needed, because the next change encrypts the whole tree, names included. In both cases the history of that repository still has the old names.
 
 :::
 

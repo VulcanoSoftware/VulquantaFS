@@ -464,6 +464,35 @@ class TestChangingAnExistingFile:
         await handle.close()
         assert stored["/f"] == CONTENT + b"more still"
 
+    async def test_pipelined_writes_may_arrive_end_first(self, handle, stored):
+        await handle.write(len(CONTENT), b"tail")
+        await handle.write(0, b"N" * len(CONTENT))
+        await handle.close()
+        assert stored["/f"] == b"N" * len(CONTENT) + b"tail"
+
+    @pytest.mark.parametrize("name", ["RESUME_AFTER", "_max_gap_bytes"])
+    async def test_a_long_resumed_upload_is_not_kept_back(
+        self, mocker, handle, stored, name
+    ):
+        # Streamed once it is clear, and never refused for being far ahead.
+        end = len(CONTENT)
+        if name == "RESUME_AFTER":
+            mocker.patch(f"vulquantafs.app.sftp.handles.{name}", 8)
+        else:
+            handle._max_gap_bytes = end + 6
+        for i in range(5):
+            await handle.write(end + 4 * i, b"%04d" % i)
+        assert handle._pos == end + 20
+        await handle.close()
+        assert stored["/f"] == CONTENT + b"00000001000200030004"
+
+    async def test_the_size_when_closed(self, handle):
+        assert await handle.size_when_closed() == len(CONTENT)
+        await handle.write(0, b"XYZ")
+        assert await handle.size_when_closed() == len(CONTENT)
+        await handle.write(len(CONTENT), b"more")
+        assert await handle.size_when_closed() == len(CONTENT) + 4
+
     async def test_a_change_in_the_middle_keeps_the_rest(self, handle, stored):
         await handle.write(100, b"XYZ")
         await handle.close()

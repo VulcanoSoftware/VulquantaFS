@@ -196,6 +196,10 @@ the fact on the commits that shipped them.
   a repository with a very long history was read without end.
 - A download no longer hangs when the connection to the store is cut off, or
   when its file leaves the local cache meanwhile.
+- Copying a file that could not be read at that moment made an empty copy. It
+  is refused now.
+- With a limit on the download speed, two Discord stores that were busy counted
+  as unreachable.
 - The list of finished uploads in memory kept growing for as long as the
   server ran.
 - WebDAV: an error inside the server was reported as a wrong password, and

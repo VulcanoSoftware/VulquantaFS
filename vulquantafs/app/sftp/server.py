@@ -417,10 +417,16 @@ class TGFSSFTPServer(asyncssh.SFTPServer):
         # every operation that is not replaced here. Nothing may get there.
         raise asyncssh.SFTPOpUnsupported("Not supported")
 
-    def fsetstat(self, file_obj: object, attrs: SFTPAttrs) -> None:
+    @translate_errors
+    async def fsetstat(self, file_obj: object, attrs: SFTPAttrs) -> None:
         self._require_write()
-        size = getattr(file_obj, "size", None)
-        if attrs.size is not None and attrs.size != size:
+        if attrs.size is None:
+            return
+        if isinstance(file_obj, WriteHandle):
+            size: Optional[int] = await file_obj.size_when_closed()
+        else:
+            size = getattr(file_obj, "size", None)
+        if attrs.size != size:
             raise asyncssh.SFTPOpUnsupported("An open file cannot be resized")
 
     def fsync(self, file_obj: object) -> None:

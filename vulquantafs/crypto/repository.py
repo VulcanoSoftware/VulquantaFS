@@ -128,7 +128,6 @@ class EncryptingFileContentRepository(IFileContentRepository):
         # ciphertext stream.
         header = FileHeader.new(chunk_size=self._chunk_size)
         file_key = derive_file_key(self._master_key, header.file_salt)
-        self._remember_header(file_msg, header, file_key)
         encrypted = EncryptingFileMessage.wrap(file_msg, file_key, header)
         # Only the remote document name is encrypted. The caller still
         # needs the original name when it publishes a new directory entry.
@@ -147,7 +146,11 @@ class EncryptingFileContentRepository(IFileContentRepository):
                 else (plaintext_size + self._chunk_size - 1) // self._chunk_size
             ),
         )
-        return await self._inner.save(encrypted)
+        sent = await self._inner.save(encrypted)
+        # Not before: after a failed write the old bytes are still the ones
+        # that are there.
+        self._remember_header(file_msg, header, file_key)
+        return sent
 
     def _remember_header(
         self, file_msg: UploadableFileMessage, header: FileHeader, file_key: bytes
@@ -168,11 +171,13 @@ class EncryptingFileContentRepository(IFileContentRepository):
         # Same wrapping as ``save``: the cache below holds ciphertext.
         header = FileHeader.new(chunk_size=self._chunk_size)
         file_key = derive_file_key(self._master_key, header.file_salt)
-        self._remember_header(file_msg, header, file_key)
         encrypted = EncryptingFileMessage.wrap(file_msg, file_key, header)
         encrypted.name = self.storage_name(file_msg.name)
         encrypted.version_id = version_id
-        return await self._inner.stage(encrypted, version_id)
+        staged = await self._inner.stage(encrypted, version_id)
+        if staged is not None:
+            self._remember_header(file_msg, header, file_key)
+        return staged
 
     async def forget(self, version_ids: Iterable[str]) -> None:
         await self._inner.forget(version_ids)

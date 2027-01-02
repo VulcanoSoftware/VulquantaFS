@@ -1062,7 +1062,10 @@ export default function ConfigGenerator() {
   const ports = [server.port, ...(sftp.enabled ? [sftp.port] : [])];
   const portError = ports.some((port) => port < 1 || port > 65535)
     ? "A port is a number from 1 to 65535."
-    : new Set(ports).size < ports.length
+    : sftp.enabled &&
+        server.port === sftp.port &&
+        (server.host === sftp.host ||
+          [server.host, sftp.host].some((host) => /^(0\.0\.0\.0|::|)$/.test(host)))
       ? "The server and SFTP need a port of their own."
       : null;
   // The config can hold a name once, so one of them would be lost.

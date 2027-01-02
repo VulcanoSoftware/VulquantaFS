@@ -1140,6 +1140,12 @@ class TGFSConfig:
                 "vulquantafs.shutdown_timeout_s must be a finite positive number"
             )
         metadata_config: Dict[str, MetadataConfigDict] = data.get("metadata", {})
+        names = [str(name) for name in data.get("users") or {}]
+        if double := {name for name in names if names.count(name) > 1}:
+            raise ValueError(
+                f"vulquantafs.users has {', '.join(sorted(double))} twice, with and "
+                f"without quotes"
+            )
         for block in ("users", "jwt", "server"):
             if block not in data:
                 raise ValueError(f"vulquantafs.{block} is missing in the config")

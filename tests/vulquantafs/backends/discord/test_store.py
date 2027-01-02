@@ -672,6 +672,28 @@ class TestDownload:
         with pytest.raises(MessageNotFound):
             await store.download_file(1, 0, -1)
 
+    @pytest.mark.parametrize("limited", [True, False])
+    async def test_a_wait_for_a_slot_under_a_limit_is_not_silence(
+        self, store, bot, monkeypatch, limited
+    ):
+        if limited:
+            monkeypatch.setattr(bandwidth.DOWNLOAD, "_rate", 1e9)
+        mid = bot._add(data=b"abc", name="f")
+        store._download_slots = asyncio.Semaphore(1)
+        await store._download_slots.acquire()
+        asyncio.get_running_loop().call_later(0.2, store._download_slots.release)
+
+        async def read():
+            async with bandwidth.timeout(0.1):
+                resp = await store.download_file(mid, 0, -1)
+                return b"".join([c async for c in resp.chunks])
+
+        if limited:
+            assert await read() == b"abc"
+        else:
+            with pytest.raises(TimeoutError):
+                await read()
+
 
 class TestReplaceAndCopy:
     async def test_replace_document(self, store, bot):

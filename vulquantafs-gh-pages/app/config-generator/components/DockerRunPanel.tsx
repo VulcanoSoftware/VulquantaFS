@@ -219,8 +219,8 @@ export function DockerRunPanel({
   const serviceName = kept?.service ?? containerName;
   // A browser calls a second download "docker-compose (1).yml".
   const composeName = (kept?.fileName ?? "docker-compose.yml").replace(
-    / ?\(\d+\)(?=\.ya?ml$)/i,
-    ""
+    /^((?:docker-)?compose) ?\(\d+\)(?=\.ya?ml$)/i,
+    "$1"
   );
 
   const runCommand = [

@@ -478,6 +478,8 @@ class TelegramStore(MessageBroker, IStore):
                     raise
                 except Exception as ex:
                     last = ex
+                    if attempt == MAX_SEND_ATTEMPTS:
+                        break
                     # The wait Telegram names wins: asking sooner only makes it
                     # longer, and giving up throws the uploaded bytes away.
                     pause = max(SEND_RETRY_INTERVAL, flood_wait_seconds(ex) or 0)

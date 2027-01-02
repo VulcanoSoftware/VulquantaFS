@@ -6,4 +6,5 @@ FIRST_DAY_OF_EPOCH = datetime.datetime(
 
 
 def ts(dt: datetime.datetime) -> int:
-    return int(dt.timestamp() * 1000)
+    # Whole numbers only: as a fraction, some milliseconds come out one less.
+    return int(dt.replace(microsecond=0).timestamp()) * 1000 + dt.microsecond // 1000

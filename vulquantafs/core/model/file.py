@@ -434,11 +434,15 @@ class TGFSFileDesc:
         in the future (a client may set it, clocks are set back and daylight
         saving time ends), and would then hide what is written after it."""
         if self.latest_version_id != INVALID_VERSION_ID:
-            newest = self.versions[self.latest_version_id].updated_at
-            version.updated_at = max(
-                version.updated_at, newest + datetime.timedelta(milliseconds=1)
-            )
+            # Counted in time that passed: on the clock, the hour in which
+            # daylight saving time ends is there twice.
+            newest = self.versions[self.latest_version_id].updated_at_timestamp
+            if version.updated_at_timestamp <= newest:
+                version.updated_at = datetime.datetime.fromtimestamp(
+                    (newest + 1) / 1000
+                )
         self.add_version(version)
+        self.latest_version_id = version.id
 
     def set_last_modified(self, when: datetime.datetime) -> TGFSFileVersion:
         """Date the latest version ``when``, the way a client's mtime asks.

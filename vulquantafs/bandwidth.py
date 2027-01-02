@@ -26,7 +26,7 @@ import math
 import re
 import time
 from collections import deque
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
@@ -34,6 +34,7 @@ from typing import (
     Any,
     AsyncIterator,
     Callable,
+    ContextManager,
     Coroutine,
     Deque,
     Iterator,
@@ -254,6 +255,12 @@ def _deadlines_paused() -> Iterator[None]:
     finally:
         for deadline in deadlines:
             deadline.resume()
+
+
+def awaiting_download_slot() -> ContextManager[None]:
+    """For the wait for one of a store's download slots. With a limit, slots
+    stay taken because of the limit, which says nothing about the store."""
+    return nullcontext() if DOWNLOAD.mbps is None else _deadlines_paused()
 
 
 class Producer:

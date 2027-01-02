@@ -25,6 +25,7 @@ import hashlib
 import json
 import logging
 import os
+import secrets
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -1300,29 +1301,31 @@ class GitlabRepository:
         )
         # Built beside the branch, which is pointed at the result in one step:
         # cut off halfway, it would hold a part of the files.
-        scratch = f"{self._branch}-compaction"
+        # Its name is new every time, so it is never somebody's own branch.
+        scratch = f"{self._branch}-compaction-{secrets.token_hex(8)}"
         sha = anchor
-        for number, chunk in enumerate(chunks, start=1):
-            sha = self._post_commit(
-                _with_revision(
-                    message if total == 1 else f"{message} ({number}/{total})",
-                    revision.timestamp() if revision is not None else None,
-                ),
-                chunk,
-                force=True,
-                start_sha=sha,
-                branch=self._branch if number == total else scratch,
-            )
-        # What the branch holds did not change, only what is behind it.
-        self._invalidate_tree_cache()
-        if total > 1:
-            try:
-                self._request(
-                    "DELETE", f"/repository/branches/{quote(scratch, safe='')}"
+        try:
+            for number, chunk in enumerate(chunks, start=1):
+                sha = self._post_commit(
+                    _with_revision(
+                        message if total == 1 else f"{message} ({number}/{total})",
+                        revision.timestamp() if revision is not None else None,
+                    ),
+                    chunk,
+                    force=True,
+                    start_sha=sha,
+                    branch=self._branch if number == total else scratch,
                 )
-            except Exception as ex:
-                # The next compaction overwrites it.
-                logger.warning(f"Could not remove the branch {scratch}: {ex}")
+        finally:
+            # What the branch holds did not change, only what is behind it.
+            self._invalidate_tree_cache()
+            if total > 1:
+                try:
+                    self._request(
+                        "DELETE", f"/repository/branches/{quote(scratch, safe='')}"
+                    )
+                except Exception as ex:
+                    logger.warning(f"Could not remove the branch {scratch}: {ex}")
         return len(history)
 
     def _noop_commit(self) -> str:

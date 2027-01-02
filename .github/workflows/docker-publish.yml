@@ -30,6 +30,7 @@ jobs:
       # branch, which after two quick pushes is another: then the first, maybe
       # a release, never got an image.
       COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       # The Docker Hub namespace comes from the repository's own owner, so a
       # fork that runs this workflow publishes to its own namespace, not the
       # upstream one. A fork that wants a different Docker Hub namespace can
@@ -77,10 +78,14 @@ jobs:
         run: |
           # "latest" never goes back to an older commit. One that only syncs
           # the badges gets no image of its own, so it does not count.
-          git fetch --quiet origin "refs/heads/${GITHUB_REF_NAME}"
+          # Started by hand for a tag or another branch, a commit that is not
+          # on the default branch only gets its own tag.
+          git fetch --quiet origin "refs/heads/${DEFAULT_BRANCH}"
           newer=$(git log --format=%s "${COMMIT}..FETCH_HEAD" | grep -vcF '[skip ci]' || true)
           names=("${COMMIT}")
-          if [ "${newer}" = 0 ]; then names+=(latest); fi
+          if [ "${newer}" = 0 ] && git merge-base --is-ancestor "${COMMIT}" FETCH_HEAD; then
+            names+=(latest)
+          fi
           repositories=("${GHCR_REPOSITORY}/${{ matrix.name }}")
           # Docker Hub publishing needs both secrets; a fork without them
           # still ships its images to GHCR.

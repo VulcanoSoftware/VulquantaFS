@@ -4,6 +4,7 @@ from typing import cast
 
 import asyncssh
 import pytest
+from vulquantafs.app.sftp.handles import WriteHandle
 from vulquantafs.app.sftp.server import USER_INFO_KEY, TGFSSFTPServer
 from vulquantafs.auth.user import AdminUser, ReadonlyUser
 from vulquantafs.config import SFTPConfig
@@ -456,6 +457,15 @@ class TestReadonlyUser:
 
 
 class TestSize:
+    async def test_fsetstat_accepts_the_size_the_file_will_have(self, admin, mocker):
+        handle = mocker.Mock(spec=WriteHandle, size=0)
+        handle.size_when_closed = mocker.AsyncMock(return_value=8)
+        await admin.fsetstat(handle, asyncssh.SFTPAttrs(size=8))
+        await admin.fsetstat(handle, asyncssh.SFTPAttrs())
+        for size in (0, 7):
+            with pytest.raises(asyncssh.SFTPOpUnsupported):
+                await admin.fsetstat(handle, asyncssh.SFTPAttrs(size=size))
+
     async def test_setstat_empties_a_file(self, admin, mocker):
         truncate = mocker.patch("vulquantafs.core.ops.Ops.truncate")
 

@@ -133,6 +133,17 @@ class TestFileApi:
         mock_metadata_api.push.assert_called_once()
 
     @pytest.mark.asyncio
+    async def test_copy_refuses_a_file_it_cannot_read(
+        self, file_api, mock_file_desc_api, sample_directory, sample_file_ref
+    ):
+        fd = TGFSFileDesc.empty("f")
+        fd.unreadable = True
+        mock_file_desc_api.get_file_desc.return_value = fd
+        with pytest.raises(TechnicalError):
+            await file_api.copy(sample_directory, sample_file_ref)
+        mock_file_desc_api.save_new_file_desc.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_copy_keeps_every_version(
         self,
         file_api,

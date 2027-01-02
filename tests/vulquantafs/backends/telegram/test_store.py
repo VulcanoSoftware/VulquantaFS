@@ -6,7 +6,7 @@ import telethon.types as tlt
 from telethon.errors import MessageNotModifiedError, RPCError
 
 from vulquantafs.config import TransferConfig
-from vulquantafs.backends.telegram.store import TelegramStore
+from vulquantafs.backends.telegram.store import MAX_SEND_ATTEMPTS, TelegramStore
 from vulquantafs.errors import (
     MessageNotFound,
     NoPinnedMessage,
@@ -649,6 +649,24 @@ class TestTelegramStore:
 
         with pytest.raises(MessageNotFound):
             await message_api._reupload_within(1)
+
+    @pytest.mark.asyncio
+    async def test_no_wait_after_the_last_attempt_to_send(self, message_api, mocker):
+        class FloodWaitError(Exception):
+            seconds = 3600
+
+        waits = []
+
+        async def sleep(seconds):
+            waits.append(seconds)
+
+        mocker.patch("vulquantafs.backends.telegram.store.asyncio.sleep", sleep)
+        uploader = Mock()
+        uploader.send = AsyncMock(side_effect=FloodWaitError())
+        with pytest.raises(TechnicalError):
+            await message_api._send_uploaded(uploader, 1, "f")
+        assert uploader.send.await_count == MAX_SEND_ATTEMPTS
+        assert waits.count(3600) == MAX_SEND_ATTEMPTS - 1
 
 
 class TestTextOverflow:

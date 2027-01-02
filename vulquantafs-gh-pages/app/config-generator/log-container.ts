@@ -236,6 +236,10 @@ const PERIODS: Record<LogSplit, string> = {
 export const logPeriodOf = (text: string): LogSplit | null =>
   (Object.keys(PERIODS) as LogSplit[]).find((split) => PERIODS[split] === text) ?? null;
 
+// A name from an imported file can hold anything a variable can. Its dollar
+// signs stay, so that Docker fills the variable in.
+const nameText = (name: string): string => `'${name.replace(/'/g, "''")}'`;
+
 // A value as YAML text that compose takes literally.
 export const composeText = (value: string): string =>
   `'${value.replace(/'/g, "''").replace(/\$/g, "$$$$")}'`;
@@ -262,7 +266,7 @@ export const logContainerYaml = (
   return [
     `  ${name}:`,
     `    image: ${VECTOR_IMAGE}`,
-    `    container_name: ${container}-logs`,
+    `    container_name: ${/[^\w.-]/.test(container) ? nameText(`${container}-logs`) : `${container}-logs`}`,
     "    restart: unless-stopped",
     "    # It can read every container through the Docker socket, so it gets no",
     "    # network and no rights it does not need.",
@@ -281,7 +285,7 @@ export const logContainerYaml = (
     "      test: [CMD, test, -e, /run/ready]",
     "      interval: 5s",
     "    environment:",
-    `      LOG_NAME: '${container}'`,
+    `      LOG_NAME: ${nameText(container)}`,
     `      LOG_HOST_DIR: ${composeText(dir)}`,
     `      LOG_SEPARATE_DISK: "${log.separateDisk}"`,
     `      LOG_PERIOD: ${composeText(PERIODS[log.split])}`,

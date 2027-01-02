@@ -39,6 +39,12 @@ def test_a_username_of_digits_can_log_in():
     assert list(config.users) == ["1234"]
 
 
+def test_the_same_username_with_and_without_quotes():
+    users = {"1234": {"password": "a"}, 1234: {"password": "b"}}
+    with pytest.raises(ValueError, match="1234 twice"):
+        TGFSConfig.from_dict({**APP, "users": users})
+
+
 @pytest.mark.parametrize("seconds", [-1, float("nan"), float("inf")])
 def test_discord_retry_interval(seconds):
     with pytest.raises(ValueError, match="upload_retry_interval"):

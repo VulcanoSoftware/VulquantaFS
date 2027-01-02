@@ -1,5 +1,6 @@
 import datetime
 import json
+import time
 from unittest.mock import Mock, patch
 
 import pytest
@@ -622,3 +623,25 @@ class TestWrittenNow:
 
         assert fd.latest_version_id != "old"
         assert fd.get_latest_version().updated_at > ahead
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="needs tzset")
+@pytest.mark.parametrize("minute", [0, 30])
+def test_a_new_version_in_the_hour_that_is_there_twice(monkeypatch, minute):
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        fd = TGFSFileDesc.empty("f")
+        old = TGFSFileVersion.empty()
+        old.updated_at = datetime.datetime(
+            2024, 11, 3, 1, 30, fold=0 if minute == 0 else 1
+        )
+        new = TGFSFileVersion.empty()
+        new.updated_at = datetime.datetime(2024, 11, 3, 1, minute, 0, 500, fold=1)
+        fd.add_version(old)
+        fd.add_newest(new)
+        assert fd.latest_version_id == new.id
+        assert new.updated_at_timestamp > old.updated_at_timestamp
+    finally:
+        monkeypatch.undo()
+        time.tzset()

@@ -486,7 +486,7 @@ def create_app(
             await member.check_transfer(target)
         except NotImplementedError as e:
             logger.info("Cannot %s %s to %s: %s", verb, path, target, e)
-            return FORBIDDEN(f"Cannot {verb.lower()} {path} to {target}: {e}.")
+            return FORBIDDEN(f"Cannot {verb.lower()} {path} to {target}.")
 
         # An existing destination is replaced unless the client sent
         # "Overwrite: F". Clients that save by writing a temporary file and

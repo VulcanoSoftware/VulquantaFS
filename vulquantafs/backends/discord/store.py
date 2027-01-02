@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from contextlib import asynccontextmanager
 from itertools import cycle
 from typing import (
     Any,
@@ -489,10 +490,19 @@ class DiscordStore(IStore):
     def read_slots(self) -> int:
         return self._max_concurrent_downloads
 
+    @asynccontextmanager
+    async def _download_slot(self) -> AsyncIterator[None]:
+        with bandwidth.awaiting_download_slot():
+            await self._download_slots.acquire()
+        try:
+            yield
+        finally:
+            self._download_slots.release()
+
     async def download_file(
         self, message_id: int, begin: int, end: int
     ) -> DownloadFileResp:
-        async with self._download_slots:
+        async with self._download_slot():
             chunks, size = await self._retry(
                 f"download of message {message_id}",
                 lambda: self.next_bot.download(self.channel_id, message_id, begin, end),
@@ -500,7 +510,7 @@ class DiscordStore(IStore):
 
         async def guarded() -> AsyncIterator[bytes]:
             try:
-                async with self._download_slots:
+                async with self._download_slot():
                     async for chunk in chunks:
                         yield chunk
             finally:

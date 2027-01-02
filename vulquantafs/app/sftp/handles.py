@@ -43,6 +43,10 @@ SEEK_FORWARD_THRESHOLD = 1024 * 1024
 # zero-fill of a gap that no write ever covered goes out in pieces too.
 STAGED_CHUNK = 1024 * 1024
 
+# How much has to follow the old end of a file before the upload is taken for
+# a resumed one. More than clients have on the way at once (OpenSSH: 2 MiB).
+RESUME_AFTER = 8 * 1024 * 1024
+
 # A write this far ahead of the upload stream is treated as hostile and
 # fails the upload. Everything short of it is staged: in memory up to
 # ``upload_buffer_size_mb``, on disk beyond that. Configurable through
@@ -257,6 +261,12 @@ class WriteHandle(Handle):
     def size(self) -> int:
         return self._size
 
+    async def size_when_closed(self) -> int:
+        """The size of the file if the client writes nothing more."""
+        async with self._lock:
+            original = await self._get_original()
+            return max(self._size, original.size if original is not None else 0)
+
     async def write(self, offset: int, data: bytes) -> None:
         # The memory budget defers the upload itself, at the one boundary in
         # core.ops (_upload); admitting here as well would delay it twice.
@@ -273,15 +283,12 @@ class WriteHandle(Handle):
                         f"Write at offset {offset} of {self._path} lands behind bytes "
                         f"that were already streamed"
                     )
-                if offset > 0 and self._pos == 0 and not self._dirty:
-                    original = await self._get_original()
-                    if original is not None and offset == original.size:
-                        # An upload that is resumed: what is there comes first.
-                        try:
-                            await self._fill_to(offset)
-                        except Exception:
-                            await self._abort_locked()
-                            raise
+                if offset > 0 and self._pos == 0:
+                    try:
+                        await self._resume(offset, offset + len(data))
+                    except Exception:
+                        await self._abort_locked()
+                        raise
                 if offset > self._pos or self._overlaps_staged(offset, len(data)):
                     try:
                         await self._stage(offset, data)
@@ -371,6 +378,17 @@ class WriteHandle(Handle):
         await self._close_staging()
 
     # -- streaming ---------------------------------------------------------
+
+    async def _resume(self, offset: int, end: int) -> None:
+        """Stream the old content first when this is an upload that goes on
+        where the file ends. Not at the first write: pipelined ones may
+        arrive in another order, and the start of the file can be among them."""
+        start = min(offset, self._staged[0][0]) if self._staged else offset
+        if end - start < RESUME_AFTER and end <= self._max_gap_bytes:
+            return
+        original = await self._get_original()
+        if original is not None and start == original.size:
+            await self._fill_to(start)
 
     async def _stage(self, offset: int, data: bytes) -> None:
         span = offset + len(data) - self._pos
